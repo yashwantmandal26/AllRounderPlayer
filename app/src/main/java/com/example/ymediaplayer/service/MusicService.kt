@@ -906,7 +906,7 @@ class MusicService : MediaSessionService() {
                 AudioReactor.reset()
             }
             override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
-                musicHaptics?.invalidate()
+                musicHaptics?.refreshTiming()
             }
             override fun onVolumeChanged(volume: Float) {
                 musicHaptics?.setPlaying(player.isPlaying && !isUsingFallbackEngine.value && volume > 0f)

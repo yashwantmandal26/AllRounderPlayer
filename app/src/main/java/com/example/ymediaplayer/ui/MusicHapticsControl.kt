@@ -25,7 +25,7 @@ import com.example.ymediaplayer.data.AppPreferences
 import com.example.ymediaplayer.service.MusicService
 import com.example.ymediaplayer.theme.LocalAppColors
 
-/** Small beat toggle beside Favorite; long press opens route-specific calibration. */
+/** Audio-reactive haptics toggle; long press tunes the current output profile. */
 @Composable
 internal fun MusicHapticsControl() {
     val context = LocalContext.current
@@ -63,7 +63,7 @@ internal fun MusicHapticsControl() {
                 onLongClickLabel = "Tune music haptics",
                 onLongClick = { showTuning = true })
             .testTag("music_beat_haptics").semantics {
-                contentDescription = "Beat haptics"
+                contentDescription = "Music haptics"
                 stateDescription = if (!available) "Unavailable" else if (enabled) "On" else "Off"
                 toggleableState = ToggleableState(enabled)
             },
@@ -77,6 +77,8 @@ internal fun MusicHapticsControl() {
         val tuning = preferences.getMusicHapticTuning(route)
         HapticTuningDialog(route, tuning.strength, tuning.syncMs,
             onApply = { strength, offset -> preferences.setMusicHapticTuning(route, tuning.copy(strength = strength, syncMs = offset)) },
-            onDismiss = { showTuning = false }, mediaLabel = "song", defaultOffsetMs = -20L)
+            onDismiss = { showTuning = false }, mediaLabel = "song", defaultOffsetMs = -20L,
+            initialTuning = tuning,
+            onTuningChanged = { preferences.setMusicHapticTuning(route, it) })
     }
 }

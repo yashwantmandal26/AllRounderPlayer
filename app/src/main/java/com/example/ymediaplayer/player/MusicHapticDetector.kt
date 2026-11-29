@@ -9,7 +9,7 @@ import kotlin.math.pow
 /** Conservative low-bass onsets, never broadband/vocal textures. No audio is modified.
  * This is a spectral heuristic, not vocal stem separation: very low sung notes can overlap bass.
  */
-internal class MusicHapticDetector : PcmHapticDetector {
+internal class BassHapticDetector : PcmHapticDetector {
     private var rate = 48000
     private var channels = 2
     private var highPass = Filter(35.0, true, rate, channels)

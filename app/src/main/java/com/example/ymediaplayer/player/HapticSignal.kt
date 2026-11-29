@@ -99,7 +99,7 @@ internal class HapticSignal(
             val rise = levels.last() - levels.first()
             val roughness = (1 until levels.size).sumOf { kotlin.math.abs(levels[it] - levels[it - 1]).toDouble() } / levels.size
             val shape = when {
-                rise > 0.045f -> HapticShape.SWELL
+                rise > 0.012f && rise > levels.first() * 0.05f -> HapticShape.SWELL
                 grain || roughness > 0.022 -> HapticShape.GRAIN
                 else -> HapticShape.RUMBLE
             }

@@ -4,6 +4,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HapticTimelineTest {
+    @Test fun pauseKeepsDecodedLookaheadAndResumeNeedsNoNewAudio() {
+        val timeline = HapticTimeline()
+        timeline.offer(500_000L, CinemaImpact.TAP, timeline.generation)
+        timeline.suspend()
+        assertFalse(timeline.hasPendingEvents())
+        timeline.offer(800_000L, CinemaImpact.THUMP, timeline.generation)
+        assertFalse(timeline.hasPendingEvents())
+        timeline.resume()
+        assertEquals(CinemaImpact.TAP, timeline.due(500_000L, 1f, 500))
+        assertEquals(CinemaImpact.THUMP, timeline.due(800_000L, 1f, 800))
+        timeline.suspend(); timeline.resume()
+        assertNull("Already played hits must not replay after tuning", timeline.due(800_000L, 1f, 1000))
+    }
+
+    @Test fun resumedTexturesTrimToCurrentAudioAndSeekClearsRetainedAudio() {
+        val timeline = HapticTimeline()
+        timeline.offer(100_000L, HapticSignal.texture(FloatArray(16) { 0.2f }), timeline.generation)
+        assertEquals(80L, timeline.dueSignal(100_000L, 1f, 100)!!.durationMs)
+        timeline.suspend(); timeline.resume()
+        assertEquals(45L, timeline.dueSignal(135_000L, 1f, 200)!!.durationMs)
+        timeline.invalidate(); timeline.resume()
+        assertFalse(timeline.hasPendingEvents())
+    }
+
     @Test fun musicCanRenderFastBeatsWhileMovieCooldownStaysUnchanged() {
         for ((timeline, expected) in listOf(HapticTimeline(100L) to 8, HapticTimeline() to 4)) {
             var delivered = 0
@@ -100,6 +124,9 @@ class HapticTimelineTest {
         assertEquals(CinemaImpact.TAP, timeline.due(100000, 1f, 100))
         timeline.offer(105000, texture, timeline.generation)
         assertNull(timeline.dueSignal(105000, 1f, 105))
+        val resumed = timeline.dueSignal(120000, 1f, 120)!!
+        assertTrue(resumed.texture)
+        assertEquals(65L, resumed.durationMs)
     }
 
     @Test fun intensityIsAppliedContinuouslyBeforeExposureAccounting() {

@@ -660,6 +660,7 @@ fun VideoPlayerScreen(
     cinemaSeason: Int = 0,
     cinemaEpisode: Int = 0,
     cinemaIsSeries: Boolean = false,
+    preferredAudioLanguage: String? = null,
     onBack: () -> Unit,
     onOpenSettings: (() -> Unit)? = null
 ) {
@@ -771,7 +772,13 @@ fun VideoPlayerScreen(
     }
     val initialRepeatMode = remember { appPreferences.getPlayerRepeatMode() }
     val initialMuted = remember { appPreferences.isPlayerMuted() }
-    val preferredAudioLang = remember { appPreferences.getPreferredAudioLanguage() }
+    val preferredAudioLang = remember(preferredAudioLanguage) {
+        preferredAudioLanguage?.trim()?.takeIf { it.isNotEmpty() }
+            ?: appPreferences.getPreferredAudioLanguage()
+    }
+    val enforcedAudioLanguage = remember(preferredAudioLanguage) {
+        preferredAudioLanguage?.trim().orEmpty()
+    }
     val preferredSubLang = remember { appPreferences.getPreferredSubtitleLanguage() }
     val subtitlesEnabled = remember { appPreferences.isSubtitlesEnabled() }
 
@@ -1349,6 +1356,7 @@ fun VideoPlayerScreen(
 
     // ─── HDR Video Stream Detection & Hardware Color Mode ─────────────────────
     var currentVideoFormat by remember { mutableStateOf<Format?>(null) }
+    var requestedAudioWarningShown by remember(exoPlayer, enforcedAudioLanguage) { mutableStateOf(false) }
     DisposableEffect(exoPlayer) {
         val formatListener = object : Player.Listener {
             override fun onTracksChanged(tracks: Tracks) {
@@ -1356,13 +1364,50 @@ fun VideoPlayerScreen(
                 val d = exoPlayer.duration
                 if (d > 0L) duration = d
 
-                // Ensure an audio track is always selected and active
                 val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
                 if (audioGroups.isNotEmpty()) {
                     val hasSelectedAudio = audioGroups.any { group ->
                         (0 until group.length).any { group.isTrackSelected(it) }
                     }
-                    if (!hasSelectedAudio) {
+                    val requestedTrack = enforcedAudioLanguage
+                        .takeUnless { it.equals("default", ignoreCase = true) || it.isBlank() || it.equals("dual", ignoreCase = true) }
+                        ?.let { requested ->
+                            audioGroups.asSequence()
+                                .flatMap { group ->
+                                    (0 until group.length).asSequence()
+                                        .filter { group.isTrackSupported(it) }
+                                        .map { index -> group to index }
+                                }
+                                .firstOrNull { (group, index) ->
+                                    audioTrackMatchesRequestedLanguage(group.getTrackFormat(index), requested)
+                                }
+                        }
+
+                    val requiresDualAudio = enforcedAudioLanguage.equals("dual", ignoreCase = true)
+                    val hasDualAudio = audioGroups.sumOf { it.length } >= 2
+
+                    if (requestedTrack != null) {
+                        val (targetGroup, trackIdx) = requestedTrack
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                            .setOverrideForType(androidx.media3.common.TrackSelectionOverride(targetGroup.mediaTrackGroup, trackIdx))
+                            .build()
+                    } else if ((requiresDualAudio && !hasDualAudio) ||
+                        (enforcedAudioLanguage.isNotBlank() && !enforcedAudioLanguage.equals("default", ignoreCase = true) && !requiresDualAudio)) {
+                        // Do not silently play a different language when this source
+                        // was selected through a language-specific MyCinema filter.
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                            .build()
+                        if (!requestedAudioWarningShown) {
+                            requestedAudioWarningShown = true
+                            Toast.makeText(
+                                context,
+                                "${audioLanguageDisplayName(enforcedAudioLanguage)} audio is not available in this source. Choose another source.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    } else if (!hasSelectedAudio) {
                         val targetGroup = audioGroups.firstOrNull { it.isSupported } ?: audioGroups.first()
                         val trackIdx = (0 until targetGroup.length).firstOrNull { targetGroup.isTrackSupported(it) } ?: 0
                         exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
@@ -1667,7 +1712,12 @@ fun VideoPlayerScreen(
                 appPreferences.setVideoHapticTuning(tuningRoute, strength, offset)
                 VideoPlaybackManager.setHapticTuning(strength, offset)
             },
-            onDismiss = { showHapticTuning = false }
+            onDismiss = { showHapticTuning = false },
+            initialTuning = appPreferences.getVideoHapticTuning(tuningRoute),
+            onTuningChanged = {
+                appPreferences.setVideoHapticTuning(tuningRoute, it)
+                VideoPlaybackManager.applyHapticTuning(tuningRoute, it)
+            }
         )
     }
     val toggleVideoHaptics: () -> Unit = {
@@ -8266,6 +8316,55 @@ private fun resolveCleanLanguageName(langCode: String?): String? {
     }.getOrNull()?.takeIf { it.isNotBlank() } ?: langCode.replaceFirstChar { it.uppercase() }
 }
 
+private fun audioLanguageDisplayName(language: String): String = when (language.lowercase().substringBefore('-').substringBefore('_')) {
+    "dual" -> "Dual"
+    "hi", "hin" -> "Hindi"
+    "ko", "kor" -> "Korean"
+    "ta", "tam" -> "Tamil"
+    "te", "tel" -> "Telugu"
+    "ml", "mal" -> "Malayalam"
+    "kn", "kan" -> "Kannada"
+    "bn", "ben" -> "Bangla"
+    "en", "eng" -> "English"
+    else -> language
+}
+
+private fun audioTrackMatchesRequestedLanguage(format: Format, requestedLanguage: String): Boolean {
+    val requested = requestedLanguage.lowercase().substringBefore('-').substringBefore('_')
+    val languageAliases = when (requested) {
+        "hi", "hin" -> setOf("hi", "hin")
+        "ko", "kor" -> setOf("ko", "kor")
+        "ta", "tam" -> setOf("ta", "tam")
+        "te", "tel" -> setOf("te", "tel")
+        "ml", "mal" -> setOf("ml", "mal")
+        "kn", "kan" -> setOf("kn", "kan")
+        "bn", "ben" -> setOf("bn", "ben")
+        "en", "eng" -> setOf("en", "eng")
+        else -> setOf(requested)
+    }
+    val actualCode = format.language
+        ?.lowercase()
+        ?.substringBefore('-')
+        ?.substringBefore('_')
+    if (actualCode in languageAliases) return true
+
+    val metadata = listOfNotNull(format.language, format.label, format.id)
+        .joinToString(" ")
+        .lowercase()
+    val languageName = when (requested) {
+        "hi", "hin" -> "hindi"
+        "ko", "kor" -> "korean"
+        "ta", "tam" -> "tamil"
+        "te", "tel" -> "telugu"
+        "ml", "mal" -> "malayalam"
+        "kn", "kan" -> "kannada"
+        "bn", "ben" -> "bangla|bengali"
+        "en", "eng" -> "english"
+        else -> requestedLanguage.lowercase()
+    }
+    return Regex("(?:^|[^a-z])($languageName)(?:$|[^a-z])").containsMatchIn(metadata)
+}
+
 private fun formatAudioCodec(sampleMimeType: String?, codecs: String?): String? {
     val mime = sampleMimeType?.lowercase() ?: ""
     val c = codecs?.lowercase() ?: ""
@@ -8813,6 +8912,7 @@ private fun AudioTracksDialog(
                                     .clickable {
                                         exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                                             .buildUpon()
+                                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
                                             .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i))
                                             .build()
                                         format.language?.let { appPreferences.setPreferredAudioLanguage(it) }

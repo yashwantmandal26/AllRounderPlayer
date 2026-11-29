@@ -1,5 +1,27 @@
 # Adaptive video haptics
 
+## Audio and video update (17 November 2026)
+
+Music now combines sensitive bass detection with full-band percussion and sustained
+envelopes: ticks/taps, soft/medium/heavy punches, rumble, rising swells and grain.
+Music textures default to enabled. Long-press either player's Haptics control for
+presets, impact/texture switches and levels, detail, dynamic range, sensitivity,
+overall strength and synchronization. Music/video and output-route profiles save
+independently; existing music strength and offset values are preserved.
+
+Enabled players analyze decoded PCM while prebuffering or paused. A bounded cache
+of 256 measured envelopes survives pause, preview suppression, live profile edits,
+speed changes and output-route changes. Resume rebuilds deadlines from a fresh sink
+clock, drops expired hits and trims texture to the currently audible position.
+Already dispatched hits are removed from the cache. Detector filter history is
+preserved during these timing changes; seek/flush/reset, disable and release still
+discard old audio. Short impacts defer the overlapping remainder of a texture,
+allowing it to continue after the punch. The rolling exposure limit remains active.
+
+These changes retain the PCM16/float and vibrator capability requirements below.
+The results and limitations are recorded in
+[the real-time haptics verification report](testing/2026-11-17-realtime-haptics.md).
+
 The Haptics control sits immediately left of Enhanced mode. The preference defaults
 to off and survives player recreation. Playback requires a vibrator, active video
 audio, and decoded PCM16 or float PCM. Compressed passthrough/offload and the VLC

@@ -25,12 +25,13 @@ data class MusicItem(
     val duration: Long,
     val size: Long,
     val path: String = "",
-    val relativePath: String = ""
+    val relativePath: String = "",
+    /** Optional remote artwork used by online catalog tracks. */
+    val artworkUri: Uri? = null
 ) {
     val albumArtUri: Uri
-        get() = ContentUris.withAppendedId(
-            Uri.parse("content://media/external/audio/albumart"),
-            albumId
+        get() = artworkUri ?: ContentUris.withAppendedId(
+            Uri.parse("content://media/external/audio/albumart"), albumId
         )
 
     val audioCategory: AudioCategory

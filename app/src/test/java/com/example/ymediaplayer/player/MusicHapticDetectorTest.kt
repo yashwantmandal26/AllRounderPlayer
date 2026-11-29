@@ -9,7 +9,7 @@ import org.junit.Test
 class MusicHapticDetectorTest {
     private fun detect(rate: Int = 48000, channels: Int = 2, seconds: Double = 2.0,
                        audio: (Double, Int) -> Double): List<Pair<Long, HapticSignal>> {
-        val detector = MusicHapticDetector().apply { configure(rate, channels) }
+        val detector = BassHapticDetector().apply { configure(rate, channels) }
         val result = mutableListOf<Pair<Long, HapticSignal>>()
         repeat((rate * seconds).toInt()) { frame ->
             repeat(channels) { channel ->
@@ -102,7 +102,7 @@ class MusicHapticDetectorTest {
     }
 
     @Test fun resetDiscardsFilterHistoryAndPendingConfirmation() {
-        val detector = MusicHapticDetector().apply { configure(48000, 2) }
+        val detector = BassHapticDetector().apply { configure(48000, 2) }
         repeat(30000) { frame -> repeat(2) { channel ->
             detector.sample(kick(frame / 48000.0), channel, frame * 1_000_000L / 48000)
         } }

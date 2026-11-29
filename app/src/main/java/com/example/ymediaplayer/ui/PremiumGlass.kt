@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -69,32 +70,34 @@ internal fun Modifier.homeSearchSurface(active: Boolean): Modifier = composed {
         .padding(horizontal = 14.dp)
 }
 
-/** Blur a separate source, then draw the foreground normally so labels remain sharp. */
+/** Translucent frosted surface; skips offscreen GraphicsLayer/RenderEffect when no backdrop source is active. */
 internal fun Modifier.premiumGlass(useBackdrop: Boolean = true): Modifier = composed {
     val colors = LocalAppColors.current
     val source = LocalPremiumBackdrop.current.takeIf { useBackdrop && !colors.isMatte }
+    val tint = if (colors.isDark) Color(0xFF151A26) else Color(0xFFF5F9FF)
+    if (source == null || Build.VERSION.SDK_INT < 31) {
+        return@composed drawBehind {
+            drawRect(tint.copy(alpha = if (colors.isMatte) 1f else 0.88f))
+            drawRect(Brush.verticalGradient(listOf(colors.accentBlue.copy(alpha = 0.06f), Color.Transparent)))
+        }
+    }
     val background = rememberGraphicsLayer()
     var position by remember { mutableStateOf(Offset.Zero) }
-    val tint = if (colors.isDark) Color(0xFF151A26) else Color(0xFFF5F9FF)
     val density = androidx.compose.ui.platform.LocalDensity.current
     val blur = remember(density) {
-        if (Build.VERSION.SDK_INT >= 31) {
-            val radius = with(density) { 22.dp.toPx() }
-            android.graphics.RenderEffect.createBlurEffect(
-                radius, radius, android.graphics.Shader.TileMode.CLAMP
-            ).asComposeRenderEffect()
-        } else null
+        val radius = with(density) { 22.dp.toPx() }
+        android.graphics.RenderEffect.createBlurEffect(
+            radius, radius, android.graphics.Shader.TileMode.CLAMP
+        ).asComposeRenderEffect()
     }
     onGloballyPositioned { position = it.positionOnScreen() }.drawWithContent {
-        if (source != null && Build.VERSION.SDK_INT >= 31) {
-            background.renderEffect = blur
-            background.record {
-                val offset = source.position - position
-                translate(offset.x, offset.y) { drawLayer(source.layer) }
-            }
-            drawLayer(background)
+        background.renderEffect = blur
+        background.record {
+            val offset = source.position - position
+            translate(offset.x, offset.y) { drawLayer(source.layer) }
         }
-        drawRect(tint.copy(alpha = if (colors.isMatte) 1f else if (source != null) 0.78f else 0.70f))
+        drawLayer(background)
+        drawRect(tint.copy(alpha = 0.78f))
         drawRect(Brush.verticalGradient(listOf(colors.accentBlue.copy(alpha = 0.06f), Color.Transparent)))
         drawContent()
     }

@@ -33,10 +33,15 @@ data class TorrentSource(
         get() = isHindi || title.contains("hindi", ignoreCase = true) || title.contains("hin.", ignoreCase = true) || title.contains("[hin", ignoreCase = true)
 
     val hasTamil: Boolean
-        get() = isTamil || title.contains("tamil", ignoreCase = true) || title.contains("tam.", ignoreCase = true) || title.contains("[tam", ignoreCase = true)
+        get() = isTamil ||
+            (!title.contains("tamilmv", ignoreCase = true) &&
+                !title.contains("tamilblasters", ignoreCase = true) &&
+                (title.contains("tamil", ignoreCase = true) || title.contains("tam.", ignoreCase = true) || title.contains("[tam", ignoreCase = true)))
 
     val hasTelugu: Boolean
-        get() = isTelugu || title.contains("telugu", ignoreCase = true) || title.contains("tel.", ignoreCase = true) || title.contains("[tel", ignoreCase = true)
+        get() = isTelugu ||
+            (!title.contains("telugupalaka", ignoreCase = true) &&
+                (title.contains("telugu", ignoreCase = true) || title.contains("tel.", ignoreCase = true) || title.contains("[tel", ignoreCase = true)))
 
     val hasKannada: Boolean
         get() = isKannada || title.contains("kannada", ignoreCase = true) || title.contains("kan.", ignoreCase = true) || title.contains("[kan", ignoreCase = true)
@@ -51,7 +56,9 @@ data class TorrentSource(
         get() = isEnglish || title.contains("english", ignoreCase = true) || title.contains("eng.", ignoreCase = true) || title.contains("[eng", ignoreCase = true)
 
     val hasKorean: Boolean
-        get() = isKorean || title.contains("korean", ignoreCase = true) || title.contains("kor.", ignoreCase = true) || title.contains("[kor", ignoreCase = true) || title.contains("한국", ignoreCase = true) || title.contains("🇰🇷")
+        get() = isKorean ||
+            (!title.contains("kdrama", ignoreCase = true) &&
+                (title.contains("korean", ignoreCase = true) || title.contains("kor.", ignoreCase = true) || title.contains("[kor", ignoreCase = true) || title.contains("한국", ignoreCase = true) || title.contains("🇰🇷")))
 
     val normalizedQuality: String
         get() = when {

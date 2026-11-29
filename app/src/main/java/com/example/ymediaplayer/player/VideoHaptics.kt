@@ -118,10 +118,13 @@ internal class VideoHaptics(
     @Volatile private var scheduler: Handler? = null
     @Volatile var active = false
         private set
-    private var enabled = false
+    @Volatile private var enabled = false
     private var playing = false
-    private var formatSupported = false
-    private var released = false
+    @Volatile private var formatSupported = false
+    @Volatile private var released = false
+    val analyzing get() = !released && enabled && available && formatSupported
+    @Volatile var analysisGeneration = 0L
+        private set
     @Volatile var tuning = HapticTuning()
         private set
     private var previewSuppressed = false
@@ -133,12 +136,12 @@ internal class VideoHaptics(
     private var lastRouteCheckMs = 0L
     private fun reloadTuning(route: String = currentHapticRoute(audioManager)) {
         loadedRoute = route
-        if (musicMode) applyTuning(preferences?.getMusicHapticTuning(route) ?: HapticTuning(syncMs = -20L, textures = false))
+        if (musicMode) applyTuning(preferences?.getMusicHapticTuning(route) ?: HapticTuning(syncMs = -20L))
         else preferences?.let { applyTuning(it.getVideoHapticTuning(route)) }
     }
     private val routeCallback = object : AudioDeviceCallback() {
-        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) { reloadTuning(); invalidate() }
-        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) { reloadTuning(); invalidate() }
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) { reloadTuning(); refreshTiming() }
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) { reloadTuning(); refreshTiming() }
     }
     private val tick = object : Runnable {
         override fun run() {
@@ -151,7 +154,7 @@ internal class VideoHaptics(
                 if (!active || released) return
                 val now = SystemClock.elapsedRealtime()
                 if (route != null && route != loadedRoute) {
-                    reloadTuning(route); invalidate(); return
+                    reloadTuning(route); refreshTiming(); return
                 }
                 var nextDelayMs = 40L
                 clock?.let {
@@ -168,7 +171,7 @@ internal class VideoHaptics(
             }
         }
     }
-    init { reloadTuning(); audioManager?.registerAudioDeviceCallback(routeCallback, handler) }
+    init { timeline.suspend(); reloadTuning(); audioManager?.registerAudioDeviceCallback(routeCallback, handler) }
 
     fun setEnabled(value: Boolean) { if (enabled != value) { enabled = value; update() } }
     fun reloadSavedTuning() { reloadTuning() }
@@ -184,10 +187,10 @@ internal class VideoHaptics(
     fun applyTuning(value: HapticTuning) {
         synchronized(stateLock) {
             val next = value.bounded()
-            val changedOffset = tuning.syncMs != next.syncMs
+            val changed = tuning != next
             tuning = next
             update()
-            if (changedOffset) invalidate()
+            if (changed) refreshTiming()
         }
     }
     fun setPlaying(value: Boolean) { if (playing != value) { playing = value; update() } }
@@ -195,14 +198,27 @@ internal class VideoHaptics(
         synchronized(stateLock) {
             val shouldRun = !released && enabled && playing && !previewSuppressed && available && formatSupported &&
                 (tuning.impacts && tuning.impactStrength > 0 || tuning.textures && tuning.textureStrength > 0 && supportsTextures)
+            if (!enabled || released || !formatSupported) { analysisGeneration++; timeline.invalidate() }
             if (active == shouldRun) return
             active = shouldRun
-            invalidate()
+            restartScheduler()
         }
     }
     fun invalidate() {
         synchronized(stateLock) {
-            timeline.invalidate(); clock = null
+            analysisGeneration++
+            timeline.invalidate()
+            restartScheduler()
+        }
+    }
+    /** Re-map known decoded envelopes after pause, speed/route changes, or live tuning. */
+    fun refreshTiming() {
+        synchronized(stateLock) { restartScheduler() }
+    }
+    private fun restartScheduler() {
+        synchronized(stateLock) {
+            if (active && !released) timeline.resume() else timeline.suspend()
+            clock = null
             scheduler?.removeCallbacks(tick)
             output.cancel()
             if (active && !released) {
@@ -232,7 +248,7 @@ internal class VideoHaptics(
         }
     }
     fun setFormatSupported(supported: Boolean) {
-        handler.post {
+        synchronized(stateLock) {
             if (!released && formatSupported != supported) {
                 formatSupported = supported
                 update()
@@ -276,7 +292,7 @@ internal class HapticAudioSink(
 
     override fun configure(config: AudioSink.AudioSinkConfig) {
         super.configure(config)
-        haptics.timeline.invalidate()
+        haptics.invalidate()
         val inputFormat = config.format
         sampleRate = inputFormat.sampleRate
         channels = inputFormat.channelCount
@@ -291,10 +307,11 @@ internal class HapticAudioSink(
 
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
         // Media3 retries the same buffer until consumed. Analyze once, without retaining its reference.
-        if (!pendingBuffer && buffer.hasRemaining() && haptics.active &&
+        if (!pendingBuffer && buffer.hasRemaining() && haptics.analyzing &&
             (encoding == C.ENCODING_PCM_16BIT || encoding == C.ENCODING_PCM_FLOAT)) {
             val generation = haptics.timeline.generation
-            if (token != generation) { detector.reset(); token = generation }
+            val analysisGeneration = haptics.analysisGeneration
+            if (token != analysisGeneration) { detector.reset(); token = analysisGeneration }
             detector.setSensitivity(haptics.tuning.sensitivity)
             val bytes = if (encoding == C.ENCODING_PCM_FLOAT) 4 else 2
             val start = buffer.position()
@@ -331,18 +348,18 @@ internal class HapticAudioSink(
         return position
     }
     override fun flush() {
-        haptics.timeline.invalidate()
+        haptics.invalidate()
         pendingBuffer = false; detector.reset()
         super.flush()
     }
     override fun handleDiscontinuity() {
-        haptics.timeline.invalidate()
+        haptics.invalidate()
         detector.reset()
         super.handleDiscontinuity()
     }
     override fun reset() {
         haptics.setFormatSupported(false)
-        haptics.timeline.invalidate()
+        haptics.invalidate()
         pendingBuffer = false; detector.reset()
         super.reset()
     }

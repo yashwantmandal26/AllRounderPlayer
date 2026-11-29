@@ -37,6 +37,7 @@ class VideoPlayerActivity : ComponentActivity() {
         const val EXTRA_CINEMA_SEASON = "EXTRA_CINEMA_SEASON"
         const val EXTRA_CINEMA_EPISODE = "EXTRA_CINEMA_EPISODE"
         const val EXTRA_CINEMA_IS_SERIES = "EXTRA_CINEMA_IS_SERIES"
+        const val EXTRA_PREFERRED_AUDIO_LANGUAGE = "EXTRA_PREFERRED_AUDIO_LANGUAGE"
         var onUserLeaveHintListener: (() -> Unit)? = null
         var activeInstance: java.lang.ref.WeakReference<VideoPlayerActivity>? = null
 
@@ -65,6 +66,7 @@ class VideoPlayerActivity : ComponentActivity() {
     private var cinemaSeason by mutableIntStateOf(0)
     private var cinemaEpisode by mutableIntStateOf(0)
     private var cinemaIsSeries by mutableStateOf(false)
+    private var preferredAudioLanguage by mutableStateOf("")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Dismiss any existing PiP or previous player instance so two videos never play at once
@@ -97,6 +99,8 @@ class VideoPlayerActivity : ComponentActivity() {
         cinemaSeason = savedInstanceState?.getInt(EXTRA_CINEMA_SEASON) ?: intent.getIntExtra(EXTRA_CINEMA_SEASON, 0)
         cinemaEpisode = savedInstanceState?.getInt(EXTRA_CINEMA_EPISODE) ?: intent.getIntExtra(EXTRA_CINEMA_EPISODE, 0)
         cinemaIsSeries = savedInstanceState?.getBoolean(EXTRA_CINEMA_IS_SERIES) ?: intent.getBooleanExtra(EXTRA_CINEMA_IS_SERIES, false)
+        preferredAudioLanguage = savedInstanceState?.getString(EXTRA_PREFERRED_AUDIO_LANGUAGE)
+            ?: intent.getStringExtra(EXTRA_PREFERRED_AUDIO_LANGUAGE).orEmpty()
 
         val prefs = com.example.ymediaplayer.data.AppPreferences(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -128,6 +132,7 @@ class VideoPlayerActivity : ComponentActivity() {
                                 cinemaSeason = cinemaSeason,
                                 cinemaEpisode = cinemaEpisode,
                                 cinemaIsSeries = cinemaIsSeries,
+                                preferredAudioLanguage = preferredAudioLanguage.ifBlank { null },
                                 onBack = { finish() },
                                 onOpenSettings = {
                                     val intent = Intent(this@VideoPlayerActivity, MainActivity::class.java).apply {
@@ -200,6 +205,7 @@ class VideoPlayerActivity : ComponentActivity() {
         cinemaSeason = intent.getIntExtra(EXTRA_CINEMA_SEASON, 0)
         cinemaEpisode = intent.getIntExtra(EXTRA_CINEMA_EPISODE, 0)
         cinemaIsSeries = intent.getBooleanExtra(EXTRA_CINEMA_IS_SERIES, false)
+        preferredAudioLanguage = intent.getStringExtra(EXTRA_PREFERRED_AUDIO_LANGUAGE).orEmpty()
         if (newStream && !newHash.isNullOrBlank()) {
             streamTorrentHash = newHash
             isStreaming = true
@@ -270,6 +276,7 @@ class VideoPlayerActivity : ComponentActivity() {
         outState.putInt(EXTRA_CINEMA_SEASON, cinemaSeason)
         outState.putInt(EXTRA_CINEMA_EPISODE, cinemaEpisode)
         outState.putBoolean(EXTRA_CINEMA_IS_SERIES, cinemaIsSeries)
+        outState.putString(EXTRA_PREFERRED_AUDIO_LANGUAGE, preferredAudioLanguage)
         manager.player?.let { player ->
             val prefs = com.example.ymediaplayer.data.AppPreferences(this)
             val dur = player.duration.coerceAtLeast(0L)

@@ -92,13 +92,45 @@ class MusicHapticsControlTest {
             rule.runOnIdle { shown.value = true }
             rule.onNodeWithTag("music_beat_haptics").assertIsOn().performTouchInput { longClick() }
             rule.onNodeWithText("Haptic tuning").assertIsDisplayed()
-            rule.onNodeWithText("Negative: vibration earlier. Positive: vibration later. Tune while your song plays.").assertIsDisplayed()
+            rule.onNodeWithContentDescription("Rumble, swells and grain").performScrollTo().assertExists()
+            rule.onNodeWithText("Negative: vibration earlier. Positive: vibration later. Tune while your song plays.").performScrollTo().assertIsDisplayed()
             rule.onNodeWithText("Done").performClick()
             rule.onNodeWithTag("music_beat_haptics").performClick().assertIsOff()
             assertFalse(prefs.isMusicHapticsEnabled())
         } finally {
             rule.runOnIdle { shown.value = false }
             MusicService.setMusicHapticsEnabled(context, original)
+        }
+    }
+
+    @Test fun musicEffectControlsSaveWithoutChangingMovieOrOtherRoutes() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val preferences = AppPreferences(context)
+        val route = com.example.ymediaplayer.player.currentHapticRoute(context.getSystemService(android.media.AudioManager::class.java))
+        val original = preferences.getMusicHapticTuning(route)
+        val movie = preferences.getVideoHapticTuning(route)
+        val otherRoute = if (route == "bluetooth") "speakers" else "bluetooth"
+        val other = preferences.getMusicHapticTuning(otherRoute)
+        val shown = mutableStateOf(true)
+        try {
+            preferences.setMusicHapticTuning(route, com.example.ymediaplayer.player.HapticTuning(syncMs = -20))
+            rule.setContent { AppRoot { if (shown.value) MusicHapticsControl() } }
+            rule.onNodeWithTag("music_beat_haptics").performTouchInput { longClick() }
+            rule.onNodeWithContentDescription("Rumble, swells and grain").performScrollTo().assertIsOn().performClick().assertIsOff()
+            rule.onNodeWithContentDescription("Texture strength").performScrollTo()
+                .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(0.7f) }
+            rule.onNodeWithContentDescription("Sensitivity").performScrollTo()
+                .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(1.25f) }
+            rule.onNodeWithText("Done").performClick()
+            val saved = preferences.getMusicHapticTuning(route)
+            assertFalse(saved.textures)
+            assertEquals(0.7f, saved.textureStrength, 0.001f)
+            assertEquals(1.25f, saved.sensitivity, 0.001f)
+            assertEquals(movie, preferences.getVideoHapticTuning(route))
+            assertEquals(other, preferences.getMusicHapticTuning(otherRoute))
+        } finally {
+            rule.runOnIdle { shown.value = false }
+            preferences.setMusicHapticTuning(route, original)
         }
     }
 }

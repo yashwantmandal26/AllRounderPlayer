@@ -14,12 +14,12 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class HapticAudioSinkTest {
-    @Test fun musicPcmIsPreservedAndOnlyBassOnsetsAreQueuedOnceAcrossRetries() {
+    @Test fun musicPcmIsPreservedAndBassOnsetsAreQueuedOnceAcrossRetries() {
         for (encoding in listOf(C.ENCODING_PCM_16BIT, C.ENCODING_PCM_FLOAT)) {
             val delegate = mock(AudioSink::class.java)
             val haptics = mock(VideoHaptics::class.java)
             val timeline = HapticTimeline()
-            `when`(haptics.active).thenReturn(true)
+            `when`(haptics.analyzing).thenReturn(true)
             `when`(haptics.tuning).thenReturn(HapticTuning(textures = false))
             `when`(haptics.timeline).thenReturn(timeline)
             val sink = HapticAudioSink(delegate, haptics, musicMode = true)
@@ -41,7 +41,7 @@ class HapticAudioSinkTest {
             assertEquals(ByteOrder.BIG_ENDIAN, buffer.order())
             assertEquals(0, buffer.position())
             assertArrayEquals(original, ByteArray(buffer.remaining()).also { buffer.duplicate().get(it) })
-            assertEquals(CinemaImpact.SOFT_THUMP, timeline.due(420000, 1f, 0))
+            assertEquals(CinemaImpact.HEAVY_THUMP, timeline.due(420000, 1f, 0))
             assertNull(timeline.due(420000, 1f, 200))
             verify(haptics, times(1)).onImpactQueued()
         }
@@ -55,7 +55,7 @@ class HapticAudioSinkTest {
             val delegate = mock(AudioSink::class.java)
             val haptics = mock(VideoHaptics::class.java)
             val timeline = HapticTimeline()
-            `when`(haptics.active).thenReturn(true)
+            `when`(haptics.analyzing).thenReturn(true)
             `when`(haptics.tuning).thenReturn(HapticTuning())
             `when`(haptics.timeline).thenReturn(timeline)
             val sink = HapticAudioSink(delegate, haptics)
@@ -88,7 +88,7 @@ class HapticAudioSinkTest {
             val haptics = mock(VideoHaptics::class.java)
             val timeline = HapticTimeline()
             `when`(haptics.timeline).thenReturn(timeline)
-            `when`(haptics.active).thenReturn(true)
+            `when`(haptics.analyzing).thenReturn(true)
             `when`(haptics.tuning).thenReturn(HapticTuning())
             val sink = HapticAudioSink(delegate, haptics)
             sink.configure(AudioSink.AudioSinkConfig.Builder(format).build())

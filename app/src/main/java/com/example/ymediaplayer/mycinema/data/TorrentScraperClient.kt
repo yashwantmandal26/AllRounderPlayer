@@ -33,13 +33,15 @@ class TorrentScraperClient {
         )
 
         private val HINDI_REGEX = Pattern.compile(
-            "(?i)\\b(hindi|hin[._ -]?eng|eng[._ -]?hin|hin[._ -]?dub|dual[._ -]?audio|multi[._ -]?audio|हिंदी|dubbed)\\b"
+            // A generic "dual audio" or "dubbed" tag does not identify the
+            // language. Only mark a source as Hindi when its metadata says so.
+            "(?i)(^|[^a-z])(hindi|hin[._ -]?eng|eng[._ -]?hin|hin[._ -]?dub|हिंदी)(?=$|[^a-z])"
         )
         private val TAMIL_REGEX = Pattern.compile(
-            "(?i)(\\b|[\\[(])(tamil|tam[._ -]?(dub|audio|5\\.1|ddp|ac3)?|tamilblasters|tamilmv|தமிழ்)(\\b|[])])"
+            "(?i)(\\b|[\\[(])(tamil|tam[._ -]?(dub|audio|5\\.1|ddp|ac3)?|தமிழ்)(\\b|[])])"
         )
         private val TELUGU_REGEX = Pattern.compile(
-            "(?i)(\\b|[\\[(])(telugu|tel[._ -]?(dub|audio|5\\.1|ddp|ac3)?|telugupalaka|తెలుగు)(\\b|[])])"
+            "(?i)(\\b|[\\[(])(telugu|tel[._ -]?(dub|audio|5\\.1|ddp|ac3)?|తెలుగు)(\\b|[])])"
         )
         private val KANNADA_REGEX = Pattern.compile(
             "(?i)(\\b|[\\[(])(kannada|kan[._ -]?(dub|audio|5\\.1|ddp|ac3)?|ಕನ್ನಡ)(\\b|[])])"
@@ -54,7 +56,7 @@ class TorrentScraperClient {
             "(?i)(\\b|[\\[(])(english|eng[._ -]?(sub|dub|audio|5\\.1|ddp|ac3)|eng)(\\b|[])])"
         )
         private val KOREAN_REGEX = Pattern.compile(
-            "(?i)(\\b|[\\[(])(korean|kor[._ -]?(dub|sub|audio|5\\.1)?|한국어|한국|조선말|kdrama)(\\b|[])])|🇰🇷"
+            "(?i)(\\b|[\\[(])(korean|kor[._ -]?(dub|sub|audio|5\\.1)?|한국어|한국|조선말)(\\b|[])])|🇰🇷"
         )
         private val HEVC_REGEX = Pattern.compile("(?i)\\b(hevc|x265|h\\.?265|10bit)\\b")
         private val QUALITY_REGEX = Pattern.compile("(?i)\\b(2160p|4k|1080p|720p|480p)\\b")

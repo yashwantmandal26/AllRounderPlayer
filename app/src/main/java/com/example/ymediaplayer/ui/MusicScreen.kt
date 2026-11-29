@@ -100,6 +100,8 @@ import com.example.ymediaplayer.MainActivity
 import com.example.ymediaplayer.data.AppPreferences
 import com.example.ymediaplayer.data.MusicItem
 import com.example.ymediaplayer.data.MusicRepository
+import com.example.ymediaplayer.data.OnlineMusicRepository
+import com.example.ymediaplayer.data.OnlineMusicFeed
 import com.example.ymediaplayer.service.MusicService
 import com.example.ymediaplayer.player.LrclibLyricsManager
 import com.example.ymediaplayer.player.SongLyrics
@@ -131,6 +133,40 @@ val defaultEqPresets = listOf(
 )
 
 private data class MusicSortOption(val id: String, val label: String, val icon: ImageVector)
+
+private data class OnlineMusicCategory(
+    val id: String,
+    val label: String,
+    val subtitle: String,
+    val icon: ImageVector,
+    val query: String = "",
+    val genre: String? = null,
+    val feed: OnlineMusicFeed = OnlineMusicFeed.SEARCH_POPULAR
+)
+
+private val onlineMusicCategories = listOf(
+    OnlineMusicCategory("TRENDING", "Trending", "Popular now", Icons.Rounded.Whatshot, feed = OnlineMusicFeed.TRENDING),
+    OnlineMusicCategory("INDIA", "Trending India", "Indian search trends", Icons.Rounded.Flag, query = "Indian"),
+    OnlineMusicCategory("HINDI", "Hindi / हिंदी", "Hindi tracks", Icons.Rounded.Language, query = "Hindi"),
+    OnlineMusicCategory("ENGLISH", "English", "English tracks", Icons.Rounded.Language, query = "English"),
+    OnlineMusicCategory("BOLLYWOOD", "Bollywood", "Film & remix", Icons.Rounded.Movie, query = "Bollywood"),
+    OnlineMusicCategory("PUNJABI", "Punjabi / ਪੰਜਾਬੀ", "Punjabi tracks", Icons.Rounded.MusicNote, query = "Punjabi"),
+    OnlineMusicCategory("TAMIL", "Tamil / தமிழ்", "Tamil tracks", Icons.Rounded.MusicNote, query = "Tamil"),
+    OnlineMusicCategory("TELUGU", "Telugu / తెలుగు", "Telugu tracks", Icons.Rounded.MusicNote, query = "Telugu"),
+    OnlineMusicCategory("MALAYALAM", "Malayalam / മലയാളം", "Malayalam tracks", Icons.Rounded.MusicNote, query = "Malayalam"),
+    OnlineMusicCategory("BENGALI", "Bengali / বাংলা", "Bengali tracks", Icons.Rounded.MusicNote, query = "Bengali"),
+    OnlineMusicCategory("MARATHI", "Marathi / मराठी", "Marathi tracks", Icons.Rounded.MusicNote, query = "Marathi"),
+    OnlineMusicCategory("DEVOTIONAL", "Devotional", "Spiritual music", Icons.Rounded.SelfImprovement, genre = "Devotional", feed = OnlineMusicFeed.TRENDING),
+    OnlineMusicCategory("CLASSICAL", "Indian Classical", "Classical search", Icons.Rounded.Piano, query = "Indian classical"),
+    OnlineMusicCategory("ROMANTIC", "Romantic", "Love songs", Icons.Rounded.Favorite, query = "Romantic"),
+    OnlineMusicCategory("INSTRUMENTAL", "Instrumental", "Instrumental music", Icons.Rounded.Piano, query = "Instrumental"),
+    OnlineMusicCategory("LOFI", "Lo-Fi / Chill", "Focus & chill", Icons.Rounded.Headphones, genre = "Lo-Fi", feed = OnlineMusicFeed.TRENDING),
+    OnlineMusicCategory("POP", "Pop", "Pop music", Icons.Rounded.Star, genre = "Pop", feed = OnlineMusicFeed.TRENDING),
+    OnlineMusicCategory("HIPHOP", "Hip-Hop", "Rap & hip-hop", Icons.Rounded.Mic, genre = "Hip-Hop/Rap", feed = OnlineMusicFeed.TRENDING),
+    OnlineMusicCategory("ELECTRONIC", "Electronic", "Electronic music", Icons.Rounded.Bolt, genre = "Electronic", feed = OnlineMusicFeed.TRENDING),
+    OnlineMusicCategory("JAZZ", "Jazz", "Jazz music", Icons.Rounded.GraphicEq, genre = "Jazz", feed = OnlineMusicFeed.TRENDING),
+    OnlineMusicCategory("NEW", "New Releases", "Fresh uploads", Icons.Rounded.NewReleases, feed = OnlineMusicFeed.LATEST)
+)
 
 private val allMusicSortOptions = listOf(
     MusicSortOption("TITLE", "Title (A to Z)", Icons.Rounded.SortByAlpha),
@@ -331,8 +367,18 @@ fun MusicScreen(
     val view = androidx.compose.ui.platform.LocalView.current
     val c = LocalAppColors.current
     val repository = remember { MusicRepository(context) }
+    val onlineRepository = remember { OnlineMusicRepository() }
     val appPreferences = remember { AppPreferences(context) }
     val coroutineScope = rememberCoroutineScope()
+
+    var musicMode by remember { mutableStateOf("OFFLINE") }
+    var onlineSongs by remember { mutableStateOf<List<MusicItem>>(emptyList()) }
+    var isOnlineLoading by remember { mutableStateOf(false) }
+    var onlineError by remember { mutableStateOf<String?>(null) }
+    var onlineReloadNonce by remember { mutableIntStateOf(0) }
+    var selectedOnlineCategoryId by remember { mutableStateOf("TRENDING") }
+    val selectedOnlineCategory = onlineMusicCategories.firstOrNull { it.id == selectedOnlineCategoryId }
+        ?: onlineMusicCategories.first()
 
     var allSongs by remember { mutableStateOf<List<MusicItem>>(MusicRepository.getCachedMusic() ?: emptyList()) }
     var isLoading by remember { mutableStateOf(MusicRepository.getCachedMusic() == null) }
@@ -412,6 +458,27 @@ fun MusicScreen(
             kotlinx.coroutines.delay(150)
             try { searchFocusRequester.requestFocus() } catch (_: Exception) {}
         }
+    }
+
+    // Search the public Audius catalog only while Online mode is selected.
+    // The small debounce prevents a request for every keystroke.
+    LaunchedEffect(musicMode, searchQuery, selectedOnlineCategoryId, onlineReloadNonce) {
+        if (musicMode != "ONLINE") return@LaunchedEffect
+        if (searchQuery.isNotBlank()) delay(350L)
+        isOnlineLoading = true
+        onlineError = null
+        val category = onlineMusicCategories.firstOrNull { it.id == selectedOnlineCategoryId }
+            ?: onlineMusicCategories.first()
+        val isSearch = searchQuery.isNotBlank()
+        onlineRepository.getTracks(
+            query = if (isSearch) searchQuery else category.query,
+            genre = if (isSearch) null else category.genre,
+            feed = if (isSearch) OnlineMusicFeed.SEARCH_POPULAR else category.feed
+        ).fold(
+            onSuccess = { tracks -> onlineSongs = tracks },
+            onFailure = { error -> onlineError = error.message ?: "Could not load online music" }
+        )
+        isOnlineLoading = false
     }
     var selectedCategory by remember { mutableStateOf("Explore") } // Default to Explore screen on music open
     var selectedArtist by remember { mutableStateOf<String?>(null) }
@@ -616,7 +683,7 @@ fun MusicScreen(
                 if (mediaItem != null) {
                     val mediaId = mediaItem.mediaId
                     val uriStr = mediaItem.localConfiguration?.uri?.toString()
-                    val nextSong = allSongs.find {
+                    val nextSong = (allSongs + onlineSongs).find {
                         (mediaId.isNotBlank() && it.id.toString() == mediaId) || it.uri.toString() == uriStr
                     } ?: MusicService.currentMusicItem.value
                     if (nextSong != null) {
@@ -643,7 +710,7 @@ fun MusicScreen(
             if (currentMediaItem != null) {
                 val mediaId = currentMediaItem.mediaId
                 val uriStr = currentMediaItem.localConfiguration?.uri?.toString()
-                val found = allSongs.find {
+                val found = (allSongs + onlineSongs).find {
                     (mediaId.isNotBlank() && it.id.toString() == mediaId) || it.uri.toString() == uriStr
                 } ?: MusicService.currentMusicItem.value
                 if (found != null) {
@@ -976,8 +1043,84 @@ fun MusicScreen(
                     }
                 }
 
+                // Library source toggle. Offline is the device MediaStore;
+                // Online is a searchable, creator-published Audius catalog.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(c.cardBg)
+                        .border(1.dp, c.glassBorder, RoundedCornerShape(15.dp))
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(
+                        Triple("OFFLINE", "Offline", Icons.Rounded.DownloadForOffline),
+                        Triple("ONLINE", "Online", Icons.Rounded.Cloud)
+                    ).forEach { (mode, label, icon) ->
+                        val selected = musicMode == mode
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(if (selected) c.accentBlue else Color.Transparent)
+                                .clickable {
+                                    musicMode = mode
+                                    selectedCategory = "Explore"
+                                    if (mode == "OFFLINE") onlineError = null
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp), tint = if (selected) c.onAccent else c.textSecondary)
+                            Spacer(Modifier.width(6.dp))
+                            Text(label, color = if (selected) c.onAccent else c.textPrimary, fontSize = 13.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
+                        }
+                    }
+                }
+
+                // Online discovery categories. The row is intentionally scrollable
+                // so regional languages and genre options remain one tap away.
+                if (musicMode == "ONLINE" && !isSearching && searchQuery.isEmpty()) {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(onlineMusicCategories, key = { it.id }) { category ->
+                            val selected = selectedOnlineCategoryId == category.id
+                            val shape = RoundedCornerShape(16.dp)
+                            Row(
+                                modifier = Modifier
+                                    .clip(shape)
+                                    .background(if (selected) c.accentBlue else c.cardBgElevated)
+                                    .border(1.dp, if (selected) c.accentBlue else c.glassBorder, shape)
+                                    .clickable { selectedOnlineCategoryId = category.id }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    category.icon,
+                                    contentDescription = category.subtitle,
+                                    tint = if (selected) c.onAccent else c.textSecondary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    category.label,
+                                    color = if (selected) c.onAccent else c.textPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // ─── Modern Online Category Pills ───────────────────────────
-                if (!isSearching && searchQuery.isEmpty()) {
+                if (musicMode == "OFFLINE" && !isSearching && searchQuery.isEmpty()) {
                     val categories = remember(includeRecordings, includeRingtones) {
                         buildList {
                             add("Explore" to Icons.Rounded.AutoAwesome)
@@ -1053,9 +1196,86 @@ fun MusicScreen(
             }
 
             // ─── Main Content Body ───────────────────────────────────────────
-            if (isLoading) {
+            if (isLoading && musicMode == "OFFLINE") {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = c.accentBlue, strokeWidth = 3.dp)
+                }
+            } else if (musicMode == "ONLINE") {
+                when {
+                    isOnlineLoading && onlineSongs.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = c.accentBlue, strokeWidth = 3.dp)
+                    }
+                    onlineError != null && onlineSongs.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(28.dp)) {
+                            Icon(Icons.Rounded.CloudOff, contentDescription = null, tint = c.textSecondary, modifier = Modifier.size(54.dp))
+                            Spacer(Modifier.height(12.dp))
+                            Text("Online music is unavailable", color = c.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(6.dp))
+                            Text(onlineError.orEmpty(), color = c.textSecondary, fontSize = 13.sp, textAlign = TextAlign.Center)
+                            Spacer(Modifier.height(16.dp))
+                            OutlinedButton(onClick = { onlineError = null; onlineReloadNonce++ }) { Text("Try again") }
+                        }
+                    }
+                    onlineSongs.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("No online tracks found", color = c.textSecondary, fontSize = 14.sp)
+                    }
+                    else -> LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = if (currentlyPlaying != null) 210.dp else 120.dp)
+                    ) {
+                        item {
+                            Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.Cloud, contentDescription = null, tint = c.accentBlue, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        if (searchQuery.isBlank()) selectedOnlineCategory.label.uppercase(Locale.getDefault()) else "SEARCH RESULTS",
+                                        color = c.textPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 1.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (isOnlineLoading) {
+                                        Spacer(Modifier.width(10.dp))
+                                        CircularProgressIndicator(color = c.accentBlue, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                                    }
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    if (searchQuery.isBlank()) selectedOnlineCategory.subtitle
+                                    else "Free creator-published tracks matching \"$searchQuery\"",
+                                    color = c.textSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        items(onlineSongs, key = { "online_${it.id}" }) { song ->
+                            val isCurrent = currentlyPlaying?.id == song.id
+                            // Audius stream URLs are signed and can rotate; use
+                            // the stable catalog permalink as the favorite key.
+                            val favoriteKey = song.path.takeIf { it.startsWith("https://audius.co/") }
+                                ?: song.uri.toString()
+                            MusicListItem(
+                                song = song,
+                                isCurrentlyPlaying = isCurrent,
+                                isPlaying = isPlaying && isCurrent,
+                                isFavorite = favorites.contains(favoriteKey),
+                                onFavoriteToggle = {
+                                    appPreferences.toggleMusicFavorite(favoriteKey)
+                                    favorites = appPreferences.getMusicFavorites()
+                                },
+                                onLongClick = null,
+                                onMoreClick = null,
+                                onClick = {
+                                    if (!isCurrent) playSongForce(song, onlineSongs) else MusicService.togglePlayPause()
+                                }
+                            )
+                        }
+                    }
                 }
             } else if (allSongs.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -3666,7 +3886,7 @@ fun MusicListItem(
                     .border(1.dp, c.accentBlue.copy(alpha = 0.4f), itemShape)
                 else Modifier
             )
-            .bounceClick(scaleDown = 0.985f, onLongClick = onLongClick, onClick = onClick)
+            .combinedClickable(onLongClick = onLongClick, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

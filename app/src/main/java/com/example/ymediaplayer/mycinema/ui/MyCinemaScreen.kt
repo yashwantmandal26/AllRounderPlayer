@@ -91,7 +91,7 @@ fun MyCinemaScreen(
     refreshTrigger: Int = 0,
     onDetailStateChanged: (Boolean) -> Unit = {},
     onPlayOfflineMovie: (OfflineCinemaMovie, List<OfflineCinemaMovie>) -> Unit = { _, _ -> },
-    onStreamSource: (TmdbItem, TorrentSource) -> Unit,
+    onStreamSource: (TmdbItem, TorrentSource, String?) -> Unit,
     onDownloadSource: (TmdbItem, TorrentSource) -> Unit,
     libraryOpenType: String? = null,
     onCloseLibrary: () -> Unit = {},
@@ -676,13 +676,15 @@ fun MyCinemaScreen(
                 }
             } else {
                 // Default Feed (Ordered: Downloaded & Offline -> Recently Released -> Trending -> Upcoming)
+                val feedListState = androidx.compose.foundation.lazy.rememberLazyListState()
                 LazyColumn(
+                    state = feedListState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 100.dp)
                 ) {
                     // 0. TOP: Downloaded & Offline Movies
                     if (offlineMovies.isNotEmpty()) {
-                        item {
+                        item(key = "section_offline") {
                             SectionHeader(
                                 title = "OFFLINE (${offlineMovies.size})",
                                 titleColor = Color(0xFF00E676)
@@ -706,7 +708,7 @@ fun MyCinemaScreen(
 
                     // 1. Recently Released (Movies & Web Series)
                     if (recentlyReleased.isNotEmpty()) {
-                        item {
+                        item(key = "section_recently_released") {
                             SectionHeader(title = "🆕 RECENTLY RELEASED")
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 16.dp),
@@ -721,7 +723,7 @@ fun MyCinemaScreen(
 
                     // 2. Trending Worldwide
                     if (trendingMovies.isNotEmpty()) {
-                        item {
+                        item(key = "section_trending_movies") {
                             Spacer(Modifier.height(18.dp))
                             SectionHeader(title = "🔥 TRENDING MOVIES")
                             LazyRow(
@@ -737,7 +739,7 @@ fun MyCinemaScreen(
 
                     // 3. Popular in India
                     if (trendingIndia.isNotEmpty()) {
-                        item {
+                        item(key = "section_trending_india") {
                             Spacer(Modifier.height(18.dp))
                             SectionHeader(title = "🇮🇳 POPULAR IN INDIA")
                             LazyRow(
@@ -753,7 +755,7 @@ fun MyCinemaScreen(
 
                     // 4. Trending Series
                     if (trendingSeries.isNotEmpty()) {
-                        item {
+                        item(key = "section_trending_series") {
                             Spacer(Modifier.height(18.dp))
                             SectionHeader(title = "📺 TOP WEB SERIES")
                             LazyRow(
@@ -768,7 +770,7 @@ fun MyCinemaScreen(
                     }
 
                     // 5. Upcoming Movies
-                    item {
+                    item(key = "section_upcoming") {
                         Spacer(Modifier.height(18.dp))
                         SectionHeader(title = "📅 UPCOMING MOVIES")
 
@@ -892,10 +894,10 @@ fun MyCinemaScreen(
                     activeItemForSources = null
                     sourcesSearchJob?.cancel()
                 },
-                onStreamClick = { source ->
+                onStreamClick = { source, requestedAudioLanguage ->
                     activeItemForSources = null
                     activeDetailItem = null
-                    onStreamSource(item, source)
+                    onStreamSource(item, source, requestedAudioLanguage)
                 },
                 onDownloadClick = { source ->
                     onDownloadSource(item, source)
@@ -1064,8 +1066,8 @@ private fun MyCinemaCard(
 
     Column(
         modifier = modifier
-            .bounceClick(onClick = onClick)
             .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
     ) {
         Box(
             modifier = Modifier

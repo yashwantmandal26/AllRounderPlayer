@@ -83,7 +83,7 @@ fun TorrentSourcesBottomSheet(
     sources: List<TorrentSource>,
     isLoading: Boolean,
     onDismiss: () -> Unit,
-    onStreamClick: (TorrentSource) -> Unit,
+    onStreamClick: (TorrentSource, String?) -> Unit,
     onDownloadClick: (TorrentSource) -> Unit
 ) {
     val c = LocalAppColors.current
@@ -124,6 +124,19 @@ fun TorrentSourcesBottomSheet(
     var selectedQualityFilter by remember { mutableStateOf("All") } // "All", "2160p", "1080p", "720p"
     var selectedSeasonFilter by remember(item.id, item.selectedSeason, item.selectedEpisode) { mutableStateOf("All") } // "All", "Packs", "S1", "S2"...
     var selectedSortOption by remember { mutableStateOf("SPEED") } // "SPEED", "SIZE", "QUALITY"
+
+    fun selectedAudioLanguageCode(): String? = when (selectedLangFilter) {
+        "Hindi" -> "hi"
+        "Korean" -> "ko"
+        "Tamil" -> "ta"
+        "Telugu" -> "te"
+        "Malayalam" -> "ml"
+        "Kannada" -> "kn"
+        "Bangla" -> "bn"
+        "English" -> "en"
+        "Dual" -> "dual"
+        else -> null
+    }
 
     val isSeriesItem = remember(item, sources) {
         item.isSeries || sources.any {
@@ -619,7 +632,7 @@ fun TorrentSourcesBottomSheet(
                                     packSourceForEpisodePicker = source
                                 } else {
                                     registerTargetEpisode()
-                                    onStreamClick(source)
+                                    onStreamClick(source, selectedAudioLanguageCode())
                                 }
                             },
                             onPackClick = {
@@ -671,7 +684,7 @@ fun TorrentSourcesBottomSheet(
                     if (hash != null) {
                         TorrentEngine.setSelectedFileIndex(hash, epFile.index)
                     }
-                    onStreamClick(src)
+                    onStreamClick(src, selectedAudioLanguageCode())
                 }
             )
         }

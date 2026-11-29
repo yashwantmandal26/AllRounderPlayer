@@ -21,7 +21,7 @@ internal interface PcmHapticDetector {
 }
 
 /** Separate bass and broadband onsets; a short confirmation window shapes each impact. */
-internal class HapticDetector : PcmHapticDetector {
+internal class HapticDetector(private val impactCooldownUs: Long = COOLDOWN_US) : PcmHapticDetector {
     private var rate = 48000
     private var channels = 2
     private var low = DoubleArray(2)
@@ -144,7 +144,7 @@ internal class HapticDetector : PcmHapticDetector {
         val bassOnset = bassRatio > 0.35 && bassNovelty > 3.0 * sqrt(thresholdScale) &&
             bassEnergy > previousBass * 1.6 && bassEnergy > 0.0015 * thresholdScale && energy > 0.0025 * thresholdScale
         val fire = candidateWindows == 0 && warmup >= 20 && armed &&
-            (broadbandOnset || bassOnset) && windowStartUs - lastEventUs >= COOLDOWN_US
+            (broadbandOnset || bassOnset) && windowStartUs - lastEventUs >= impactCooldownUs
         baseline += (if (energy > baseline) 0.06 else 0.025) * (energy - baseline)
         bassBaseline += (if (bassEnergy > bassBaseline) 0.06 else 0.025) * (bassEnergy - bassBaseline)
         previous = energy
@@ -198,12 +198,20 @@ internal class HapticTimeline(private val impactCooldownMs: Long = 180L) {
     data class Event(val positionUs: Long, val signal: HapticSignal, val generation: Long)
     private val pending = java.util.PriorityQueue<Event>(compareBy<Event> { it.positionUs }.thenBy { it.signal.texture })
     private val played = java.util.ArrayDeque<Pair<Long, Double>>()
+    private val retained = java.util.ArrayDeque<Event>()
+    private var suspended = false
     private var lastImpactMs = Long.MIN_VALUE / 2
     private var impactEndMs = Long.MIN_VALUE / 2
     @Volatile var generation = 0L
         private set
 
-    @Synchronized fun invalidate() { generation++; pending.clear() }
+    @Synchronized fun invalidate() { generation++; pending.clear(); retained.clear() }
+    /** Playback gates keep decoded lookahead, so resume/tuning need no new PCM to react. */
+    @Synchronized fun suspend() { generation++; pending.clear(); suspended = true }
+    @Synchronized fun resume() {
+        generation++; pending.clear(); suspended = false
+        retained.forEach { pending.add(it.copy(generation = generation)) }
+    }
     @Synchronized fun hasPendingEvents(): Boolean = pending.isNotEmpty()
 
     /** True only when an empty mailbox becomes nonempty, so the worker can be woken once. */
@@ -211,10 +219,21 @@ internal class HapticTimeline(private val impactCooldownMs: Long = 180L) {
         offer(positionUs, HapticSignal.fixed(impact), token)
 
     @Synchronized fun offer(positionUs: Long, signal: HapticSignal, token: Long): Boolean {
-        if (token != generation || pending.size >= 32) return false
+        if (token != generation) return false
+        val event = Event(positionUs, signal, token)
+        retained.addLast(event)
+        while (retained.size > 256) retained.removeFirst()
+        if (suspended) return false
+        // Retain several seconds of decoded lookahead without letting distant packets
+        // displace an imminent impact when a large decoder buffer arrives at once.
+        if (pending.size >= 256) {
+            val furthest = pending.maxByOrNull { it.positionUs } ?: return false
+            if (positionUs >= furthest.positionUs) return false
+            pending.remove(furthest)
+        }
         val head = pending.peek()
         val wake = head == null || positionUs < head.positionUs
-        pending.add(Event(positionUs, signal, token))
+        pending.add(event)
         return wake
     }
 
@@ -234,10 +253,20 @@ internal class HapticTimeline(private val impactCooldownMs: Long = 180L) {
             if (lateMs < 0) return null
             pending.remove()
             if (next.generation != generation) continue
+            if (!next.signal.texture) retained.removeAll { it.positionUs == next.positionUs && it.signal === next.signal }
+            if (next.signal.texture && nowMs < impactEndMs) {
+                // A short punch interrupts the motor, then the remaining measured
+                // texture resumes instead of losing a whole envelope packet.
+                val skipUs = (positionUs - next.positionUs).coerceAtLeast(0L) +
+                    ((impactEndMs - nowMs) * 1000 * speed.toDouble()).toLong()
+                next.signal.trimStart((skipUs + 999) / 1000)?.let { remainder ->
+                    pending.add(next.copy(positionUs = next.positionUs + ((skipUs + 999) / 1000) * 1000, signal = remainder))
+                }
+                continue
+            }
             var signal = (if (tuning != null) tuning.render(next.signal) else next.signal.scaled(intensity.toDouble().coerceIn(0.0, 1.5)))
                 ?.atSpeed(speed) ?: continue
             if (signal.texture) {
-                if (nowMs < impactEndMs) continue
                 signal = signal.trimStart(lateMs.toLong()) ?: continue
                 // Submit already-known adjacent audio in one waveform to avoid restarting the motor
                 // every 80 ms. Keep future impacts queued so they can interrupt on their own deadline.

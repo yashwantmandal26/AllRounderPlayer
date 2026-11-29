@@ -771,12 +771,25 @@ class AppPreferences(private val prefs: SharedPreferences) {
     fun setMusicHapticsEnabled(enabled: Boolean) { prefs.edit().putBoolean("music_haptics_enabled", enabled).apply() }
     internal fun getMusicHapticTuning(route: String) = com.example.ymediaplayer.player.HapticTuning(
         strength = prefs.getFloat("music_haptic_strength_$route", 1f),
+        impactStrength = prefs.getFloat("music_haptic_impact_$route", 1f),
+        textureStrength = prefs.getFloat("music_haptic_texture_$route", 1f),
+        detail = prefs.getFloat("music_haptic_detail_$route", 1f),
+        dynamics = prefs.getFloat("music_haptic_dynamics_$route", 1f / 3f),
+        sensitivity = prefs.getFloat("music_haptic_sensitivity_$route", 1f),
         syncMs = prefs.getLong("music_haptic_sync_$route", -20L),
-        textures = false
+        impacts = prefs.getBoolean("music_haptic_impacts_$route", true),
+        textures = prefs.getBoolean("music_haptic_textures_$route", true)
     ).bounded()
     internal fun setMusicHapticTuning(route: String, value: com.example.ymediaplayer.player.HapticTuning) {
         val tuning = value.bounded()
         prefs.edit().putFloat("music_haptic_strength_$route", tuning.strength)
+            .putFloat("music_haptic_impact_$route", tuning.impactStrength)
+            .putFloat("music_haptic_texture_$route", tuning.textureStrength)
+            .putFloat("music_haptic_detail_$route", tuning.detail)
+            .putFloat("music_haptic_dynamics_$route", tuning.dynamics)
+            .putFloat("music_haptic_sensitivity_$route", tuning.sensitivity)
+            .putBoolean("music_haptic_impacts_$route", tuning.impacts)
+            .putBoolean("music_haptic_textures_$route", tuning.textures)
             .putLong("music_haptic_sync_$route", tuning.syncMs).apply()
     }
     fun getVideoHapticStrength(route: String): Float = prefs.getFloat("video_haptic_strength_$route", 1f)

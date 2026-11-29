@@ -69,7 +69,7 @@ fun VideoDetailedListItem(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 2.dp)
+            .padding(horizontal = 14.dp, vertical = 1.dp)
             .then(if (c.isMatte) Modifier else Modifier.shadow(
                 elevation = if (!c.isDark) 2.dp else if (isSelected) 8.dp else 4.dp,
                 shape = RoundedCornerShape(cornerRadius),
@@ -106,7 +106,7 @@ fun VideoDetailedListItem(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             // Selection Checkbox
@@ -130,8 +130,8 @@ fun VideoDetailedListItem(
             // Thumbnail with 3D Bezel
             Box(
                 modifier = Modifier
-                    .width(104.dp)
-                    .height(64.dp)
+                    .width(116.dp)
+                    .height(72.dp)
                     .shadow(4.dp, RoundedCornerShape(12.dp), ambientColor = Color.Black.copy(0.65f))
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color(0xFF282A36))
@@ -178,15 +178,6 @@ fun VideoDetailedListItem(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.height(4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (progress > 0 && video.duration > 0) {
-                        val pct = ((progress.toFloat() / video.duration) * 100).toInt()
-                        Text("Resume: ${formatTime(progress)} ($pct%)", fontSize = 12.sp, color = c.accentBlue, fontWeight = FontWeight.SemiBold)
-                        Text("·", fontSize = 10.sp, color = c.textSecondary)
-                    }
-                    Text(formatSize(video.size), fontSize = 12.sp, color = c.textSecondary)
-                }
             }
 
             // Favorite Button
@@ -225,7 +216,7 @@ fun VideoCompactListItem(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 1.5.dp)
+            .padding(horizontal = 14.dp, vertical = 1.dp)
             .then(if (c.isMatte) Modifier else Modifier.shadow(
                 elevation = if (isSelected) 8.dp else 4.dp,
                 shape = RoundedCornerShape(14.dp),
@@ -278,8 +269,8 @@ fun VideoCompactListItem(
         // Dense Thumbnail
         Box(
             modifier = Modifier
-                .width(68.dp)
-                .height(44.dp)
+                .width(84.dp)
+                .height(56.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .background(Color(0xFF282A36))
                 .border(0.8.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(8.dp))
@@ -316,21 +307,12 @@ fun VideoCompactListItem(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 video.title.substringBeforeLast("."),
-                fontSize = 13.5.sp,
+                fontSize = 14.5.sp,
                 color = c.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 fontWeight = FontWeight.Medium
             )
-            Spacer(Modifier.height(2.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(formatSize(video.size), fontSize = 11.sp, color = c.textSecondary)
-                if (progress > 0 && video.duration > 0) {
-                    val pct = ((progress.toFloat() / video.duration) * 100).toInt()
-                    Text("·", fontSize = 10.sp, color = c.textSecondary)
-                    Text("$pct% watched", fontSize = 11.sp, color = c.accentBlue, fontWeight = FontWeight.SemiBold)
-                }
-            }
         }
 
         if (!inSelectionMode) {
@@ -485,18 +467,6 @@ fun VideoGridItem2(
                 overflow = TextOverflow.Ellipsis,
                 lineHeight = 16.sp
             )
-            Spacer(Modifier.height(4.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(formatSize(video.size), fontSize = 11.sp, color = c.textSecondary)
-                if (progress > 0 && video.duration > 0) {
-                    val pct = ((progress.toFloat() / video.duration) * 100).toInt()
-                    Text("$pct%", fontSize = 10.sp, color = c.accentBlue, fontWeight = FontWeight.Bold)
-                }
-            }
         }
     }
 }
@@ -835,21 +805,6 @@ fun VideoLargeCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(formatSize(video.size), fontSize = 13.sp, color = c.textSecondary)
-                    Text("·", fontSize = 12.sp, color = c.textSecondary)
-                    Text(formatTime(video.duration), fontSize = 13.sp, color = c.textSecondary)
-                }
-                if (progress > 0 && video.duration > 0) {
-                    Text("Resume at ${formatTime(progress)}", fontSize = 12.sp, color = c.accentBlue, fontWeight = FontWeight.SemiBold)
-                }
-            }
         }
     }
 }

@@ -35,16 +35,16 @@ internal fun Modifier.homeBackdropSource(layer: GraphicsLayer): Modifier = drawW
     drawLayer(layer)
 }
 
-/** Live screen blur across the entire footer, including the system navigation inset. */
+/** Frosted screen scrim across the footer, with optional live backdrop blur. */
 @Composable
 internal fun HomeNavigationBackdrop(
-    source: GraphicsLayer,
+    source: GraphicsLayer?,
     sourcePosition: Offset,
     tint: Color,
     modifier: Modifier = Modifier
 ) {
     var position by remember { mutableStateOf(Offset.Zero) }
-    val supportsBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val supportsBlur = source != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val density = LocalDensity.current
     val blurPasses = remember(density, supportsBlur) {
         if (supportsBlur) listOf(
@@ -59,7 +59,7 @@ internal fun HomeNavigationBackdrop(
         } else emptyList()
     }
     Box(modifier.clipToBounds().onGloballyPositioned { position = it.positionInRoot() }
-        // The blur is an opaque touch boundary even where its pixels are transparent.
+        // The backdrop is an opaque touch boundary even where its pixels are transparent.
         // Nav/mini-player controls are separate siblings above this layer and keep their input.
         // Do not use clickable: empty footer space has no action, ripple or accessibility click.
         .pointerInput(Unit) {
@@ -69,7 +69,7 @@ internal fun HomeNavigationBackdrop(
                 }
             }
         }) {
-        if (supportsBlur) {
+        if (supportsBlur && source != null) {
             // Each stronger copy replaces the preceding copy gradually. Fading a single
             // fixed-radius blur would change opacity while retaining the same blur size.
             blurPasses.forEach { (blurEffect, fadeStart, fadeEnd) ->
@@ -101,8 +101,8 @@ internal fun HomeNavigationBackdrop(
             Modifier.matchParentSize().background(
                 Brush.verticalGradient(
                     0f to Color.Transparent,
-                    0.25f to tint.copy(alpha = if (supportsBlur) 0.12f else 0.40f),
-                    0.65f to tint.copy(alpha = if (supportsBlur) 0.30f else 0.80f),
+                    0.25f to tint.copy(alpha = if (supportsBlur) 0.12f else 0.45f),
+                    0.65f to tint.copy(alpha = if (supportsBlur) 0.30f else 0.84f),
                     1f to tint.copy(alpha = if (supportsBlur) 0.48f else 0.96f)
                 )
             )

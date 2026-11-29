@@ -716,11 +716,12 @@ object VideoPlaybackManager {
         val listener = object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
                 if (events.containsAny(Player.EVENT_POSITION_DISCONTINUITY,
-                        Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_PLAYBACK_PARAMETERS_CHANGED,
+                        Player.EVENT_MEDIA_ITEM_TRANSITION,
                         Player.EVENT_AUDIO_SESSION_ID, Player.EVENT_PLAYER_ERROR)) {
                     haptics.invalidate()
                 }
-                haptics.setPlaying(player.isPlaying)
+                if (events.contains(Player.EVENT_PLAYBACK_PARAMETERS_CHANGED)) haptics.refreshTiming()
+                haptics.setPlaying(player.isPlaying && player.volume > 0f)
             }
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying.value = playing
