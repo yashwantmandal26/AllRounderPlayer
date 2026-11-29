@@ -28,7 +28,7 @@ internal fun isTorrentMediaRequest(scheme: String?, path: String?, mediaPath: St
 class TorrentStreamDataSource(
     private val hash: String,
     private val filePath: String
-) : BaseDataSource(/* isNetwork = */ false) {
+) : BaseDataSource(/* isNetwork = */ true) {
 
     private var file: RandomAccessFile? = null
     private var uri: Uri? = null
@@ -97,12 +97,17 @@ class TorrentStreamDataSource(
         val maxWaitMs = 30_000L
 
         if (currentPiece != null) {
-            val isSeek = isInitialReadAfterOpen || (lastRequestedPiece >= 0 && kotlin.math.abs(currentPiece - lastRequestedPiece) > 2)
+            val previousPiece = lastRequestedPiece
+            val pieceChanged = currentPiece != previousPiece
+            val isSeek = isInitialReadAfterOpen || (previousPiece >= 0 && kotlin.math.abs(currentPiece - previousPiece) > 2)
             isInitialReadAfterOpen = false
             lastRequestedPiece = currentPiece
 
-            // Urgently prioritize current piece & queue next lookahead pieces (clearing stale deadlines if seeking)
-            TorrentEngine.prioritizeStreamPiece(hash, currentPiece, isSeek = isSeek)
+            // Avoid repeatedly mutating native piece priorities for every small
+            // extractor read. Reprioritize only when playback enters a new piece.
+            if (pieceChanged) {
+                TorrentEngine.prioritizeStreamPiece(hash, currentPiece, isSeek = isSeek)
+            }
 
             // Progressive buffer loop: wait until libtorrent has downloaded and verified this piece
             val waitStart = android.os.SystemClock.elapsedRealtime()

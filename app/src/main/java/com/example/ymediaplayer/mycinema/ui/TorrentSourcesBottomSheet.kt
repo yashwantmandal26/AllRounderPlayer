@@ -70,7 +70,8 @@ private fun sortTorrentSources(sources: List<TorrentSource>, sortOption: String)
             .thenBy { it.sizeForSorting() }
     )
     else -> sources.sortedWith(
-        compareByDescending<TorrentSource> { it.seeds }
+        compareByDescending<TorrentSource> { it.healthScore }
+            .thenByDescending { it.seeds }
             .thenByDescending { it.peers }
             .thenBy { it.sizeForSorting() }
     )

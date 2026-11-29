@@ -287,9 +287,37 @@ object VideoPlaybackManager {
         val targetBytes: Int
     )
 
-    private fun bufferProfile(context: Context): BufferProfile {
+    private fun bufferProfile(context: Context, torrentStreaming: Boolean): BufferProfile {
         val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val memoryClass = manager?.memoryClass ?: 128
+        if (torrentStreaming) {
+            return when {
+                manager?.isLowRamDevice == true || memoryClass <= 128 -> BufferProfile(
+                    minBufferMs = 8_000,
+                    maxBufferMs = 45_000,
+                    playbackBufferMs = 3_000,
+                    rebufferMs = 8_000,
+                    backBufferMs = 2_000,
+                    targetBytes = 24 * 1024 * 1024
+                )
+                memoryClass <= 256 -> BufferProfile(
+                    minBufferMs = 12_000,
+                    maxBufferMs = 60_000,
+                    playbackBufferMs = 4_000,
+                    rebufferMs = 10_000,
+                    backBufferMs = 4_000,
+                    targetBytes = 48 * 1024 * 1024
+                )
+                else -> BufferProfile(
+                    minBufferMs = 20_000,
+                    maxBufferMs = 90_000,
+                    playbackBufferMs = 5_000,
+                    rebufferMs = 12_000,
+                    backBufferMs = 8_000,
+                    targetBytes = 96 * 1024 * 1024
+                )
+            }
+        }
         return when {
             manager?.isLowRamDevice == true || memoryClass <= 128 -> BufferProfile(
                 minBufferMs = 4_000,
@@ -629,7 +657,8 @@ object VideoPlaybackManager {
             setEnableAudioTrackPlaybackParams(true)
         }
 
-        val profile = bufferProfile(applicationContext)
+        val torrentStreaming = activeStreamingHash != null
+        val profile = bufferProfile(applicationContext, torrentStreaming)
         // Keep enough data for high-bitrate playback while respecting low-RAM devices.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
@@ -640,7 +669,7 @@ object VideoPlaybackManager {
             )
             .setBackBuffer(profile.backBufferMs, true)
             .setTargetBufferBytes(profile.targetBytes)
-            .setPrioritizeTimeOverSizeThresholds(false)
+            .setPrioritizeTimeOverSizeThresholds(torrentStreaming)
             .build()
 
         val newPlayer = ExoPlayer.Builder(

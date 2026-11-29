@@ -8,8 +8,8 @@ import org.junit.Test
 class TorrentEngineStreamingTest {
 
     @Test
-    fun defaultStreamBufferIsFourMegabytes() {
-        assertEquals(4 * 1024 * 1024L, TorrentEngine.DEFAULT_STREAM_BUFFER_BYTES)
+    fun defaultStreamBufferIsEightMegabytes() {
+        assertEquals(8 * 1024 * 1024L, TorrentEngine.DEFAULT_STREAM_BUFFER_BYTES)
     }
 
     @Test

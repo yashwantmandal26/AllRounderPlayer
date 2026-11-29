@@ -113,6 +113,8 @@ object TorrentEngine {
 
     private val engineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var progressTickerJob: Job? = null
+    private val recoveringStreams = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val streamRecoveryAttempts = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
     fun startProgressTicker() {
         if (progressTickerJob?.isActive == true) return
@@ -236,7 +238,7 @@ object TorrentEngine {
         return if (largestVideoIndex >= 0) largestVideoIndex else largestAnyIndex
     }
 
-    const val DEFAULT_STREAM_BUFFER_BYTES = 4 * 1024 * 1024L // 4 MB lightweight buffer for near-instant streaming
+    const val DEFAULT_STREAM_BUFFER_BYTES = 8 * 1024 * 1024L // 8 MB startup buffer for smoother torrent playback
 
     data class TorrentFileInfo(
         val index: Int,
@@ -548,6 +550,7 @@ object TorrentEngine {
                                     try { handle.addTracker(AnnounceEntry(tr)) } catch (_: Exception) {}
                                 }
                                 applyTorrentFilePriorities(handle, isStream)
+                                streamRecoveryAttempts.remove(hash)
                                 updateState(hash) {
                                     if (it.status == TorrentDownloadState.Status.PAUSED) it
                                     else it.copy(status = TorrentDownloadState.Status.DOWNLOADING)
@@ -581,12 +584,18 @@ object TorrentEngine {
                                     savePath = targetFile
                                 )
                             }
+                            streamRecoveryAttempts.remove(hash)
                         }
                         is TorrentErrorAlert -> {
                             val handle = alert.handle()
                             val hash = handle?.infoHash()?.toHex()?.lowercase() ?: return
-                            updateState(hash) {
-                                it.copy(status = TorrentDownloadState.Status.ERROR, error = alert.message())
+                            val state = _downloads.value[hash]
+                            if (state?.isStream == true) {
+                                scheduleStreamRecovery(context.applicationContext, state, alert.message())
+                            } else {
+                                updateState(hash) {
+                                    it.copy(status = TorrentDownloadState.Status.ERROR, error = alert.message())
+                                }
                             }
                         }
                         else -> {}
@@ -600,6 +609,60 @@ object TorrentEngine {
             startProgressTicker()
         } catch (e: Exception) {
             android.util.Log.e("TorrentEngine", "Failed to init SessionManager: ${e.message}")
+        }
+    }
+
+    private fun scheduleStreamRecovery(context: Context, state: TorrentDownloadState, message: String) {
+        val attempt = streamRecoveryAttempts.merge(state.id, 1, Int::plus) ?: 1
+        if (attempt > 3 || !recoveringStreams.add(state.id)) {
+            if (attempt > 3) {
+                updateState(state.id) {
+                    it.copy(status = TorrentDownloadState.Status.ERROR, error = message)
+                }
+            }
+            return
+        }
+
+        engineScope.launch {
+            try {
+                delay((attempt * 1_500L).coerceAtMost(6_000L))
+                val current = _downloads.value[state.id]
+                if (current == null || !current.isStream || current.status == TorrentDownloadState.Status.FINISHED) return@launch
+
+                val sha1 = runCatching { Sha1Hash.parseHex(state.id) }.getOrNull()
+                if (sha1 != null) {
+                    sessionManager?.find(sha1)?.let { oldHandle ->
+                        runCatching { sessionManager?.remove(oldHandle) }
+                    }
+                }
+
+                updateState(state.id) { it.copy(status = TorrentDownloadState.Status.CONNECTING, error = null) }
+                val source = TorrentSource(
+                    title = current.title,
+                    quality = "",
+                    size = "",
+                    magnet = current.magnet,
+                    seeds = 0
+                )
+                val restarted = startDownload(
+                    context = context,
+                    source = source,
+                    title = current.title,
+                    isSequential = true,
+                    isStream = true
+                )
+                if (restarted == null) {
+                    updateState(state.id) {
+                        it.copy(status = TorrentDownloadState.Status.ERROR, error = "Stream recovery failed")
+                    }
+                }
+            } catch (error: Exception) {
+                updateState(state.id) {
+                    it.copy(status = TorrentDownloadState.Status.ERROR, error = error.message ?: "Stream recovery failed")
+                }
+            } finally {
+                recoveringStreams.remove(state.id)
+            }
         }
     }
 

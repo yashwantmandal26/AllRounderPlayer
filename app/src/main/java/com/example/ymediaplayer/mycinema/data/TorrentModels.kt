@@ -133,10 +133,14 @@ data class TorrentSource(
 
     val healthScore: Double
         get() {
-            var score = seeds * 3.0 + peers * 0.4
-            if (normalizedQuality == "2160p") score += 15.0
-            if (normalizedQuality == "1080p") score += 10.0
-            if (isHindi) score += 20.0
+            val seedPeerRatio = seeds.toDouble() / maxOf(1, peers).toDouble()
+            var score = (seeds * 10.0) + seedPeerRatio - (peers * 0.05)
+            if (normalizedQuality == "2160p") score += if (seeds >= 20) 30.0 else 10.0
+            if (normalizedQuality == "1080p") score += 25.0
+            if (normalizedQuality == "720p") score += 15.0
+            if (isHevc) score += 10.0
+            if (isHindi) score += 5.0
+            if (ripType == "CAM") score -= 2_000.0
             return score
         }
 
