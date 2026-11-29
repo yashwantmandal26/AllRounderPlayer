@@ -31,24 +31,25 @@ class MusicHapticsControlTest {
             rule.setContent { AppRoot {
                 FullScreenMusicPlayer(
                     song = song, isPlaying = false, currentPosition = 30000, duration = 180000,
-                    isShuffle = false, repeatMode = 0, playbackSpeed = 1f, artworkStyle = "CARD",
+                    isShuffle = false, repeatMode = 0, artworkStyle = "CARD",
                     sleepTimerSecondsRemaining = 0, isFavorite = false,
                     onPlayPause = {}, onNext = {}, onPrev = {}, onSeek = {}, onToggleShuffle = {},
                     onToggleRepeat = {}, onToggleArtworkStyle = {}, onFavoriteToggle = {}, onOpenQueue = {},
-                    onOpenSleepTimer = {}, onOpenSpeed = {}, onOpenSongInfo = {}, onClose = {},
+                    onOpenSleepTimer = {}, onOpenSongInfo = {}, onClose = {},
                     soundMode = selected, onSelectSoundMode = { selected = it; MusicService.applySoundMode(context, it) }
                 )
             } }
             rule.onNodeWithTag("music_beat_haptics").assertIsDisplayed()
             val hapticBounds = rule.onNodeWithTag("music_beat_haptics").fetchSemanticsNode().boundsInRoot
+            val eqBounds = rule.onNodeWithContentDescription("Equalizer: ${selected.displayName}").fetchSemanticsNode().boundsInRoot
             val heartBounds = rule.onNodeWithContentDescription("Favorite").fetchSemanticsNode().boundsInRoot
-            assertTrue("Haptic icon should sit immediately right of Favorite", hapticBounds.left >= heartBounds.right - 1f)
-            assertTrue(kotlin.math.abs(hapticBounds.center.y - heartBounds.center.y) < 2f)
-            assertTrue("Haptics uses a compact square icon target", kotlin.math.abs(hapticBounds.width - hapticBounds.height) < 2f)
-            assertTrue("Haptic target stays close to Favorite's size", hapticBounds.width <= heartBounds.width * 1.25f + 2f)
+            assertTrue("Haptic tile should sit immediately right of Equalizer", hapticBounds.left >= eqBounds.right - 2f)
+            assertTrue("Haptic tile should be in the bottom action row below Favorite", hapticBounds.top >= heartBounds.bottom)
+            assertTrue("Haptic tile center should vertically align with Equalizer tile", kotlin.math.abs(hapticBounds.center.y - eqBounds.center.y) < 6f)
+            assertTrue("Haptics uses a square tile target", kotlin.math.abs(hapticBounds.width - hapticBounds.height) < 2f)
             rule.onNodeWithContentDescription("Queue").assertIsDisplayed()
             for (mode in MusicSoundMode.entries) {
-                rule.onNodeWithContentDescription("Sound mode: ${selected.displayName}").performClick()
+                rule.onNodeWithContentDescription("Equalizer: ${selected.displayName}").performTouchInput { longClick() }
                 rule.onNodeWithText(mode.description).assertIsDisplayed()
                 rule.onNodeWithText(mode.description).performClick()
                 rule.runOnIdle {

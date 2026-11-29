@@ -124,10 +124,15 @@ class MusicPlaybackIntegrationTest {
         preferences = context.getSharedPreferences("ymedia_prefs", Context.MODE_PRIVATE)
         originalPreferenceValues = preferences.all.toMap()
         val previousHistory = preferences.getString("music_played_uris", "").orEmpty()
-        preferences.edit().putString("music_played_uris",
-            previousHistory.split(";;;").filter { it.isNotBlank() && it != fixture.uri.toString() }
-                .joinToString(";;;"))
+        preferences.edit()
+            .putString(
+                "music_played_uris",
+                previousHistory.split(";;;").filter { it.isNotBlank() && it != fixture.uri.toString() }
+                    .joinToString(";;;")
+            )
+            .putString("music_source_mode", "OFFLINE")
             .commit()
+        AppPreferences.clearCache()
 
         rule.runOnIdle {
             MainActivity.openMusicTrigger.value = false
@@ -241,12 +246,21 @@ class MusicPlaybackIntegrationTest {
         playFixtureThroughSearchUi()
         openFullPlayer()
         rule.onNodeWithContentDescription("Repeat").performClick()
-        rule.onNodeWithContentDescription("Repeat").performClick()
         saveScreenshot("fullqa-music-repeat-one.png")
         val actual = rule.runOnIdle { requireNotNull(MusicService.playerInstance).repeatMode }
         Log.i("FullQaMusicProbe", "Repeat One selected in UI; service repeatMode=$actual")
         assertEquals("Selecting Repeat One in the actual UI must update the playback service",
             Player.REPEAT_MODE_ONE, actual)
+
+        rule.onNodeWithContentDescription("Repeat").performClick()
+        val afterSecondClick = rule.runOnIdle { requireNotNull(MusicService.playerInstance).repeatMode }
+        assertEquals("Second Repeat click should switch to Repeat All",
+            Player.REPEAT_MODE_ALL, afterSecondClick)
+
+        rule.onNodeWithContentDescription("Repeat").performClick()
+        val afterThirdClick = rule.runOnIdle { requireNotNull(MusicService.playerInstance).repeatMode }
+        assertEquals("Third Repeat click should turn Repeat Off",
+            Player.REPEAT_MODE_OFF, afterThirdClick)
     }
 
     @Test fun pausingCompatibilityPlaybackDoesNotReenterTheUiCallback() {

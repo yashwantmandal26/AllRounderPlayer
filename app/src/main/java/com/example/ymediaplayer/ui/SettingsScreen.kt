@@ -280,7 +280,9 @@ fun SettingsScreen(
                     ) {
                         IconButton(
                             onClick = onBack,
-                            modifier = Modifier.size(40.dp)
+                            modifier = Modifier
+                                .size(40.dp)
+                                .holdActionHint { "Close Settings and go back" }
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Rounded.ArrowBack,
@@ -821,13 +823,15 @@ fun SettingsScreen(
                     SettingsDivider()
 
                     SettingsItemToggle(
-                        title = "Play During Phone Calls",
-                        subtitle = "Keep video and music playing fully during phone calls",
+                        title = "Play During Calls & Other Media",
+                        subtitle = "Bypass auto-pause so playback keeps going during phone calls or other apps' media",
                         icon = Icons.Rounded.PhoneInTalk,
                         checked = playDuringCalls,
                         onCheckedChange = {
                             playDuringCalls = it
                             appPreferences.setPlayDuringCallsEnabled(it)
+                            com.example.ymediaplayer.service.MusicService.onBypassAudioFocusChanged(it)
+                            com.example.ymediaplayer.player.VideoPlaybackManager.onBypassAudioFocusChanged(it)
                         }
                     )
                 }
@@ -1088,7 +1092,7 @@ fun SettingsScreen(
                         Spacer(Modifier.height(8.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             ThemeMode.entries.forEach { mode ->
                                 val isSelected = currentThemeMode == mode
@@ -1129,7 +1133,7 @@ fun SettingsScreen(
                         Spacer(Modifier.height(8.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             PlayerTheme.entries.forEach { theme ->
                                 val isSelected = currentColorTheme.id == theme.id
@@ -1182,7 +1186,7 @@ fun SettingsScreen(
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             glowLevels.forEach { (label, strength) ->
                                 val isSelected = kotlin.math.abs(ambientGlowStrength - strength) < 0.1f
@@ -1311,7 +1315,7 @@ fun SettingsScreen(
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             cornerStyles.forEach { (label, style) ->
                                 val isSelected = uiCornerStyle == style
@@ -2352,8 +2356,8 @@ fun SettingsScreen(
                         videoAmbientSpread = appPreferences.getVideoAmbientSpread()
                         videoAmbientSaturation = appPreferences.getVideoAmbientSaturation()
                         videoAmbientBatterySaver = appPreferences.isVideoAmbientBatterySaver()
-                        themeController.updateMode(ThemeMode.OLED_BLACK)
-                        themeController.updateColorTheme(PlayerTheme.ORANGE)
+                        themeController.updateMode(ThemeMode.CLEAN_LIGHT)
+                        themeController.updateColorTheme(PlayerTheme.PINK)
                         resumeMode = appPreferences.getResumeMode()
                         rememberPlaybackSpeed = appPreferences.isRememberPlaybackSpeed()
                         seekSeconds = appPreferences.getDoubleTapSeekSeconds()
@@ -2367,6 +2371,8 @@ fun SettingsScreen(
                         hwAcceleration = appPreferences.isHwAccelerationEnabled()
                         keepScreenAwake = appPreferences.isKeepScreenAwake()
                         playDuringCalls = appPreferences.isPlayDuringCallsEnabled()
+                        com.example.ymediaplayer.service.MusicService.onBypassAudioFocusChanged(playDuringCalls)
+                        com.example.ymediaplayer.player.VideoPlaybackManager.onBypassAudioFocusChanged(playDuringCalls)
                         brightnessGesture = appPreferences.isBrightnessGestureEnabled()
                         volumeGesture = appPreferences.isVolumeGestureEnabled()
                         seekGesture = appPreferences.isSeekGestureEnabled()
@@ -2384,8 +2390,8 @@ fun SettingsScreen(
                         subBgStyle = appPreferences.getSubtitleBackgroundStyle()
                         subOutlineStyle = appPreferences.getSubtitleOutlineStyle()
                         pauseHeadsetDisconnect = appPreferences.isPauseOnHeadsetDisconnect()
-                        currentThemeMode = ThemeMode.OLED_BLACK
-                        currentColorTheme = PlayerTheme.YELLOW
+                        currentThemeMode = ThemeMode.CLEAN_LIGHT
+                        currentColorTheme = PlayerTheme.PINK
                         signatureViewEnabled = false
                         signatureSaturation = 1.25f
                         ambientGlowEnabled = true
@@ -2490,6 +2496,7 @@ private fun SettingsItemPicker(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .holdActionHint { "$title · Current: $subtitle" }
             .clickable { onClick() }
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -2516,6 +2523,7 @@ private fun SettingsItemToggle(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .holdActionHint { "$title (${if (checked) "ON" else "OFF"}) — $subtitle" }
             .clickable { onCheckedChange(!checked) }
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -2546,6 +2554,7 @@ private fun SettingsItemAction(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .holdActionHint { "$title — $subtitle" }
             .clickable { onClick() }
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically

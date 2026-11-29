@@ -3,6 +3,7 @@ package com.example.ymediaplayer.mycinema.ui
 import android.content.Intent
 import android.widget.Toast
 import com.example.ymediaplayer.MainActivity
+import com.example.ymediaplayer.ui.holdActionHint
 import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -37,7 +38,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import com.example.ymediaplayer.ui.HapticType
+import com.example.ymediaplayer.ui.performHaptic
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -101,7 +104,7 @@ fun MyCinemaScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
     val appPreferences = remember { AppPreferences(context) }
 
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
@@ -199,7 +202,10 @@ fun MyCinemaScreen(
     LaunchedEffect(refreshTrigger, offlineScanKey, localOfflineRefreshTrigger) {
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             val list = mutableListOf<OfflineCinemaMovie>()
-            val downloadDir = com.example.ymediaplayer.mycinema.service.TorrentEngine.getDownloadDir(context)
+            val downloadDirs = listOfNotNull(
+                com.example.ymediaplayer.mycinema.service.TorrentEngine.getDownloadDir(context),
+                com.example.ymediaplayer.mycinema.service.TorrentEngine.getLegacyDownloadDir(context)
+            ).distinctBy { it.absolutePath }
             val inProgressPaths = cinemaDownloadsMap.values.filter {
                 it.status != com.example.ymediaplayer.mycinema.service.TorrentDownloadState.Status.FINISHED
             }.mapNotNull { it.savePath }.toSet()
@@ -207,20 +213,21 @@ fun MyCinemaScreen(
                 it.status != com.example.ymediaplayer.mycinema.service.TorrentDownloadState.Status.FINISHED
             }.map { it.id.lowercase() }.toSet()
 
-            if (downloadDir.exists() && downloadDir.isDirectory) {
-                downloadDir.walkTopDown().filter { file ->
-                    file.isFile && file.length() > 0 &&
-                    !file.name.endsWith(".part", ignoreCase = true) &&
-                    (file.extension.equals("mp4", true) ||
-                     file.extension.equals("mkv", true) ||
-                     file.extension.equals("webm", true) ||
-                     file.extension.equals("avi", true) ||
-                     file.extension.equals("mov", true) ||
-                     file.extension.equals("ts", true)) &&
-                    com.example.ymediaplayer.mycinema.service.TorrentEngine.getActiveTorrent(file.absolutePath) == null &&
-                    !inProgressPaths.contains(file.absolutePath) &&
-                    !inProgressIds.any { file.name.lowercase().contains(it) }
-                }.forEach { file ->
+            for (downloadDir in downloadDirs) {
+                if (downloadDir.exists() && downloadDir.isDirectory) {
+                    downloadDir.walkTopDown().filter { file ->
+                        file.isFile && file.length() > 0 &&
+                        !file.name.endsWith(".part", ignoreCase = true) &&
+                        (file.extension.equals("mp4", true) ||
+                         file.extension.equals("mkv", true) ||
+                         file.extension.equals("webm", true) ||
+                         file.extension.equals("avi", true) ||
+                         file.extension.equals("mov", true) ||
+                         file.extension.equals("ts", true)) &&
+                        com.example.ymediaplayer.mycinema.service.TorrentEngine.getActiveTorrent(file.absolutePath) == null &&
+                        !inProgressPaths.contains(file.absolutePath) &&
+                        !inProgressIds.any { file.name.lowercase().contains(it) }
+                    }.forEach { file ->
                     val isExplicitlyCompleted = appPreferences.isCinemaDownloadCompleted(file.absolutePath) ||
                         cinemaDownloadsMap.values.any {
                             it.status == com.example.ymediaplayer.mycinema.service.TorrentDownloadState.Status.FINISHED &&
@@ -278,10 +285,13 @@ fun MyCinemaScreen(
                             posterUrl = poster
                         )
                     )
+                    }
                 }
             }
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                offlineMovies = list.sortedByDescending { it.file.lastModified() }
+                offlineMovies = list
+                    .distinctBy { runCatching { it.file.canonicalPath }.getOrDefault(it.file.absolutePath) }
+                    .sortedByDescending { it.file.lastModified() }
             }
         }
     }
@@ -391,7 +401,9 @@ fun MyCinemaScreen(
                                 searchQuery = ""
                                 focusManager.clearFocus()
                             },
-                            modifier = Modifier.size(28.dp)
+                            modifier = Modifier
+                                .size(28.dp)
+                                .holdActionHint { "Clear movie search" }
                         ) {
                             Icon(
                                 Icons.Rounded.Close,
@@ -438,7 +450,7 @@ fun MyCinemaScreen(
                         label = genreName,
                         isSelected = isSelected,
                         onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            view.performHaptic(HapticType.LIGHT)
                             if (isAll) {
                                 selectedGenreFilter = null
                             } else {
@@ -469,7 +481,7 @@ fun MyCinemaScreen(
                             label = "🔥 Popular",
                             isSelected = genreSortFilter == "POPULAR",
                             onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                view.performHaptic(HapticType.LIGHT)
                                 genreSortFilter = "POPULAR"
                             }
                         )
@@ -479,7 +491,7 @@ fun MyCinemaScreen(
                             label = "📅 New to Old",
                             isSelected = genreSortFilter == "NEWEST",
                             onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                view.performHaptic(HapticType.LIGHT)
                                 genreSortFilter = "NEWEST"
                             }
                         )
@@ -489,7 +501,7 @@ fun MyCinemaScreen(
                             label = "⭐ Top Rated",
                             isSelected = genreSortFilter == "RATING",
                             onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                view.performHaptic(HapticType.LIGHT)
                                 genreSortFilter = "RATING"
                             }
                         )
@@ -499,7 +511,7 @@ fun MyCinemaScreen(
                             label = "🎬 Movies",
                             isSelected = genreTypeFilter == "MOVIE",
                             onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                view.performHaptic(HapticType.LIGHT)
                                 genreTypeFilter = if (genreTypeFilter == "MOVIE") "ALL" else "MOVIE"
                             }
                         )
@@ -509,7 +521,7 @@ fun MyCinemaScreen(
                             label = "📺 Series",
                             isSelected = genreTypeFilter == "TV",
                             onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                view.performHaptic(HapticType.LIGHT)
                                 genreTypeFilter = if (genreTypeFilter == "TV") "ALL" else "TV"
                             }
                         )
@@ -517,7 +529,11 @@ fun MyCinemaScreen(
                 }
             }
 
-            // Main Content Area
+            // Main Content Area (Hoisted scroll states survive Search and Genre toggles)
+            val feedListState = androidx.compose.foundation.lazy.rememberLazyListState()
+            val searchGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+            val genreGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+
             if (searchQuery.isNotBlank()) {
                 // Search Results Grid
                 if (isSearching) {
@@ -548,6 +564,7 @@ fun MyCinemaScreen(
                     }
                 } else {
                     LazyVerticalGrid(
+                        state = searchGridState,
                         columns = GridCells.Fixed(3),
                         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -654,7 +671,7 @@ fun MyCinemaScreen(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
                                     .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        view.performHaptic(HapticType.LIGHT)
                                         selectedGenreFilter = null
                                     }
                                     .padding(horizontal = 6.dp, vertical = 4.dp)
@@ -662,6 +679,7 @@ fun MyCinemaScreen(
                         }
 
                         LazyVerticalGrid(
+                            state = genreGridState,
                             columns = GridCells.Fixed(3),
                             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 96.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -676,12 +694,12 @@ fun MyCinemaScreen(
                 }
             } else {
                 // Default Feed (Ordered: Downloaded & Offline -> Recently Released -> Trending -> Upcoming)
-                val feedListState = androidx.compose.foundation.lazy.rememberLazyListState()
                 LazyColumn(
                     state = feedListState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 100.dp)
                 ) {
+                    item(key = "cinema_top_anchor") { Spacer(Modifier.height(1.dp)) }
                     // 0. TOP: Downloaded & Offline Movies
                     if (offlineMovies.isNotEmpty()) {
                         item(key = "section_offline") {
@@ -895,8 +913,6 @@ fun MyCinemaScreen(
                     sourcesSearchJob?.cancel()
                 },
                 onStreamClick = { source, requestedAudioLanguage ->
-                    activeItemForSources = null
-                    activeDetailItem = null
                     onStreamSource(item, source, requestedAudioLanguage)
                 },
                 onDownloadClick = { source ->
@@ -1202,7 +1218,7 @@ private fun OfflineMovieCinemaCard(
 ) {
     val c = LocalAppColors.current
     val context = androidx.compose.ui.platform.LocalContext.current
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
 
     Column(
         modifier = modifier
@@ -1210,7 +1226,7 @@ private fun OfflineMovieCinemaCard(
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    view.performHaptic(HapticType.LIGHT)
                     onLongClick()
                 }
             )
@@ -1311,7 +1327,12 @@ private fun CinemaPillChip(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(20.dp),
-        modifier = Modifier.heightIn(min = 44.dp),
+        modifier = Modifier
+            .heightIn(min = 44.dp)
+            .holdActionHint {
+                if (isSelected) "Filtering MYCinema by $label (Active)"
+                else "Filter MYCinema by $label"
+            },
         color = background,
         border = if (isSelected) {
             androidx.compose.foundation.BorderStroke(1.3.dp, c.accentBlue)
@@ -1346,7 +1367,12 @@ private fun CinemaFilterOptionChip(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.heightIn(min = 40.dp),
+        modifier = Modifier
+            .heightIn(min = 40.dp)
+            .holdActionHint {
+                if (isSelected) "Movie filter $label is active"
+                else "Sort/filter MYCinema by $label"
+            },
         color = background,
         border = if (isSelected) {
             androidx.compose.foundation.BorderStroke(1.2.dp, c.accentBlue)

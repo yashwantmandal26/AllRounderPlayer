@@ -8,11 +8,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -837,7 +841,9 @@ fun MediaViewSwitcherMenu(
             onViewTypeSelected(nextType)
             android.widget.Toast.makeText(context, nextType.displayName, android.widget.Toast.LENGTH_SHORT).show()
         },
-        modifier = modifier.size(38.dp)
+        modifier = modifier
+            .size(38.dp)
+            .holdActionHint { "Switch video view layout · Current: ${currentViewType.displayName}" }
     ) {
         Icon(
             getIconForMediaViewType(currentViewType),
@@ -864,11 +870,14 @@ fun MediaFilesView(
     onSelectToggle: (VideoItem) -> Unit = {},
     modifier: Modifier = Modifier,
     headerContent: (@Composable () -> Unit)? = null,
-    contentPadding: PaddingValues = PaddingValues(bottom = 100.dp)
+    contentPadding: PaddingValues = PaddingValues(bottom = 100.dp),
+    listState: LazyListState = rememberLazyListState(),
+    gridState: LazyGridState = rememberLazyGridState()
 ) {
     when (viewType) {
         MediaViewType.DETAILED_LIST -> {
-            LazyColumn(modifier = modifier, contentPadding = contentPadding) {
+            LazyColumn(state = listState, modifier = modifier, contentPadding = contentPadding) {
+                item(key = "det_top_anchor") { Spacer(Modifier.height(1.dp)) }
                 if (headerContent != null) {
                     item { headerContent() }
                 }
@@ -888,7 +897,8 @@ fun MediaFilesView(
         }
 
         MediaViewType.COMPACT_LIST -> {
-            LazyColumn(modifier = modifier, contentPadding = contentPadding) {
+            LazyColumn(state = listState, modifier = modifier, contentPadding = contentPadding) {
+                item(key = "cmp_top_anchor") { Spacer(Modifier.height(1.dp)) }
                 if (headerContent != null) {
                     item { headerContent() }
                 }
@@ -909,12 +919,14 @@ fun MediaFilesView(
 
         MediaViewType.GRID_2 -> {
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Fixed(2),
                 modifier = modifier.padding(horizontal = 10.dp),
                 contentPadding = contentPadding,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                item(key = "g2_top_anchor", span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.height(1.dp)) }
                 if (headerContent != null) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         headerContent()
@@ -937,12 +949,14 @@ fun MediaFilesView(
 
         MediaViewType.GRID_3 -> {
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Fixed(3),
                 modifier = modifier.padding(horizontal = 8.dp),
                 contentPadding = contentPadding,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
+                item(key = "g3_top_anchor", span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.height(1.dp)) }
                 if (headerContent != null) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         headerContent()
@@ -963,7 +977,8 @@ fun MediaFilesView(
         }
 
         MediaViewType.LARGE_CARD -> {
-            LazyColumn(modifier = modifier, contentPadding = contentPadding) {
+            LazyColumn(state = listState, modifier = modifier, contentPadding = contentPadding) {
+                item(key = "lrg_top_anchor") { Spacer(Modifier.height(1.dp)) }
                 if (headerContent != null) {
                     item { headerContent() }
                 }

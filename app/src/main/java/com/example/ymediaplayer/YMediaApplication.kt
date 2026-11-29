@@ -21,6 +21,7 @@ class YMediaApplication : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        com.example.ymediaplayer.data.online.OnlineStreamResolver.init(this)
 
         // Warm up video thumbnails in background immediately on app start
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {

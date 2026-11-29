@@ -186,6 +186,7 @@ fun InAppMiniPlayer(
             Box(
                 modifier = Modifier
                     .size(48.dp)
+                    .holdActionHint(forceDarkSurface = true) { "Close mini video player" }
                     .clickable { onClose() },
                 contentAlignment = Alignment.Center
             ) {
@@ -209,6 +210,7 @@ fun InAppMiniPlayer(
             Box(
                 modifier = Modifier
                     .size(48.dp)
+                    .holdActionHint(forceDarkSurface = true) { if (isPlaying) "Pause mini video" else "Resume mini video" }
                     .clickable {
                         VideoPlaybackManager.togglePlayPause()
                         controlsInteractionKey++

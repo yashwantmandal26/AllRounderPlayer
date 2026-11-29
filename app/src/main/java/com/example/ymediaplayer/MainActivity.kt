@@ -55,10 +55,16 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PermMedia
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -141,6 +147,35 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
+        if (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP &&
+            com.example.ymediaplayer.player.AudioOutputController.isActivelyUsingEarphones(this)
+        ) {
+            val am = getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+            if (am != null) {
+                val maxVol = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                val curVol = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+                val curRatio = (curVol.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
+                if (curRatio > com.example.ymediaplayer.player.EarphoneVolumeGuard.SAFE_RATIO + 0.01f) {
+                    com.example.ymediaplayer.player.EarphoneVolumeGuard.markAlreadyAboveSafe()
+                }
+                val nextRatio = ((curVol + 1).toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
+                val decision = com.example.ymediaplayer.player.EarphoneVolumeGuard.evaluateVolumeChange(
+                    requestedRatio = nextRatio,
+                    earphonesActive = true,
+                    isContinuousDrag = false
+                )
+                if (decision.triggeredWarning) {
+                    val safeStep = kotlin.math.round(decision.allowedRatio * maxVol).toInt().coerceIn(0, maxVol)
+                    am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, safeStep, android.media.AudioManager.FLAG_SHOW_UI)
+                    com.example.ymediaplayer.player.AudioOutputController.triggerHighVolumeWarning()
+                    return true
+                }
+            }
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         onUserLeaveHintListener?.invoke()
@@ -190,6 +225,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) {
+            com.example.ymediaplayer.ui.HomeVideoScrollMemory.reset()
+        }
         handleCinemaDeepLink(intent)
         
         if (intent?.getBooleanExtra(com.example.ymediaplayer.service.MusicService.EXTRA_OPEN_MUSIC_PLAYER, false) == true) {
@@ -250,7 +288,66 @@ fun AppRoot(content: @Composable () -> Unit) {
             themeMode = themeController.mode,
             colorTheme = themeController.colorTheme
         ) {
-            content()
+            val appColors = com.example.ymediaplayer.theme.LocalAppColors.current
+            val highVolNonce by com.example.ymediaplayer.player.AudioOutputController.highVolumeWarningNonce
+            var showHighVolumeBanner by remember { mutableStateOf(false) }
+            LaunchedEffect(highVolNonce) {
+                if (highVolNonce > 0L) {
+                    showHighVolumeBanner = true
+                    kotlinx.coroutines.delay(2600L)
+                    showHighVolumeBanner = false
+                    com.example.ymediaplayer.player.AudioOutputController.clearHighVolumeWarning()
+                } else {
+                    showHighVolumeBanner = false
+                }
+            }
+            Box(modifier = Modifier.fillMaxSize()) {
+                content()
+                AnimatedVisibility(
+                    visible = showHighVolumeBanner,
+                    enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(tween(180)),
+                    exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(tween(180)),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 56.dp, start = 20.dp, end = 20.dp)
+                        .zIndex(9999f)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = appColors.cardBg,
+                        border = BorderStroke(1.2.dp, appColors.accentBlue.copy(alpha = 0.72f)),
+                        shadowElevation = 14.dp
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VolumeUp,
+                                contentDescription = null,
+                                tint = appColors.accentBlue,
+                                modifier = Modifier.size(21.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = "High Volume (60%)",
+                                    color = appColors.textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Paused at 60% for earphone safety · Press Vol+ again to go higher",
+                                    color = appColors.textSecondary,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 15.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             val lifecycleState by androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateAsState()
             val update = com.example.ymediaplayer.update.UpdateManager.availableUpdate.value
             if (lifecycleState == androidx.lifecycle.Lifecycle.State.RESUMED && update != null &&
@@ -276,6 +373,29 @@ fun MainApp(
     val appColors = com.example.ymediaplayer.theme.LocalAppColors.current
     val appPreferences = remember { com.example.ymediaplayer.data.AppPreferences(context) }
     val lifecycleState by androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    var showOnlineMusicUpdateBanner by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        val prefs = context.getSharedPreferences("ymedia_prefs", android.content.Context.MODE_PRIVATE)
+        val hasExistingUserPrefs = prefs.all.keys.any { it != "last_seen_app_version_code" }
+        val pkgInfo = runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull()
+        val firstInstallMs = pkgInfo?.firstInstallTime ?: 0L
+        val lastUpdateMs = pkgInfo?.lastUpdateTime ?: 0L
+        val lastSeen = appPreferences.getLastSeenAppVersionCode()
+        val shouldShow = shouldShowOnlineMusicPostUpdateBanner(
+            lastSeenVersionCode = lastSeen,
+            currentVersionCode = BuildConfig.VERSION_CODE,
+            firstInstallTimeMs = firstInstallMs,
+            lastUpdateTimeMs = lastUpdateMs,
+            hasExistingUserPrefs = hasExistingUserPrefs
+        )
+        appPreferences.setLastSeenAppVersionCode(BuildConfig.VERSION_CODE)
+        if (shouldShow) {
+            showOnlineMusicUpdateBanner = true
+            kotlinx.coroutines.delay(9500L)
+            showOnlineMusicUpdateBanner = false
+        }
+    }
 
     LaunchedEffect(lifecycleState) {
         if (lifecycleState == androidx.lifecycle.Lifecycle.State.RESUMED) {
@@ -475,7 +595,99 @@ fun MainApp(
         )
 
 
+        AnimatedVisibility(
+            visible = showOnlineMusicUpdateBanner,
+            enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(tween(220)),
+            exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(tween(180)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 12.dp, start = 16.dp, end = 16.dp)
+                .zIndex(999f)
+                .testTag("post_update_online_music_banner")
+        ) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = appColors.cardBgElevated,
+                border = BorderStroke(1.2.dp, appColors.accentBlue.copy(alpha = 0.65f)),
+                shadowElevation = 14.dp
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 8.dp, top = 11.dp, bottom = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(appColors.accentBlue.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MusicNote,
+                            contentDescription = null,
+                            tint = appColors.accentBlue,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "New Online Music in v${BuildConfig.VERSION_NAME}",
+                            color = appColors.textPrimary,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Stream & download songs right in the Music tab, plus Background Play in Video Player.",
+                            color = appColors.textSecondary,
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            showOnlineMusicUpdateBanner = false
+                            MainActivity.openMusicTrigger.value = true
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "Explore",
+                            color = appColors.accentBlue,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    IconButton(
+                        onClick = { showOnlineMusicUpdateBanner = false },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Dismiss update notice",
+                            tint = appColors.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
     }
+}
+
+internal fun shouldShowOnlineMusicPostUpdateBanner(
+    lastSeenVersionCode: Int,
+    currentVersionCode: Int,
+    firstInstallTimeMs: Long,
+    lastUpdateTimeMs: Long,
+    hasExistingUserPrefs: Boolean
+): Boolean {
+    if (currentVersionCode <= 0 || lastSeenVersionCode >= currentVersionCode) return false
+    if (lastSeenVersionCode in 1 until currentVersionCode) return true
+    return lastUpdateTimeMs > firstInstallTimeMs + 5_000L || hasExistingUserPrefs
 }
 
 @Composable

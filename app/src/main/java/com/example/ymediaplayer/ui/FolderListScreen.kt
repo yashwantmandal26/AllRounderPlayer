@@ -53,7 +53,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
@@ -64,6 +66,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.zIndex
@@ -74,8 +77,10 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -106,6 +111,192 @@ data class CinemaStreamSession(
     val posterUrl: String?
 )
 
+internal object HomeVideoScrollMemory {
+    var savedAnchorKey: String? = null
+    var savedIndex: Int = 0
+    var savedOffset: Int = 0
+    var pendingRestoreOnReturn: Boolean = false
+    var cachedFoldersSnapshot: List<VideoFolder> = emptyList()
+
+    fun saveForNavigation(listState: androidx.compose.foundation.lazy.LazyListState, folders: List<VideoFolder>) {
+        savedIndex = listState.firstVisibleItemIndex
+        savedOffset = listState.firstVisibleItemScrollOffset
+        savedAnchorKey = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key?.toString()
+        if (folders.isNotEmpty()) {
+            cachedFoldersSnapshot = folders
+        }
+        pendingRestoreOnReturn = true
+    }
+
+    fun clearPendingRestore() {
+        pendingRestoreOnReturn = false
+    }
+
+    fun reset() {
+        savedAnchorKey = null
+        savedIndex = 0
+        savedOffset = 0
+        pendingRestoreOnReturn = false
+        cachedFoldersSnapshot = emptyList()
+    }
+}
+
+internal fun resolveVideoListItemKeys(
+    displayFolders: List<VideoFolder>,
+    hasRecentlyAdded: Boolean,
+    hasContinueWatching: Boolean,
+    isGridView: Boolean
+): List<String> = buildList {
+    add("video_top_anchor")
+    if (hasRecentlyAdded) {
+        add("hdr_recent")
+        add("row_recent")
+    }
+    if (hasContinueWatching) {
+        add("hdr_cw")
+    }
+    add("hdr_folders")
+    if (isGridView) {
+        displayFolders.chunked(2).forEach { add("chunk_${it.first().id}") }
+    } else {
+        displayFolders.forEach { add("folder_${it.id}") }
+    }
+}
+
+internal fun resolveRestoredScrollTarget(
+    savedKey: String?,
+    savedIndex: Int,
+    savedOffset: Int,
+    currentKeys: List<String>
+): Pair<Int, Int> {
+    if (currentKeys.isEmpty()) return 0 to 0
+    if (savedIndex <= 0 && savedOffset <= 0) return 0 to 0
+    val keyIdx = if (!savedKey.isNullOrBlank()) currentKeys.indexOf(savedKey) else -1
+    val targetIdx = if (keyIdx >= 0) keyIdx else savedIndex.coerceIn(0, currentKeys.lastIndex)
+    return targetIdx to savedOffset.coerceAtLeast(0)
+}
+
+internal fun computeDisplayVideoFolders(
+    allFolders: List<VideoFolder>,
+    searchQuery: String,
+    sortOrder: SortOrder,
+    activeChip: String?,
+    favorites: Set<String>,
+    pinnedIds: Set<String>
+): List<VideoFolder> {
+    var filteredFolders = allFolders
+    if (activeChip == "Downloader") {
+        filteredFolders = filteredFolders.filter { it.name.contains("Download", ignoreCase = true) }
+    } else if (activeChip == "Favorites") {
+        filteredFolders = filteredFolders.mapNotNull { folder ->
+            val favVideos = folder.videos.filter { favorites.contains(it.uri.toString()) }
+            if (favVideos.isNotEmpty()) folder.copy(videos = favVideos) else null
+        }
+    }
+    var processed = filteredFolders.mapNotNull { folder ->
+        val filteredVideos = folder.videos.filter {
+            it.title.contains(searchQuery, ignoreCase = true)
+        }.sortVideosWithOrder(sortOrder)
+        if (filteredVideos.isNotEmpty() || folder.name.contains(searchQuery, ignoreCase = true)) {
+            folder.copy(videos = filteredVideos)
+        } else null
+    }.sortFoldersWithOrder(sortOrder)
+
+    if (searchQuery.isEmpty() && activeChip == null) {
+        val allVideosList = allFolders.flatMap { it.videos }.distinctBy { it.id }.sortVideosWithOrder(sortOrder)
+        val favList = allFolders.flatMap { it.videos }.distinctBy { it.id }.filter { favorites.contains(it.uri.toString()) }.sortVideosWithOrder(sortOrder)
+        val topFolders = mutableListOf<VideoFolder>()
+        if (allVideosList.isNotEmpty()) {
+            topFolders.add(VideoFolder(id = "all_videos", name = "All Videos", videos = allVideosList))
+        }
+        if (favList.isNotEmpty()) {
+            topFolders.add(VideoFolder(id = "favorites", name = "Favorites", videos = favList))
+        }
+        processed = topFolders + processed
+    }
+    if (pinnedIds.isNotEmpty()) {
+        val topF = processed.filter { it.id == "all_videos" || it.id == "favorites" }
+        val otherF = processed.filter { it.id != "all_videos" && it.id != "favorites" }
+        val pinned = otherF.filter { pinnedIds.contains(it.id) }
+        val unpinned = otherF.filter { !pinnedIds.contains(it.id) }
+        processed = topF + pinned + unpinned
+    }
+    return processed
+}
+
+internal fun computeHomeVideoShelves(
+    allUniqueVideos: List<VideoItem>,
+    appPreferences: AppPreferences
+): Pair<List<VideoItem>, List<VideoItem>> {
+    val recent = if (!appPreferences.isShowRecentlyAdded() || allUniqueVideos.isEmpty()) {
+        emptyList()
+    } else {
+        val excludeSec = appPreferences.getExcludeShortClipsSeconds()
+        val hidden = appPreferences.getHiddenHomeVideos(VideoHomeSection.RECENTLY_ADDED)
+        allUniqueVideos.filter { video ->
+            video.uri.toString() !in hidden && (excludeSec == 0 || video.duration >= excludeSec * 1000L)
+        }.sortedWith(
+            compareByDescending<VideoItem> { it.dateAdded }.thenByDescending { it.id }
+        ).take(15)
+    }
+
+    val cw = if (!appPreferences.isShowContinueWatching()) {
+        emptyList()
+    } else {
+        val limit = appPreferences.getContinueWatchingLimit()
+        val playedUris = appPreferences.getPlayedUris()
+        val playedOrder = playedUris.mapIndexed { index, uri -> uri to index }.toMap()
+
+        val allKnownVideos = allUniqueVideos.toMutableList()
+        val existingUris = allUniqueVideos.map { it.uri.toString() }.toSet()
+        for (uriStr in playedUris) {
+            if (!existingUris.contains(uriStr)) {
+                val savedTitle = appPreferences.getSavedVideoTitle(uriStr)
+                val isMyCinema = savedTitle != null || uriStr.contains("MYCinema", ignoreCase = true) || uriStr.startsWith("http")
+                if (isMyCinema) {
+                    val title = savedTitle ?: uriStr.substringAfterLast("/").substringBefore("?")
+                    val duration = appPreferences.getVideoDuration(uriStr)
+                    allKnownVideos.add(
+                        VideoItem(
+                            id = uriStr.hashCode().toLong(),
+                            uri = android.net.Uri.parse(uriStr),
+                            title = title,
+                            duration = duration,
+                            size = 0L,
+                            bucketId = "mycinema",
+                            bucketName = "MYCinema",
+                            relativePath = "Movies/MYCinema/",
+                            dateAdded = System.currentTimeMillis() / 1000L
+                        )
+                    )
+                }
+            }
+        }
+
+        val hidden = appPreferences.getHiddenHomeVideos(VideoHomeSection.CONTINUE_WATCHING)
+        allKnownVideos.filter { video ->
+            val uriStr = video.uri.toString()
+            if (uriStr in hidden) return@filter false
+            if (appPreferences.isCompleted(uriStr)) return@filter false
+            val progress = appPreferences.getVideoProgress(uriStr)
+            val duration = if (video.duration > 0L) video.duration else appPreferences.getVideoDuration(uriStr)
+            if (progress <= 3000L) return@filter false
+            val isStarted = progress >= 5000L || (duration > 0L && (progress.toFloat() / duration) >= 0.01f)
+            val isUnfinished = if (duration > 0L) {
+                val ratio = progress.toFloat() / duration
+                ratio < 0.95f && progress < (duration - 5000L)
+            } else {
+                progress > 0L
+            }
+            isStarted && isUnfinished
+        }.sortedWith(
+            compareByDescending<VideoItem> { appPreferences.getVideoLastPlayedTime(it.uri.toString()) }
+                .thenBy { playedOrder[it.uri.toString()] ?: Int.MAX_VALUE }
+        ).take(limit)
+    }
+    return recent to cw
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FolderListScreen(
@@ -127,10 +318,13 @@ fun FolderListScreen(
     val fileManager = remember { FileManager(context) }
     val coroutineScope = rememberCoroutineScope()
     val libraryFeedback = remember { SnackbarHostState() }
-    val haptic = LocalHapticFeedback.current
 
-    // Data state (Instant cold-start: initialize synchronously from persistent disk cache)
-    val cachedInitialFolders = remember { repository.getCachedFoldersSync() ?: emptyList() }
+    // Data state (Instant cold-start: initialize synchronously from persistent disk cache or in-memory return snapshot)
+    val cachedInitialFolders = remember {
+        repository.getCachedFoldersSync()
+            ?.takeIf { it.isNotEmpty() }
+            ?: HomeVideoScrollMemory.cachedFoldersSnapshot
+    }
     var allFolders by remember { mutableStateOf(cachedInitialFolders) }
     var isLoading by remember { mutableStateOf(allFolders.isEmpty()) }
     var refreshTrigger by remember { mutableIntStateOf(0) }
@@ -150,6 +344,7 @@ fun FolderListScreen(
     }
     val pagerState = rememberPagerState(initialPage = initialTabIndex) { mainTabs.size }
     var currentTab by rememberSaveable { mutableStateOf(appPreferences.getDefaultStartTab()) }
+    var showOnlineMusicRedDot by remember { mutableStateOf(!appPreferences.hasSeenOnlineMusicBadge()) }
     var cinemaLibraryOpenType by rememberSaveable { mutableStateOf<String?>(null) }
     var musicPlayerExpanded by rememberSaveable { mutableStateOf(false) }
 
@@ -359,95 +554,33 @@ fun FolderListScreen(
         }
     }
 
-    // Computed display folders (processed in Dispatchers.Default to prevent main-thread jank)
+    // Synchronously initialize displayFolders, allUniqueVideos, and home shelves from cached folders
+    // so Frame 0 already contains Recently Added & Continue Watching above Folders (never jumping down).
+    val initialUniqueVideos = remember {
+        if (cachedInitialFolders.isNotEmpty()) {
+            cachedInitialFolders.flatMap { it.videos }.distinctBy { it.uri.toString() }
+        } else emptyList()
+    }
+    val initialShelves = remember {
+        if (cachedInitialFolders.isNotEmpty()) {
+            computeHomeVideoShelves(initialUniqueVideos, appPreferences)
+        } else emptyList<VideoItem>() to emptyList()
+    }
     var displayFolders by remember {
         mutableStateOf(
             if (cachedInitialFolders.isNotEmpty()) {
-                val allVideosList = cachedInitialFolders.flatMap { it.videos }.distinctBy { it.id }.sortVideosWithOrder(sortOrder)
-                val allVideosFolder = if (allVideosList.isNotEmpty()) listOf(VideoFolder(id = "all_videos", name = "All Videos", videos = allVideosList)) else emptyList()
-                val favList = cachedInitialFolders.flatMap { it.videos }.distinctBy { it.id }.filter { favorites.contains(it.uri.toString()) }.sortVideosWithOrder(sortOrder)
-                val favFolder = if (favList.isNotEmpty()) listOf(VideoFolder(id = "favorites", name = "Favorites", videos = favList)) else emptyList()
-                val pinnedIds = appPreferences.getPinnedFolders()
-                val base = allVideosFolder + favFolder + cachedInitialFolders.sortFoldersWithOrder(sortOrder)
-                if (pinnedIds.isNotEmpty()) {
-                    val topF = base.filter { it.id == "all_videos" || it.id == "favorites" }
-                    val pinned = base.filter { it.id != "all_videos" && it.id != "favorites" && pinnedIds.contains(it.id) }
-                    val unpinned = base.filter { it.id != "all_videos" && it.id != "favorites" && !pinnedIds.contains(it.id) }
-                    topF + pinned + unpinned
-                } else base
+                computeDisplayVideoFolders(
+                    allFolders = cachedInitialFolders,
+                    searchQuery = searchQuery,
+                    sortOrder = sortOrder,
+                    activeChip = activeChip,
+                    favorites = favorites,
+                    pinnedIds = appPreferences.getPinnedFolders()
+                )
             } else emptyList()
         )
     }
-    var allUniqueVideos by remember {
-        mutableStateOf(
-            if (cachedInitialFolders.isNotEmpty()) {
-                cachedInitialFolders.flatMap { it.videos }.distinctBy { it.uri.toString() }
-            } else emptyList()
-        )
-    }
-
-    LaunchedEffect(allFolders, searchQuery, sortOrder, activeChip, favorites) {
-        withContext(Dispatchers.Default) {
-            var filteredFolders = allFolders
-            if (activeChip == "Downloader") {
-                filteredFolders = filteredFolders.filter { it.name.contains("Download", ignoreCase = true) }
-            } else if (activeChip == "Favorites") {
-                filteredFolders = filteredFolders.mapNotNull { folder ->
-                    val favVideos = folder.videos.filter { favorites.contains(it.uri.toString()) }
-                    if (favVideos.isNotEmpty()) folder.copy(videos = favVideos) else null
-                }
-            }
-            var processed = filteredFolders.mapNotNull { folder ->
-                val filteredVideos = folder.videos.filter {
-                    it.title.contains(searchQuery, ignoreCase = true)
-                }.sortVideosWithOrder(sortOrder)
-                if (filteredVideos.isNotEmpty() || folder.name.contains(searchQuery, ignoreCase = true)) {
-                    folder.copy(videos = filteredVideos)
-                } else null
-            }.sortFoldersWithOrder(sortOrder)
-
-            if (searchQuery.isEmpty() && activeChip == null) {
-                val allVideosList = allFolders.flatMap { it.videos }.distinctBy { it.id }.sortVideosWithOrder(sortOrder)
-                val favList = allFolders.flatMap { it.videos }.distinctBy { it.id }.filter { favorites.contains(it.uri.toString()) }.sortVideosWithOrder(sortOrder)
-                val topFolders = mutableListOf<VideoFolder>()
-                if (allVideosList.isNotEmpty()) {
-                    topFolders.add(VideoFolder(id = "all_videos", name = "All Videos", videos = allVideosList))
-                }
-                if (favList.isNotEmpty()) {
-                    topFolders.add(VideoFolder(id = "favorites", name = "Favorites", videos = favList))
-                }
-                processed = topFolders + processed
-            }
-            // Pinned folders float right under All Videos & Favorites
-            val pinnedIds = appPreferences.getPinnedFolders()
-            if (pinnedIds.isNotEmpty()) {
-                val topF = processed.filter { it.id == "all_videos" || it.id == "favorites" }
-                val otherF = processed.filter { it.id != "all_videos" && it.id != "favorites" }
-                val pinned = otherF.filter { pinnedIds.contains(it.id) }
-                val unpinned = otherF.filter { !pinnedIds.contains(it.id) }
-                processed = topF + pinned + unpinned
-            }
-            withContext(Dispatchers.Main) {
-                displayFolders = processed
-            }
-        }
-    }
-
-    LaunchedEffect(allFolders) {
-        withContext(Dispatchers.Default) {
-            val unique = allFolders.flatMap { it.videos }.distinctBy { it.uri.toString() }
-            withContext(Dispatchers.Main) {
-                allUniqueVideos = unique
-            }
-        }
-    }
-
-    val searchMatchingVideos = remember(allUniqueVideos, searchQuery, sortOrder) {
-        if (searchQuery.isBlank()) emptyList()
-        else allUniqueVideos.filter {
-            it.title.contains(searchQuery.trim(), ignoreCase = true)
-        }.sortVideosWithOrder(sortOrder)
-    }
+    var allUniqueVideos by remember { mutableStateOf(initialUniqueVideos) }
 
     val searchMatchingFolders = remember(allFolders, searchQuery, sortOrder) {
         if (searchQuery.isBlank()) emptyList()
@@ -458,83 +591,39 @@ fun FolderListScreen(
 
     val progressVersion = appPreferences.lastProgressUpdate.longValue
 
-    var recentlyAddedVideos by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
-    var continueWatchingVideos by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
+    var recentlyAddedVideos by remember { mutableStateOf(initialShelves.first) }
+    var continueWatchingVideos by remember { mutableStateOf(initialShelves.second) }
 
-    LaunchedEffect(allUniqueVideos, progressVersion, refreshTrigger) {
+    LaunchedEffect(allFolders, searchQuery, sortOrder, activeChip, favorites, progressVersion, refreshTrigger) {
         withContext(Dispatchers.Default) {
-            val recent = if (!appPreferences.isShowRecentlyAdded()) {
-                emptyList()
-            } else {
-                val excludeSec = appPreferences.getExcludeShortClipsSeconds()
-                val hidden = appPreferences.getHiddenHomeVideos(VideoHomeSection.RECENTLY_ADDED)
-                allUniqueVideos.filter { video ->
-                    video.uri.toString() !in hidden && (excludeSec == 0 || video.duration >= excludeSec * 1000L)
-                }.sortedWith(
-                    compareByDescending<VideoItem> { it.dateAdded }.thenByDescending { it.id }
-                ).take(15)
-            }
-
-            val cw = if (!appPreferences.isShowContinueWatching()) {
-                emptyList()
-            } else {
-                val limit = appPreferences.getContinueWatchingLimit()
-                val playedUris = appPreferences.getPlayedUris()
-                val playedOrder = playedUris.mapIndexed { index, uri -> uri to index }.toMap()
-
-                val allKnownVideos = allUniqueVideos.toMutableList()
-                val existingUris = allUniqueVideos.map { it.uri.toString() }.toSet()
-                for (uriStr in playedUris) {
-                    if (!existingUris.contains(uriStr)) {
-                        val savedTitle = appPreferences.getSavedVideoTitle(uriStr)
-                        val isMyCinema = savedTitle != null || uriStr.contains("MYCinema", ignoreCase = true) || uriStr.startsWith("http")
-                        if (isMyCinema) {
-                            val title = savedTitle ?: uriStr.substringAfterLast("/").substringBefore("?")
-                            val duration = appPreferences.getVideoDuration(uriStr)
-                            allKnownVideos.add(
-                                VideoItem(
-                                    id = uriStr.hashCode().toLong(),
-                                    uri = android.net.Uri.parse(uriStr),
-                                    title = title,
-                                    duration = duration,
-                                    size = 0L,
-                                    bucketId = "mycinema",
-                                    bucketName = "MYCinema",
-                                    relativePath = "Movies/MYCinema/",
-                                    dateAdded = System.currentTimeMillis() / 1000L
-                                )
-                            )
-                        }
-                    }
-                }
-
-                val hidden = appPreferences.getHiddenHomeVideos(VideoHomeSection.CONTINUE_WATCHING)
-                allKnownVideos.filter { video ->
-                    val uriStr = video.uri.toString()
-                    if (uriStr in hidden) return@filter false
-                    if (appPreferences.isCompleted(uriStr)) return@filter false
-                    val progress = appPreferences.getVideoProgress(uriStr)
-                    val duration = if (video.duration > 0L) video.duration else appPreferences.getVideoDuration(uriStr)
-                    if (progress <= 3000L) return@filter false
-                    val isStarted = progress >= 5000L || (duration > 0L && (progress.toFloat() / duration) >= 0.01f)
-                    val isUnfinished = if (duration > 0L) {
-                        val ratio = progress.toFloat() / duration
-                        ratio < 0.95f && progress < (duration - 5000L)
-                    } else {
-                        progress > 0L
-                    }
-                    isStarted && isUnfinished
-                }.sortedWith(
-                    compareByDescending<VideoItem> { appPreferences.getVideoLastPlayedTime(it.uri.toString()) }
-                        .thenBy { playedOrder[it.uri.toString()] ?: Int.MAX_VALUE }
-                ).take(limit)
-            }
-
+            val pinnedIds = appPreferences.getPinnedFolders()
+            val processed = computeDisplayVideoFolders(
+                allFolders = allFolders,
+                searchQuery = searchQuery,
+                sortOrder = sortOrder,
+                activeChip = activeChip,
+                favorites = favorites,
+                pinnedIds = pinnedIds
+            )
+            val unique = allFolders.flatMap { it.videos }.distinctBy { it.uri.toString() }
+            val (recent, cw) = computeHomeVideoShelves(unique, appPreferences)
             withContext(Dispatchers.Main) {
+                displayFolders = processed
+                allUniqueVideos = unique
                 recentlyAddedVideos = recent
                 continueWatchingVideos = cw
+                if (allFolders.isNotEmpty()) {
+                    HomeVideoScrollMemory.cachedFoldersSnapshot = allFolders
+                }
             }
         }
+    }
+
+    val searchMatchingVideos = remember(allUniqueVideos, searchQuery, sortOrder) {
+        if (searchQuery.isBlank()) emptyList()
+        else allUniqueVideos.filter {
+            it.title.contains(searchQuery.trim(), ignoreCase = true)
+        }.sortVideosWithOrder(sortOrder)
     }
 
     val totalVideoCount = remember(allUniqueVideos) { allUniqueVideos.size }
@@ -570,11 +659,72 @@ fun FolderListScreen(
     var homeFooterHeightPx by remember { mutableIntStateOf(0) }
     val homeBottomPadding = with(LocalDensity.current) { homeFooterHeightPx.toDp() } + 8.dp
     val videoListState = rememberLazyListState()
+    val videoSearchListState = rememberLazyListState()
+    val videoFlatListState = rememberLazyListState()
+    var hasUserScrolledVideoFeed by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(videoListState.isScrollInProgress) {
+        if (videoListState.isScrollInProgress) {
+            hasUserScrolledVideoFeed = true
+        }
+    }
+    val showingVideoSearch = searchQuery.isNotBlank() || isSearching
+    val showingFlatVideoChip = activeChip == "All Videos" || activeChip == "Favorites"
+    val activeVideoListState = when {
+        showingVideoSearch -> videoSearchListState
+        showingFlatVideoChip -> videoFlatListState
+        else -> videoListState
+    }
+    val openVideoFolder: (String, String) -> Unit = { folderId, folderName ->
+        if (!showingVideoSearch && !showingFlatVideoChip) {
+            hasUserScrolledVideoFeed = true
+            HomeVideoScrollMemory.saveForNavigation(videoListState, allFolders)
+        }
+        onFolderClick(folderId, folderName)
+    }
+    LaunchedEffect(displayFolders, recentlyAddedVideos, continueWatchingVideos, isGridView, showingVideoSearch, showingFlatVideoChip) {
+        if (HomeVideoScrollMemory.pendingRestoreOnReturn &&
+            !showingVideoSearch && !showingFlatVideoChip && displayFolders.isNotEmpty()
+        ) {
+            val currentKeys = resolveVideoListItemKeys(
+                displayFolders = displayFolders,
+                hasRecentlyAdded = recentlyAddedVideos.isNotEmpty(),
+                hasContinueWatching = continueWatchingVideos.isNotEmpty(),
+                isGridView = isGridView
+            )
+            val (targetIdx, targetOffset) = resolveRestoredScrollTarget(
+                savedKey = HomeVideoScrollMemory.savedAnchorKey,
+                savedIndex = HomeVideoScrollMemory.savedIndex,
+                savedOffset = HomeVideoScrollMemory.savedOffset,
+                currentKeys = currentKeys
+            )
+            HomeVideoScrollMemory.clearPendingRestore()
+            hasUserScrolledVideoFeed = targetIdx > 0 || targetOffset > 0
+            videoListState.scrollToItem(targetIdx, targetOffset)
+        } else if (!hasUserScrolledVideoFeed &&
+            !showingVideoSearch && !showingFlatVideoChip &&
+            (videoListState.firstVisibleItemIndex > 0 || videoListState.firstVisibleItemScrollOffset > 0)
+        ) {
+            // Ensure cold-start / async shelf insertion never leaves the viewport shifted down onto Folders
+            videoListState.scrollToItem(0, 0)
+        }
+    }
+    val homeBackdropLayer = rememberGraphicsLayer()
+    var homeBackdropPosition by remember { mutableStateOf(Offset.Zero) }
+    val homePremiumBackdrop = remember { PremiumBackdrop(homeBackdropLayer) }
+    var programmaticTargetPage by remember { mutableStateOf<Int?>(null) }
 
     // ─── Main Layout ────────────────────────────────────────────────────────
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned {
+                homeBackdropPosition = it.positionInRoot()
+                homePremiumBackdrop.position = it.positionOnScreen()
+            }
+    ) {
+        CompositionLocalProvider(LocalPremiumBackdrop provides homePremiumBackdrop) {
+        Box(Modifier.fillMaxSize().homeBackdropSource(homeBackdropLayer)) {
         CanvasBg()
-
         Scaffold(
             containerColor = Color.Transparent,
             snackbarHost = {
@@ -730,7 +880,7 @@ fun FolderListScreen(
                                                         paletteHudDismissTrigger = System.currentTimeMillis()
                                                     },
                                                     onLongClick = {
-                                                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                                        view.performHaptic(HapticType.LIGHT)
                                                         showThemeDialog = true
                                                     }
                                                 ),
@@ -744,16 +894,11 @@ fun FolderListScreen(
                                             modifier = Modifier
                                                 .size(40.dp)
                                                 .clip(CircleShape)
-                                                .combinedClickable(
-                                                    onClick = {
-                                                        view.performHaptic(HapticType.LIGHT)
-                                                        themeController.cycleThemeMode()
-                                                    },
-                                                    onLongClick = {
-                                                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                                        Toast.makeText(context, "Light / Dark Mode", Toast.LENGTH_SHORT).show()
-                                                    }
-                                                ),
+                                                .holdActionHint { "Switch Light/Dark theme · Current: ${themeController.mode.displayName}" }
+                                                .clickable {
+                                                    view.performHaptic(HapticType.LIGHT)
+                                                    themeController.cycleThemeMode()
+                                                },
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
@@ -775,16 +920,14 @@ fun FolderListScreen(
                                                 modifier = Modifier
                                                     .size(40.dp)
                                                     .clip(CircleShape)
-                                                    .combinedClickable(
-                                                        onClick = {
-                                                            view.performHaptic(HapticType.LIGHT)
-                                                            showCinemaDownloads = true
-                                                        },
-                                                        onLongClick = {
-                                                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                                            Toast.makeText(context, "MYCinema Downloads", Toast.LENGTH_SHORT).show()
-                                                        }
-                                                    ),
+                                                    .holdActionHint {
+                                                        if (activeCount > 0) "Open MYCinema Downloads · $activeCount active"
+                                                        else "Open MYCinema Downloads"
+                                                    }
+                                                    .clickable {
+                                                        view.performHaptic(HapticType.LIGHT)
+                                                        showCinemaDownloads = true
+                                                    },
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 BadgedBox(
@@ -811,20 +954,18 @@ fun FolderListScreen(
                                             modifier = Modifier
                                                 .size(40.dp)
                                                 .clip(CircleShape)
-                                                .combinedClickable(
-                                                    onClick = {
-                                                        view.performHaptic(HapticType.LIGHT)
-                                                        if (currentTab == "MYCinema") {
-                                                            showCinemaMenu = true
-                                                        } else {
-                                                            onOpenSettings(if (currentTab == "Music") "Music" else null)
-                                                        }
-                                                    },
-                                                    onLongClick = {
-                                                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                                        Toast.makeText(context, if (currentTab == "MYCinema") "MYCinema Menu" else "Settings", Toast.LENGTH_SHORT).show()
+                                                .holdActionHint {
+                                                    if (currentTab == "MYCinema") "Open MYCinema Menu (Favorites & Watch History)"
+                                                    else "Open App Settings"
+                                                }
+                                                .clickable {
+                                                    view.performHaptic(HapticType.LIGHT)
+                                                    if (currentTab == "MYCinema") {
+                                                        showCinemaMenu = true
+                                                    } else {
+                                                        onOpenSettings(if (currentTab == "Music") "Music" else null)
                                                     }
-                                                ),
+                                                },
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
@@ -913,8 +1054,9 @@ fun FolderListScreen(
             },
             modifier = modifier
         ) { paddingValues ->
-            // Publish a swipe only after it settles; changing tabs mid-gesture restarts the pager.
-            LaunchedEffect(pagerState.settledPage) {
+            // Publish manual swipe settle only when no programmatic pill/back navigation is driving the pager.
+            LaunchedEffect(pagerState.settledPage, pagerState.isScrollInProgress, programmaticTargetPage) {
+                if (programmaticTargetPage != null || pagerState.isScrollInProgress) return@LaunchedEffect
                 val pageTab = mainTabs.getOrNull(pagerState.settledPage) ?: return@LaunchedEffect
                 if (currentTab != pageTab) {
                     currentTab = pageTab
@@ -922,12 +1064,27 @@ fun FolderListScreen(
                 }
             }
 
-            // 2. Sync programmatic tab changes (e.g. from bottom pill taps, back press) with pagerState
+            // Drive pager smoothly whenever currentTab changes (pill tap, deep link, back press).
+            // Compare against currentPage/offsetFraction instead of settledPage so rapid reversals never stall.
             LaunchedEffect(currentTab) {
                 val targetPage = mainTabs.indexOf(currentTab)
                 if (targetPage in mainTabs.indices) {
-                    if (pagerState.settledPage != targetPage && pagerState.targetPage != targetPage) {
-                        pagerState.animateScrollToPage(targetPage)
+                    val alreadyAtTarget = pagerState.currentPage == targetPage &&
+                        kotlin.math.abs(pagerState.currentPageOffsetFraction) < 0.005f
+                    if (!alreadyAtTarget) {
+                        programmaticTargetPage = targetPage
+                        try {
+                            val pageDistance = kotlin.math.abs(pagerState.currentPage - targetPage)
+                            pagerState.animateScrollToPage(
+                                page = targetPage,
+                                animationSpec = androidx.compose.animation.core.tween(
+                                    durationMillis = if (pageDistance > 1) 310 else 250,
+                                    easing = androidx.compose.animation.core.FastOutSlowInEasing
+                                )
+                            )
+                        } finally {
+                            programmaticTargetPage = null
+                        }
                     }
                 }
             }
@@ -942,14 +1099,14 @@ fun FolderListScreen(
 
             val fastFlingBehavior = PagerDefaults.flingBehavior(
                 state = pagerState,
-                snapPositionalThreshold = 0.30f
+                snapPositionalThreshold = 0.26f
             )
 
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
                 userScrollEnabled = canSwipePages,
-                beyondViewportPageCount = 1,
+                beyondViewportPageCount = 2,
                 key = { page -> mainTabs[page] },
                 flingBehavior = fastFlingBehavior
             ) { page ->
@@ -958,6 +1115,7 @@ fun FolderListScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .homeTabPageEffect(pagerState = pagerState, page = page, tab = "MYCinema")
                                 .padding(top = if (isCinemaDetailOpen) 0.dp else paddingValues.calculateTopPadding())
                         ) {
                             MyCinemaScreen(
@@ -1066,7 +1224,9 @@ fun FolderListScreen(
                     }
                     "Video" -> {
                         Box(
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .homeTabPageEffect(pagerState = pagerState, page = page, tab = "Video")
                         ) {
                     if (isLoading && allFolders.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize().padding(paddingValues), contentAlignment = Alignment.Center) {
@@ -1160,7 +1320,7 @@ fun FolderListScreen(
                     }
 
                     LazyColumn(
-                        state = videoListState,
+                        state = activeVideoListState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = homeBottomPadding)
                     ) {
@@ -1233,9 +1393,9 @@ fun FolderListScreen(
                                         FolderItem(
                                             folder = folder,
                                             isPinned = appPreferences.isFolderPinned(folder.id),
-                                            onClick = { onFolderClick(folder.id, folder.name) },
+                                            onClick = { openVideoFolder(folder.id, folder.name) },
                                             onLongPress = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                view.performHaptic(HapticType.LIGHT)
                                                 folderActionTarget = folder
                                             }
                                         )
@@ -1274,7 +1434,7 @@ fun FolderListScreen(
                                                 }
                                             },
                                             onLongPress = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                view.performHaptic(HapticType.LIGHT)
                                                 if (!inSelectionMode) openVideoActions(video)
                                                 else selectedVideoIds = selectedVideoIds + video.id
                                             },
@@ -1329,7 +1489,7 @@ fun FolderListScreen(
                                                 onVideoClick(video.uri.toString())
                                             },
                                             onLongPress = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                view.performHaptic(HapticType.LIGHT)
                                                 if (!inSelectionMode) openVideoActions(video)
                                                 else selectedVideoIds = selectedVideoIds + video.id
                                             },
@@ -1364,7 +1524,7 @@ fun FolderListScreen(
                                             }
                                         },
                                         onLongPress = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            view.performHaptic(HapticType.LIGHT)
                                             if (!inSelectionMode) openVideoActions(video)
                                             else selectedVideoIds = selectedVideoIds + video.id
                                         },
@@ -1389,7 +1549,7 @@ fun FolderListScreen(
                                             }
                                         },
                                         onLongPress = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            view.performHaptic(HapticType.LIGHT)
                                             if (!inSelectionMode) openVideoActions(video)
                                             else selectedVideoIds = selectedVideoIds + video.id
                                         },
@@ -1421,7 +1581,7 @@ fun FolderListScreen(
                                                         }
                                                     },
                                                     onLongPress = {
-                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        view.performHaptic(HapticType.LIGHT)
                                                         if (!inSelectionMode) openVideoActions(video)
                                                         else selectedVideoIds = selectedVideoIds + video.id
                                                     },
@@ -1459,7 +1619,7 @@ fun FolderListScreen(
                                                         }
                                                     },
                                                     onLongPress = {
-                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        view.performHaptic(HapticType.LIGHT)
                                                         if (!inSelectionMode) openVideoActions(video)
                                                         else selectedVideoIds = selectedVideoIds + video.id
                                                     }
@@ -1474,6 +1634,12 @@ fun FolderListScreen(
                             }
                         }
                     } else {
+                        // Fixed non-zero height top anchor prevents Compose from tying index 0 with hdr_folders
+                        // if Recently Added / Continue Watching load or update above the folders section.
+                        item(key = "video_top_anchor") {
+                            Spacer(Modifier.height(1.dp))
+                        }
+
                         // Recently Added (Top Priority)
                         if (recentlyAddedVideos.isNotEmpty() && !isSearching && activeChip == null) {
                             item(key = "hdr_recent") {
@@ -1496,7 +1662,7 @@ fun FolderListScreen(
                                             fontWeight = FontWeight.SemiBold,
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(6.dp))
-                                                .clickable { onFolderClick("recently_added", "Recently Added") }
+                                                .clickable { openVideoFolder("recently_added", "Recently Added") }
                                                 .padding(horizontal = 4.dp, vertical = 2.dp)
                                         )
                                     }
@@ -1556,7 +1722,7 @@ fun FolderListScreen(
                                                 fontWeight = FontWeight.SemiBold,
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(6.dp))
-                                                    .clickable { onFolderClick("continue_watching", "Continue Watching") }
+                                                    .clickable { openVideoFolder("continue_watching", "Continue Watching") }
                                                     .padding(horizontal = 4.dp, vertical = 2.dp)
                                             )
                                         }
@@ -1611,10 +1777,15 @@ fun FolderListScreen(
                                 ) {
                                     IconButton(
                                         onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            view.performHaptic(HapticType.LIGHT)
                                             isGridView = !isGridView
                                         },
-                                        modifier = Modifier.size(30.dp)
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .holdActionHint {
+                                                if (isGridView) "Switch folders to List view (Current: Grid)"
+                                                else "Switch folders to Grid view (Current: List)"
+                                            }
                                     ) {
                                         Icon(
                                             if (isGridView) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
@@ -1627,10 +1798,12 @@ fun FolderListScreen(
                                     Box {
                                         IconButton(
                                             onClick = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                view.performHaptic(HapticType.LIGHT)
                                                 showSortMenu = true
                                             },
-                                            modifier = Modifier.size(30.dp)
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .holdActionHint { "Sort video folders (${sortOrder.displayName})" }
                                         ) {
                                             Icon(
                                                 Icons.AutoMirrored.Rounded.Sort,
@@ -1719,8 +1892,8 @@ fun FolderListScreen(
                                             FolderGridItem(
                                                 folder = folder,
                                                 isPinned = appPreferences.isFolderPinned(folder.id),
-                                                onClick = { onFolderClick(folder.id, folder.name) },
-                                                onLongPress = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); folderActionTarget = folder }
+                                                onClick = { openVideoFolder(folder.id, folder.name) },
+                                                onLongPress = { view.performHaptic(HapticType.LIGHT); folderActionTarget = folder }
                                             )
                                         }
                                     }
@@ -1732,8 +1905,8 @@ fun FolderListScreen(
                                 FolderItem(
                                     folder = folder,
                                     isPinned = appPreferences.isFolderPinned(folder.id),
-                                    onClick = { onFolderClick(folder.id, folder.name) },
-                                    onLongPress = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); folderActionTarget = folder }
+                                    onClick = { openVideoFolder(folder.id, folder.name) },
+                                    onLongPress = { view.performHaptic(HapticType.LIGHT); folderActionTarget = folder }
                                 )
                             }
                         }
@@ -1745,7 +1918,9 @@ fun FolderListScreen(
                 }
                     "Music" -> {
                         Box(
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .homeTabPageEffect(pagerState = pagerState, page = page, tab = "Music")
                         ) {
                             MusicScreen(
                                 modifier = Modifier
@@ -1755,16 +1930,31 @@ fun FolderListScreen(
                                 hasMediaPermission = hasAudioPermission,
                                 onRequestPermission = onRequestPermissions,
                                 showFloatingMiniPlayer = false,
-                                isTabSelected = currentTab == "Music"
+                                isTabSelected = currentTab == "Music",
+                                showOnlineMusicBadge = showOnlineMusicRedDot,
+                                onOnlineMusicViewed = {
+                                    appPreferences.markOnlineMusicBadgeSeen()
+                                    showOnlineMusicRedDot = false
+                                }
                             )
                         }
                     }
                 }
             }
         }
+        }
 
         // Floating Nav Pill + Animated Music Playing Indicator in Video Mode
         if (!musicPlayerExpanded && !isCinemaDetailOpen) {
+            val density = LocalDensity.current
+            val defaultNavPillHeightPx = with(density) { 54.dp.roundToPx() }
+            var navPillHeightPx by remember(defaultNavPillHeightPx) { mutableIntStateOf(defaultNavPillHeightPx) }
+            val footerBottomPaddingDp = 12.dp
+            val navBarBottomPx = WindowInsets.navigationBars.getBottom(density)
+            val backdropHeightDp = with(density) {
+                ((navPillHeightPx / 2) + footerBottomPaddingDp.roundToPx() + navBarBottomPx).toDp()
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1772,196 +1962,47 @@ fun FolderListScreen(
                     .onSizeChanged { homeFooterHeightPx = it.height }
             ) {
                 HomeNavigationBackdrop(
-                    source = null,
-                    sourcePosition = Offset.Zero,
-                    tint = c.baseBackground,
-                    modifier = Modifier.matchParentSize()
+                    source = homeBackdropLayer,
+                    sourcePosition = homeBackdropPosition,
+                    tint = neutralHomeBackdropTint(c.isDark, c.baseBackground),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(backdropHeightDp)
+                        .align(Alignment.BottomCenter)
                 )
 
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(top = 14.dp, bottom = 12.dp),
+                        .padding(top = 14.dp, bottom = footerBottomPaddingDp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                FloatingMusicMiniPlayer(
-                    onOpenMusic = {
-                        MainActivity.openMusicTrigger.value = true
-                        currentTab = "Music"
-                    }
-                )
-
-                // Adaptive Theme Continuous Sliding Nav Pill with Hold & Slide Gesture
-                var navPillWidthPx by remember { mutableFloatStateOf(0f) }
-                var trackWidthPx by remember { mutableFloatStateOf(0f) }
-                val currentTabState by rememberUpdatedState(currentTab)
-                val isBrightAccent = remember(c.accentBlue) {
-                    (0.299f * c.accentBlue.red + 0.587f * c.accentBlue.green + 0.114f * c.accentBlue.blue) > 0.65f ||
-                    c.accentBlue == Color.White || c.accentBlue == Color(0xFFFFFFFF) || c.accentBlue == Color(0xFFF8FAFC)
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp)
-                        .widthIn(max = 360.dp)
-                        .then(
-                            if (c.isMatte) Modifier.shadow(10.dp, CircleShape, ambientColor = c.cardShadowColor, spotColor = c.cardShadowColor)
-                            else Modifier.shadow(
-                                elevation = 18.dp,
-                                shape = CircleShape,
-                                ambientColor = if (c.isDark) Color.Black.copy(alpha = 0.55f) else c.cardShadowColor,
-                                spotColor = if (c.isDark) Color.Black.copy(alpha = 0.45f) else c.cardShadowColor
-                            )
-                        )
-                        .clip(CircleShape)
-                        .background(
-                            if (c.isDark) Color(0xFF161922).copy(alpha = 0.96f)
-                            else Color.White.copy(alpha = 0.96f)
-                        )
-                        .border(
-                            0.8.dp,
-                            if (c.isDark) Color.White.copy(alpha = 0.12f) else Color(0xFFE2E8F0),
-                            CircleShape
-                        )
-                        .onSizeChanged { navPillWidthPx = it.width.toFloat() }
-                        .pointerInput(Unit) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                val startX = down.position.x
-                                var isSliding = false
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull { it.id == down.id }
-                                    if (change == null || !change.pressed) break
-                                    val currentX = change.position.x
-                                    if (!isSliding && kotlin.math.abs(currentX - startX) > 18f) {
-                                        isSliding = true
-                                    }
-                                    if (isSliding && navPillWidthPx > 0f) {
-                                        change.consume()
-                                        val fraction = (currentX / navPillWidthPx).coerceIn(0f, 1f)
-                                        val targetIndex = when {
-                                            fraction < 0.333f -> 0
-                                            fraction < 0.667f -> 1
-                                            else -> 2
-                                        }
-                                        val targetTab = mainTabs.getOrNull(targetIndex) ?: currentTabState
-                                        if (targetTab != currentTabState) {
-                                            view.performHaptic(HapticType.LIGHT)
-                                            currentTab = targetTab
-                                            if (targetTab != "Video") selectedVideoIds = emptySet()
-                                        }
-                                    }
-                                }
-                            }
+                    FloatingMusicMiniPlayer(
+                        onOpenMusic = {
+                            MainActivity.openMusicTrigger.value = true
+                            currentTab = "Music"
                         }
-                ) {
-                    val density = LocalDensity.current
-                    val gapDp = 4.dp
-                    val gapPx = with(density) { gapDp.toPx() }
-                    val segmentCount = mainTabs.size
-                    val segmentWidthPx = ((trackWidthPx - gapPx * (segmentCount - 1)) / segmentCount).coerceAtLeast(0f)
-                    val pagerProgress by remember {
-                        derivedStateOf {
-                            (pagerState.currentPage + pagerState.currentPageOffsetFraction)
-                                .coerceIn(0f, (mainTabs.size - 1).toFloat())
-                        }
-                    }
+                    )
 
                     Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(5.dp)
-                            .onSizeChanged { trackWidthPx = it.width.toFloat() }
+                        modifier = Modifier.onSizeChanged { navPillHeightPx = it.height }
                     ) {
-                        if (segmentWidthPx > 0f) {
-                            val segmentWidthDp = with(density) { segmentWidthPx.toDp() }
-                            Box(
-                                modifier = Modifier
-                                    .width(segmentWidthDp)
-                                    .height(38.dp)
-                                    .graphicsLayer {
-                                        translationX = pagerProgress * (segmentWidthPx + gapPx)
-                                    }
-                                    .then(
-                                        if (c.isMatte) Modifier
-                                        else Modifier.shadow(
-                                            elevation = if (!c.isDark) 4.dp else 8.dp,
-                                            shape = CircleShape,
-                                            ambientColor = c.accentBlue,
-                                            spotColor = c.accentBlue
-                                        )
-                                    )
-                                    .clip(CircleShape)
-                                    .background(c.accentBlue)
-                                    .border(
-                                        1.dp,
-                                        Brush.verticalGradient(
-                                            listOf(
-                                                Color.White.copy(alpha = 0.35f),
-                                                Color.White.copy(alpha = 0.10f)
-                                            )
-                                        ),
-                                        CircleShape
-                                    )
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(gapDp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            val selectedTextColor = if (isBrightAccent) Color(0xFF0F172A) else Color.White
-                            val unselectedTextColor = c.textSecondary.copy(alpha = 0.85f)
-                            listOf(
-                                "MYCinema" to Icons.Rounded.Theaters,
-                                "Video" to Icons.Rounded.Movie,
-                                "Music" to Icons.Rounded.MusicNote
-                            ).forEachIndexed { index, (label, icon) ->
-                                val focus = (1f - kotlin.math.abs(pagerProgress - index)).coerceIn(0f, 1f)
-                                val itemTint = androidx.compose.ui.graphics.lerp(unselectedTextColor, selectedTextColor, focus)
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(38.dp)
-                                        .clip(CircleShape)
-                                        .clickable(
-                                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                                            indication = null
-                                        ) {
-                                            if (currentTab != label) view.performHaptic(HapticType.LIGHT)
-                                            currentTab = label
-                                            if (label != "Video") selectedVideoIds = emptySet()
-                                        }
-                                ) {
-                                    Icon(
-                                        icon,
-                                        contentDescription = label,
-                                        tint = itemTint,
-                                        modifier = Modifier.size(16.5.dp)
-                                    )
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(
-                                        text = label,
-                                        color = itemTint,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (focus > 0.5f) FontWeight.Bold else FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                        HomeSwitchNavPill(
+                            currentTab = currentTab,
+                            pagerState = pagerState,
+                            isProgrammaticScroll = programmaticTargetPage != null,
+                            showMusicRedDot = showOnlineMusicRedDot,
+                            onSelectTab = { label ->
+                                if (currentTab != label) view.performHaptic(HapticType.LIGHT)
+                                currentTab = label
+                                if (label != "Video") selectedVideoIds = emptySet()
                             }
-                        }
+                        )
                     }
                 }
             }
-            }
+        }
         }
 
         // Video Context Bottom Sheet
@@ -2308,6 +2349,39 @@ fun FolderListScreen(
     }
 }
 
+/**
+ * Applies a fluid perspective slide transition with subtle depth scaling and neutral
+ * edge shading while swiping or switching between MYCinema, Video, and Music tabs.
+ */
+private fun Modifier.homeTabPageEffect(
+    pagerState: androidx.compose.foundation.pager.PagerState,
+    page: Int,
+    @Suppress("UNUSED_PARAMETER") tab: String
+): Modifier = this
+    .graphicsLayer {
+        val rawOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
+            .coerceIn(-1f, 1f)
+        val absOffset = kotlin.math.abs(rawOffset)
+        val eased = absOffset * absOffset * (3f - 2f * absOffset)
+        cameraDistance = 16f * density
+        val s = 1f - 0.075f * eased
+        scaleX = s
+        scaleY = s
+        rotationY = -rawOffset * 7.5f
+        translationX = -rawOffset * size.width * 0.14f
+        alpha = (1f - 0.22f * eased).coerceIn(0.72f, 1f)
+    }
+    .drawWithContent {
+        drawContent()
+        val rawOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
+            .coerceIn(-1f, 1f)
+        val absOffset = kotlin.math.abs(rawOffset)
+        if (absOffset > 0.01f) {
+            val eased = absOffset * absOffset * (3f - 2f * absOffset)
+            drawRect(color = Color.Black.copy(alpha = 0.10f * eased))
+        }
+    }
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // BACKGROUND
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -2373,7 +2447,6 @@ internal fun CanvasBg() {
                         )
                     }
                 } else if (coreAlpha > 0.01f) {
-                    // Centered circular radial ambient glow based on the theme color, softly fading outwards
                     drawRect(
                         brush = Brush.radialGradient(
                             colors = listOf(
@@ -2386,14 +2459,13 @@ internal fun CanvasBg() {
                             radius = size.width * (1.10f * glowSpread).coerceIn(0.5f, 3.8f)
                         )
                     )
-                    // Secondary corner ambient accent for rich dual-tone depth
                     drawRect(
                         brush = Brush.radialGradient(
                             colors = listOf(
                                 satGreen.copy(alpha = secAlpha),
                                 Color.Transparent
                             ),
-                            center = Offset(size.width * 0.88f, size.height * 0.75f),
+                            center = Offset(size.width * 0.85f, size.height * 0.75f),
                             radius = size.width * (0.95f * glowSpread).coerceIn(0.4f, 3.2f)
                         )
                     )
@@ -2442,7 +2514,7 @@ private fun ChipItem(
     onClick: () -> Unit
 ) {
     val c = LocalAppColors.current
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -2464,7 +2536,7 @@ private fun ChipItem(
                 shape = CircleShape
             )
             .bounceClick {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                view.performHaptic(HapticType.LIGHT)
                 onClick()
             }
             .padding(start = 14.dp, end = if (count != null && count > 0) 8.dp else 14.dp, top = 8.dp, bottom = 8.dp)
@@ -2848,7 +2920,6 @@ fun FolderItem(
 ) {
     val c = LocalAppColors.current
     val themeCtrl = LocalThemeController.current
-    val haptic = LocalHapticFeedback.current
     val isAllVideos = folder.id == "all_videos"
     val isFavorites = folder.id == "favorites"
     val isHistory = isAllVideos || isFavorites || folder.id == "last_played" || folder.id == "recently_added" || folder.id == "continue_watching"
@@ -3299,6 +3370,351 @@ fun VideoListItem(
     }
 }
 
+private data class HomeNavTab(
+    val label: String,
+    val icon: ImageVector
+)
+
+private fun lerpFloat(start: Float, stop: Float, fraction: Float): Float =
+    start + (stop - start) * fraction
+
+@Composable
+private fun HomeSwitchNavPill(
+    currentTab: String,
+    pagerState: androidx.compose.foundation.pager.PagerState,
+    isProgrammaticScroll: Boolean = false,
+    showMusicRedDot: Boolean = false,
+    onSelectTab: (String) -> Unit
+) {
+    val c = LocalAppColors.current
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
+    val currentTabState by rememberUpdatedState(currentTab)
+
+    val tabs = remember {
+        listOf(
+            HomeNavTab("MYCinema", Icons.Rounded.Theaters),
+            HomeNavTab("Video", Icons.Rounded.Movie),
+            HomeNavTab("Music", Icons.Rounded.MusicNote)
+        )
+    }
+
+    val baseTextStyle = LocalTextStyle.current
+    val labelStyle = remember(baseTextStyle) {
+        baseTextStyle.merge(
+            TextStyle(
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold
+            )
+        )
+    }
+    val iconSize = 19.dp
+    val iconLabelGap = 6.dp
+    val collapsedWidth = 48.dp
+    val itemHeight = 44.dp
+    val gapDp = 4.dp
+    val trackPadding = 5.dp
+    val activeHorizontalPadding = 16.dp
+
+    val labelWidthsPx = remember(labelStyle, density.density, density.fontScale) {
+        tabs.map { tab ->
+            textMeasurer.measure(text = tab.label, style = labelStyle).size.width.toFloat()
+        }
+    }
+
+    val collapsedWidthPx = with(density) { collapsedWidth.toPx() }
+    val iconSizePx = with(density) { iconSize.toPx() }
+    val iconLabelGapPx = with(density) { iconLabelGap.toPx() }
+    val activeHorizontalPaddingPx = with(density) { activeHorizontalPadding.toPx() }
+    val minExpandedWidthPx = with(density) { 104.dp.toPx() }
+    val gapPx = with(density) { gapDp.toPx() }
+    val trackPaddingPx = with(density) { trackPadding.toPx() }
+
+    // Fixed uniform expanded width guarantees zero outer pill resizing / shadow re-rasterization across tabs.
+    val uniformExpandedWidthPx = remember(labelWidthsPx, density.density, density.fontScale) {
+        val widestLabel = labelWidthsPx.maxOrNull() ?: 0f
+        (activeHorizontalPaddingPx * 2f + iconSizePx + iconLabelGapPx + widestLabel)
+            .coerceAtLeast(minExpandedWidthPx)
+    }
+    val totalTrackWidthPx = remember(uniformExpandedWidthPx, collapsedWidthPx, gapPx) {
+        uniformExpandedWidthPx + collapsedWidthPx * (tabs.size - 1) + gapPx * (tabs.size - 1)
+    }
+    val totalTrackWidthDp = remember(totalTrackWidthPx, density.density) {
+        with(density) { totalTrackWidthPx.toDp() }
+    }
+
+    val selectedIndex = remember(currentTab) {
+        tabs.indexOfFirst { it.label == currentTab }.coerceAtLeast(0)
+    }
+
+    // Smooth tap transition interpolates normalized weights from current visual state to target,
+    // so rapid taps or direct 0 <-> 2 jumps never flicker intermediate tabs or change pill total width.
+    var startTapWeights by remember { mutableStateOf(List(tabs.size) { if (it == selectedIndex) 1f else 0f }) }
+    val lastVisualWeights = remember { FloatArray(tabs.size) { if (it == selectedIndex) 1f else 0f } }
+    val tapProgress = remember { androidx.compose.animation.core.Animatable(1f) }
+    LaunchedEffect(selectedIndex) {
+        startTapWeights = lastVisualWeights.toList()
+        tapProgress.snapTo(0f)
+        tapProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = androidx.compose.animation.core.tween(
+                durationMillis = 240,
+                easing = androidx.compose.animation.core.FastOutSlowInEasing
+            )
+        )
+    }
+
+    val pagerProgress by remember {
+        derivedStateOf {
+            (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                .coerceIn(0f, (tabs.size - 1).toFloat())
+        }
+    }
+    val useTapVisuals = isProgrammaticScroll || tapProgress.isRunning || !pagerState.isScrollInProgress
+
+    val normalizedFocus = List(tabs.size) { index ->
+        if (useTapVisuals) {
+            val t = tapProgress.value
+            val targetWeight = if (index == selectedIndex) 1f else 0f
+            lerpFloat(startTapWeights[index], targetWeight, t).coerceIn(0f, 1f)
+        } else {
+            (1f - kotlin.math.abs(pagerProgress - index)).coerceIn(0f, 1f)
+        }
+    }.also { weights ->
+        weights.forEachIndexed { i, w -> lastVisualWeights[i] = w }
+    }
+
+    val activeIndicatorColor = c.accentBlue.copy(alpha = 1f)
+
+    val isBrightAccent = remember(activeIndicatorColor) {
+        (0.299f * activeIndicatorColor.red + 0.587f * activeIndicatorColor.green + 0.114f * activeIndicatorColor.blue) > 0.65f ||
+            activeIndicatorColor == Color.White || activeIndicatorColor == Color(0xFFFFFFFF) || activeIndicatorColor == Color(0xFFF8FAFC)
+    }
+
+    val tabWidthsPx = normalizedFocus.map { focus ->
+        lerpFloat(collapsedWidthPx, uniformExpandedWidthPx, focus)
+    }
+    val tabStartsPx = buildList {
+        var offset = 0f
+        tabWidthsPx.forEachIndexed { index, width ->
+            add(offset)
+            offset += width + if (index < tabWidthsPx.lastIndex) gapPx else 0f
+        }
+    }
+
+    val currentTabStarts by rememberUpdatedState(tabStartsPx)
+    val currentTabWidths by rememberUpdatedState(tabWidthsPx)
+
+    val indicatorLeftPx = tabStartsPx.indices.sumOf { i ->
+        (tabStartsPx[i] * normalizedFocus[i]).toDouble()
+    }.toFloat()
+    val indicatorWidthPx = uniformExpandedWidthPx.coerceAtLeast(collapsedWidthPx)
+
+    val containerBg = if (c.isMatte) {
+        SolidColor(c.cardBgElevated.copy(alpha = 1f))
+    } else if (c.isDark) {
+        Brush.verticalGradient(
+            listOf(
+                Color(0xFF1A1D25),
+                Color(0xFF111319)
+            )
+        )
+    } else {
+        Brush.verticalGradient(
+            listOf(
+                Color.White,
+                Color(0xFFF1F5F9)
+            )
+        )
+    }
+
+    val containerBorder = if (c.isDark) {
+        Brush.verticalGradient(
+            listOf(
+                Color.White.copy(alpha = 0.16f),
+                Color.White.copy(alpha = 0.05f)
+            )
+        )
+    } else {
+        Brush.verticalGradient(
+            listOf(
+                Color.White,
+                c.glassBorder
+            )
+        )
+    }
+
+    Box(
+        modifier = Modifier
+            .testTag("home_nav_pill")
+            .width(totalTrackWidthDp + trackPadding * 2)
+            .then(
+                if (c.isMatte) {
+                    Modifier.shadow(10.dp, CircleShape, ambientColor = c.cardShadowColor, spotColor = c.cardShadowColor)
+                } else {
+                    Modifier.shadow(
+                        elevation = 18.dp,
+                        shape = CircleShape,
+                        ambientColor = if (c.isDark) Color.Black.copy(alpha = 0.58f) else c.cardShadowColor,
+                        spotColor = if (c.isDark) Color.Black.copy(alpha = 0.48f) else c.cardShadowColor
+                    )
+                }
+            )
+            .clip(CircleShape)
+            .background(containerBg)
+            .border(0.9.dp, containerBorder, CircleShape)
+            .pointerInput(Unit) {
+                val touchSlopPx = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startX = down.position.x
+                    var isSliding = false
+                    var lastEmittedTab = currentTabState
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                        if (change == null || !change.pressed) break
+                        val currentX = change.position.x
+                        if (!isSliding && kotlin.math.abs(currentX - startX) > touchSlopPx) {
+                            isSliding = true
+                        }
+                        if (isSliding) {
+                            change.consume()
+                            val localX = currentX - trackPaddingPx
+                            val targetIndex = currentTabStarts.indices.minByOrNull { idx ->
+                                val center = currentTabStarts[idx] + currentTabWidths[idx] * 0.5f
+                                kotlin.math.abs(localX - center)
+                            } ?: 0
+                            val targetTab = tabs.getOrNull(targetIndex)?.label ?: lastEmittedTab
+                            if (targetTab != lastEmittedTab) {
+                                lastEmittedTab = targetTab
+                                onSelectTab(targetTab)
+                            }
+                        }
+                    }
+                }
+            }
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(trackPadding)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(with(density) { indicatorWidthPx.toDp() })
+                    .height(itemHeight)
+                    .graphicsLayer { translationX = indicatorLeftPx }
+                    .then(
+                        if (c.isMatte) {
+                            Modifier
+                        } else {
+                            Modifier.shadow(
+                                elevation = if (c.isDark) 8.dp else 6.dp,
+                                shape = CircleShape,
+                                ambientColor = activeIndicatorColor.copy(alpha = 0.45f),
+                                spotColor = activeIndicatorColor.copy(alpha = 0.45f)
+                            )
+                        }
+                    )
+                    .clip(CircleShape)
+                    .background(activeIndicatorColor)
+                    .border(
+                        0.8.dp,
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.28f),
+                                Color.White.copy(alpha = 0.04f)
+                            )
+                        ),
+                        CircleShape
+                    )
+            )
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(gapDp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val selectedContentColor = if (isBrightAccent) Color(0xFF0F172A) else Color.White
+                val unselectedIconColor = if (c.isDark) Color.White.copy(alpha = 0.85f) else c.textSecondary
+
+                tabs.forEachIndexed { index, tab ->
+                    val focus = normalizedFocus[index]
+                    val itemTint = androidx.compose.ui.graphics.lerp(unselectedIconColor, selectedContentColor, focus)
+                    val labelAlpha = ((focus - 0.18f) / 0.82f).coerceIn(0f, 1f)
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .width(with(density) { tabWidthsPx[index].toDp() })
+                            .height(itemHeight)
+                            .clip(CircleShape)
+                            .holdActionHint {
+                                val action = when (tab.label) {
+                                    "MYCinema" -> "Explore Movies & Shows"
+                                    "Video" -> "Browse Device Video Library"
+                                    "Music" -> if (showMusicRedDot) "NEW: Stream Online Music (JioSaavn & YT Music)" else "Open Music Player & Charts"
+                                    else -> tab.label
+                                }
+                                if (currentTabState == tab.label) "$action (Current)" else "Switch to ${tab.label}: $action"
+                            }
+                            .clickable(
+                                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                onSelectTab(tab.label)
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = tab.icon,
+                                contentDescription = tab.label,
+                                tint = itemTint,
+                                modifier = Modifier
+                                    .size(iconSize)
+                                    .graphicsLayer {
+                                        val s = 1f + 0.12f * focus
+                                        scaleX = s
+                                        scaleY = s
+                                    }
+                            )
+                            if (tab.label == "Music" && showMusicRedDot) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 3.dp, y = (-2).dp)
+                                        .size(7.5.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFFF2D55))
+                                        .border(1.dp, if (c.isDark) Color(0xFF14161D) else Color.White, CircleShape)
+                                )
+                            }
+                        }
+                        if (focus > 0.01f) {
+                            Spacer(Modifier.width(iconLabelGap * focus))
+                            Box(
+                                modifier = Modifier
+                                    .width(with(density) { (labelWidthsPx[index] * focus).toDp() })
+                                    .clipToBounds(),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                Text(
+                                    text = tab.label,
+                                    color = selectedContentColor.copy(alpha = labelAlpha),
+                                    style = labelStyle,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.wrapContentWidth(align = Alignment.Start, unbounded = true)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun FloatingMusicMiniPlayer(
     onOpenMusic: () -> Unit
@@ -3340,11 +3756,9 @@ private fun FloatingMusicMiniPlayer(
                 onNext = { MusicService.playNext() },
                 onPrev = { MusicService.playPrevious() },
                 onClose = {
-                    view.performHaptic(HapticType.LIGHT)
                     MusicService.stopAndDismiss()
                 },
                 onClick = {
-                    view.performHaptic(HapticType.LIGHT)
                     onOpenMusic()
                 }
             )

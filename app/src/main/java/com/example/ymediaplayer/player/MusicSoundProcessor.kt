@@ -11,11 +11,12 @@ import kotlin.math.*
 internal enum class MusicProcessingMode { ORIGINAL, BASS_PUNCH, VOCAL_BOOST, LIVE_STAGE }
 
 /** Speaker-audible tone shaping in the PCM path, independent of OEM AudioFX support.
- * Original copies bytes unchanged. Live changes crossfade for 20 ms, without flushing playback.
+ * Original copies bytes unchanged. Live changes crossfade smoothly over ~4 ms for instant response without flushing playback.
  * A channel-linked peak limiter leaves headroom and preserves the stereo balance.
  */
 internal class MusicSoundProcessor : BaseAudioProcessor() {
     @Volatile var mode = MusicProcessingMode.ORIGINAL
+    @Volatile var strength = 1.0f
     private var bank: ToneBank? = null
     private var previous: ToneBank? = null
     private var transitionFrames = 0
@@ -33,7 +34,7 @@ internal class MusicSoundProcessor : BaseAudioProcessor() {
     override fun onFlush() {
         bank = null; previous = null; transitionFrames = 0; limiter = 1.0
         samples = DoubleArray(inputAudioFormat.channelCount.coerceAtLeast(0))
-        transitionLength = (inputAudioFormat.sampleRate / 50).coerceAtLeast(1)
+        transitionLength = (inputAudioFormat.sampleRate / 250).coerceAtLeast(1)
         release = exp(-1.0 / (inputAudioFormat.sampleRate.coerceAtLeast(1) * 0.08))
     }
 
@@ -47,8 +48,9 @@ internal class MusicSoundProcessor : BaseAudioProcessor() {
             transitionFrames = if (previous == null) 0 else transitionLength
         }
         val current = requireNotNull(bank)
+        val amount = strength.coerceIn(0f, 1.5f).toDouble()
         val output = replaceOutputBuffer(inputBuffer.remaining())
-        if (requested == MusicProcessingMode.ORIGINAL && transitionFrames == 0) {
+        if ((requested == MusicProcessingMode.ORIGINAL || amount <= 0.001) && transitionFrames == 0) {
             limiter = 1.0
             output.put(inputBuffer)
         } else {
@@ -57,7 +59,8 @@ internal class MusicSoundProcessor : BaseAudioProcessor() {
                 var peak = 0.0
                 for (channel in 0 until channels) {
                     val x = inputBuffer.short / 32768.0
-                    val processed = current.sample(x, channel)
+                    val filtered = if (requested == MusicProcessingMode.ORIGINAL) x else current.sample(x, channel)
+                    val processed = if (amount == 1.0) filtered else x + (filtered - x) * amount
                     val y = if (transitionFrames > 0) {
                         val old = previous?.sample(x, channel) ?: x
                         old + mix * (processed - old)

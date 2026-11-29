@@ -120,5 +120,5 @@ val LessWhiteAppColors = CleanLightAppColors
 val DarkAppColors = SlateGreyAppColors
 val LightAppColors = CleanLightAppColors
 
-/** Defaults to OLED Black. */
-val LocalAppColors = compositionLocalOf { OledBlackAppColors }
+/** Defaults to Clean Light (White UI). */
+val LocalAppColors = compositionLocalOf { CleanLightAppColors }

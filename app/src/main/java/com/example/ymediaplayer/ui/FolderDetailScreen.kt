@@ -90,6 +90,12 @@ fun FolderDetailScreen(
     }
     var showSortMenu by remember { mutableStateOf(false) }
 
+    // Hoisted scroll states so search toggles or video playback resume preserve scroll position
+    val detailListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val detailGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    val detailSearchListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val detailSearchGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+
     // Search state
     var isSearching by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -348,7 +354,10 @@ fun FolderDetailScreen(
                                 .padding(horizontal = 8.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            IconButton(onClick = { selectedVideoIds = emptySet() }) {
+                            IconButton(
+                                onClick = { selectedVideoIds = emptySet() },
+                                modifier = Modifier.holdActionHint { "Clear selection" }
+                            ) {
                                 Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = c.textPrimary)
                             }
                             Text(
@@ -358,23 +367,32 @@ fun FolderDetailScreen(
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.weight(1f)
                             )
-                            TextButton(onClick = {
-                                selectedVideoIds = displayVideos.map { it.id }.toSet()
-                            }) {
+                            TextButton(
+                                onClick = {
+                                    selectedVideoIds = displayVideos.map { it.id }.toSet()
+                                },
+                                modifier = Modifier.holdActionHint { "Select all videos in folder" }
+                            ) {
                                 Text("Select All", color = c.accentBlue, fontWeight = FontWeight.SemiBold)
                             }
-                            IconButton(onClick = {
-                                val uris = displayVideos.filter { selectedVideoIds.contains(it.id) }.map { it.uri }
-                                val intent = fileManager.buildShareMultipleIntent(uris)
-                                context.startActivity(Intent.createChooser(intent, "Share videos"))
-                                selectedVideoIds = emptySet()
-                            }) {
+                            IconButton(
+                                onClick = {
+                                    val uris = displayVideos.filter { selectedVideoIds.contains(it.id) }.map { it.uri }
+                                    val intent = fileManager.buildShareMultipleIntent(uris)
+                                    context.startActivity(Intent.createChooser(intent, "Share videos"))
+                                    selectedVideoIds = emptySet()
+                                },
+                                modifier = Modifier.holdActionHint { "Share ${selectedVideoIds.size} selected videos" }
+                            ) {
                                 Icon(Icons.Rounded.Share, contentDescription = "Share", tint = c.textPrimary)
                             }
-                            IconButton(onClick = {
-                                val items = displayVideos.filter { selectedVideoIds.contains(it.id) }
-                                requestVideoDeletion(items)
-                            }) {
+                            IconButton(
+                                onClick = {
+                                    val items = displayVideos.filter { selectedVideoIds.contains(it.id) }
+                                    requestVideoDeletion(items)
+                                },
+                                modifier = Modifier.holdActionHint { "Delete ${selectedVideoIds.size} selected videos" }
+                            ) {
                                 Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = Color(0xFFE53935))
                             }
                         }
@@ -396,7 +414,9 @@ fun FolderDetailScreen(
                             // Back Button
                             IconButton(
                                 onClick = onBack,
-                                modifier = Modifier.size(38.dp)
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .holdActionHint { "Back to folders" }
                             ) {
                                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = c.textPrimary, modifier = Modifier.size(22.dp))
                             }
@@ -496,7 +516,9 @@ fun FolderDetailScreen(
                                     // Search Icon
                                     IconButton(
                                         onClick = { isSearching = true },
-                                        modifier = Modifier.size(38.dp)
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .holdActionHint { "Search videos in $folderName" }
                                     ) {
                                         Icon(Icons.Filled.Search, contentDescription = "Search", tint = c.textPrimary, modifier = Modifier.size(21.dp))
                                     }
@@ -514,7 +536,9 @@ fun FolderDetailScreen(
                                     Box {
                                         IconButton(
                                             onClick = { showSortMenu = true },
-                                            modifier = Modifier.size(38.dp)
+                                            modifier = Modifier
+                                                .size(38.dp)
+                                                .holdActionHint { "Sort videos (${sortOrder.displayName})" }
                                         ) {
                                             Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort", tint = c.textPrimary, modifier = Modifier.size(21.dp))
                                         }
@@ -653,6 +677,8 @@ fun FolderDetailScreen(
                         inSelectionMode = inSelectionMode,
                         selectedVideoIds = selectedVideoIds,
                         favorites = favorites,
+                        listState = if (searchQuery.isNotBlank()) detailSearchListState else detailListState,
+                        gridState = if (searchQuery.isNotBlank()) detailSearchGridState else detailGridState,
                         onVideoClick = { video ->
                             com.example.ymediaplayer.player.VideoPlaybackManager.activePlaylistQueue = displayVideos
                             onVideoClick(video.uri.toString())

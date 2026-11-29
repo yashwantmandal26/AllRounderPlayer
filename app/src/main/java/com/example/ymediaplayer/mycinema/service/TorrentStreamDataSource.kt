@@ -94,7 +94,8 @@ class TorrentStreamDataSource(
 
         // Map current file byte offset to libtorrent piece
         val currentPiece = TorrentEngine.getPieceForFileOffset(hash, currentPosition)
-        val maxWaitMs = 30_000L
+        val maxWaitMs = 45_000L
+        val normalizedHash = TorrentEngine.normalizeInfoHash(hash) ?: hash.lowercase().trim()
 
         if (currentPiece != null) {
             val previousPiece = lastRequestedPiece
@@ -111,11 +112,20 @@ class TorrentStreamDataSource(
 
             // Progressive buffer loop: wait until libtorrent has downloaded and verified this piece
             val waitStart = android.os.SystemClock.elapsedRealtime()
+            var waitTicks = 0
             while (!TorrentEngine.isPieceDownloaded(hash, currentPiece)) {
                 if (!opened) return C.RESULT_END_OF_INPUT
+                val stateError = TorrentEngine.downloads.value[normalizedHash]?.status == TorrentDownloadState.Status.ERROR
+                if (stateError) {
+                    throw IOException("Torrent stream encountered fatal error while waiting for piece $currentPiece")
+                }
                 if (android.os.SystemClock.elapsedRealtime() - waitStart > maxWaitMs) {
                     throw IOException("Torrent streaming timeout waiting for piece $currentPiece")
                 }
+                if (waitTicks > 0 && waitTicks % 50 == 0) {
+                    TorrentEngine.prioritizeStreamPiece(hash, currentPiece, isSeek = false)
+                }
+                waitTicks++
                 try {
                     Thread.sleep(40)
                 } catch (_: InterruptedException) {
@@ -150,7 +160,22 @@ class TorrentStreamDataSource(
 
         val maxSafeToRead = minOf(length.toLong(), bytesRemaining, safeBytesAvailable).toInt().coerceAtLeast(1)
 
-        val bytesRead = raf.read(buffer, offset, maxSafeToRead)
+        var bytesRead = raf.read(buffer, offset, maxSafeToRead)
+        if (bytesRead == -1) {
+            // Brief wait in case libtorrent is flushing sparse writes to the OS file descriptor
+            for (retry in 0 until 20) {
+                if (!opened) return C.RESULT_END_OF_INPUT
+                try {
+                    Thread.sleep(25)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw java.io.InterruptedIOException("Torrent read interrupted")
+                }
+                raf.seek(currentPosition)
+                bytesRead = raf.read(buffer, offset, maxSafeToRead)
+                if (bytesRead > 0) break
+            }
+        }
         if (bytesRead == -1) throw java.io.EOFException("Torrent data is not yet readable at byte $currentPosition")
         if (bytesRead > 0) {
             currentPosition += bytesRead
@@ -203,7 +228,17 @@ class TorrentAwareDataSource(
         // video may use torrent piece offsets or preallocation.
         val localRequest = dataSpec.uri.scheme == null || dataSpec.uri.scheme == "file"
         val activeHash = if (localRequest && cleanPath != null) {
-            VideoPlaybackManager.activeStreamingHash ?: TorrentEngine.getActiveTorrent(cleanPath)
+            val streamHash = VideoPlaybackManager.activeStreamingHash
+            if (streamHash != null && isTorrentMediaRequest(
+                    dataSpec.uri.scheme,
+                    cleanPath,
+                    TorrentEngine.getFilePath(context, streamHash)
+                )
+            ) {
+                streamHash
+            } else {
+                TorrentEngine.getActiveTorrent(cleanPath)
+            }
         } else null
         val state = activeHash?.let { TorrentEngine.downloads.value[it] }
         if (activeHash != null && state != null &&

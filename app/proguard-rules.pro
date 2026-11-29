@@ -11,3 +11,10 @@
     native <methods>;
 }
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+# YouTube Music InnertubeX, NewPipeExtractor, QuickJS, Rhino, Ktor
+-keep class com.metrolist.innertubex.** { *; }
+-keep class org.schabi.newpipe.** { *; }
+-keep class org.mozilla.javascript.** { *; }
+-keep class com.dokar.quickjs.** { *; }
+-dontwarn org.mozilla.javascript.**
+-dontwarn org.schabi.newpipe.**

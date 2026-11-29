@@ -124,7 +124,24 @@ object VideoPlaybackManager {
     private var audioManager: AudioManager? = null
     private var audioFocusRequest: AudioFocusRequest? = null
 
+    private var appContextRef: Context? = null
+
+    fun onBypassAudioFocusChanged(bypass: Boolean) {
+        if (bypass) {
+            abandonVideoAudioFocus()
+        } else {
+            val ctx = appContextRef ?: return
+            if (player?.isPlaying == true) {
+                requestVideoAudioFocus(ctx)
+            }
+        }
+    }
+
     private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        val ctx = appContextRef
+        if (ctx != null && AppPreferences(ctx).isPlayDuringCallsEnabled()) {
+            return@OnAudioFocusChangeListener
+        }
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 // Incoming phone call or non-duckable transient interruption: pause only if actively playing and not manually paused
@@ -246,6 +263,7 @@ object VideoPlaybackManager {
     }
 
     private var playerListener: Player.Listener? = null
+    private var soundProcessor: MusicSoundProcessor? = null
     private var dynamicsProcessor: VideoDynamicsProcessor? = null
     private var videoHaptics: VideoHaptics? = null
     fun hasHapticSupport(context: Context? = null): Boolean {
@@ -266,6 +284,18 @@ object VideoPlaybackManager {
 
     fun setAudioDynamics(nightStrength: Float, leveling: Boolean) {
         dynamicsProcessor?.settings = VideoDynamicsProcessor.Settings(nightStrength.coerceIn(0f, 1f), leveling)
+    }
+
+    fun setAudioSoundMode(modeId: String, strength: Float = 1.0f) {
+        soundProcessor?.let { proc ->
+            proc.strength = strength.coerceIn(0f, 1.5f)
+            proc.mode = when (modeId) {
+                "bass_boost" -> MusicProcessingMode.BASS_PUNCH
+                "voice_boost" -> MusicProcessingMode.VOCAL_BOOST
+                "cinema_surround" -> MusicProcessingMode.LIVE_STAGE
+                else -> MusicProcessingMode.ORIGINAL
+            }
+        }
     }
 
 
@@ -293,26 +323,26 @@ object VideoPlaybackManager {
         if (torrentStreaming) {
             return when {
                 manager?.isLowRamDevice == true || memoryClass <= 128 -> BufferProfile(
-                    minBufferMs = 8_000,
-                    maxBufferMs = 45_000,
-                    playbackBufferMs = 3_000,
-                    rebufferMs = 8_000,
+                    minBufferMs = 6_000,
+                    maxBufferMs = 25_000,
+                    playbackBufferMs = 1_200,
+                    rebufferMs = 3_000,
                     backBufferMs = 2_000,
                     targetBytes = 24 * 1024 * 1024
                 )
                 memoryClass <= 256 -> BufferProfile(
-                    minBufferMs = 12_000,
-                    maxBufferMs = 60_000,
-                    playbackBufferMs = 4_000,
-                    rebufferMs = 10_000,
+                    minBufferMs = 10_000,
+                    maxBufferMs = 45_000,
+                    playbackBufferMs = 1_500,
+                    rebufferMs = 3_500,
                     backBufferMs = 4_000,
                     targetBytes = 48 * 1024 * 1024
                 )
                 else -> BufferProfile(
-                    minBufferMs = 20_000,
-                    maxBufferMs = 90_000,
-                    playbackBufferMs = 5_000,
-                    rebufferMs = 12_000,
+                    minBufferMs = 15_000,
+                    maxBufferMs = 60_000,
+                    playbackBufferMs = 1_500,
+                    rebufferMs = 4_000,
                     backBufferMs = 8_000,
                     targetBytes = 96 * 1024 * 1024
                 )
@@ -346,7 +376,7 @@ object VideoPlaybackManager {
         }
     }
 
-    private fun buildMediaSourceFactory(context: Context): DefaultMediaSourceFactory {
+    private fun buildMediaSourceFactory(context: Context, torrentStreaming: Boolean): DefaultMediaSourceFactory {
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent("AllRounderMediaPlayer/1.5.5")
             .setConnectTimeoutMs(15_000)
@@ -364,8 +394,13 @@ object VideoPlaybackManager {
                     androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
             )
             .setTsExtractorTimestampSearchBytes(8 * 1024 * 1024)
+        if (torrentStreaming) {
+            extractorsFactory.setMatroskaExtractorFlags(
+                androidx.media3.extractor.mkv.MatroskaExtractor.FLAG_DISABLE_SEEK_FOR_CUES
+            )
+        }
         return DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
-            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(5))
+            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(if (torrentStreaming) 8 else 5))
     }
 
     @Synchronized
@@ -491,6 +526,47 @@ object VideoPlaybackManager {
         }
     }
 
+    private fun scheduleStreamRetry(
+        context: Context,
+        targetPlayer: ExoPlayer,
+        streamHash: String
+    ) {
+        val attempt = recoveryAttempt++
+        if (attempt >= 6) {
+            recoveryMessage.value = "Stream connection stalled. Tap retry or choose another source."
+            isPlaying.value = false
+            return
+        }
+        val resumePosition = targetPlayer.currentPosition.coerceAtLeast(0L)
+        val totalDuration = targetPlayer.duration.coerceAtLeast(0L)
+        recoveryMessage.value = "Buffering stream... Please wait"
+        recoveryJob?.cancel()
+        if (isManuallyPaused) return
+        recoveryJob = managerScope.launch {
+            if (resumePosition <= 1_000L) {
+                com.example.ymediaplayer.mycinema.service.TorrentEngine.prioritizeStreamHeadIfNeeded(streamHash, context)
+            } else if (totalDuration > 0L) {
+                val frac = (resumePosition.toDouble() / totalDuration.toDouble()).coerceIn(0.0, 1.0)
+                com.example.ymediaplayer.mycinema.service.TorrentEngine.updateStreamSlidingWindow(
+                    streamHash,
+                    frac,
+                    totalDuration / 1000L
+                )
+            }
+            delay(PlaybackRecoveryPolicy.retryDelayMs(attempt))
+            if (player !== targetPlayer || isManuallyPaused) return@launch
+            runCatching {
+                targetPlayer.seekTo(resumePosition)
+                targetPlayer.prepare()
+                if (!isManuallyPaused) {
+                    targetPlayer.playWhenReady = true
+                }
+            }.onFailure {
+                recordDiagnostic(context, "stream_retry_failed", it.message ?: it.javaClass.simpleName)
+            }
+        }
+    }
+
     internal fun triggerCompatibilityFallback(
         context: Context,
         targetPlayer: ExoPlayer,
@@ -528,20 +604,28 @@ object VideoPlaybackManager {
             return
         }
 
-        // Torrent streaming guard:
-        // Only guard actively streaming torrents, NOT completed/downloaded offline files
-        val isActivelyStreaming = (uri.contains("/torrents/", ignoreCase = true) || uri.contains("MYCinema", ignoreCase = true)) &&
-            com.example.ymediaplayer.mycinema.service.TorrentEngine.getActiveTorrent(uri)?.let { hash ->
-                val state = com.example.ymediaplayer.mycinema.service.TorrentEngine.downloads.value[hash]
-                state != null && state.status != com.example.ymediaplayer.mycinema.service.TorrentDownloadState.Status.FINISHED && state.status != com.example.ymediaplayer.mycinema.service.TorrentDownloadState.Status.ERROR
-            } == true
-        if (isActivelyStreaming) {
-            recoveryMessage.value = "Buffering stream... Please wait"
-            scheduleRetry(context, targetPlayer, safe = true, disableAudio = false)
+        // Torrent streaming guard: keep IO/buffering retries on ExoPlayer+TorrentStreamDataSource
+        // rather than skipping forward into unbuffered pieces or launching LibVLC on a sparse file.
+        val resolvedStreamHash = activeStreamingHash ?: com.example.ymediaplayer.mycinema.service.TorrentEngine.getActiveTorrent(uri)
+        val activeStreamHash = if (
+            resolvedStreamHash != null &&
+            (uri.contains("stream_cache", ignoreCase = true) ||
+                uri.contains("/torrents/", ignoreCase = true) ||
+                uri.contains("MYCinema", ignoreCase = true) ||
+                activeStreamingHash != null)
+        ) {
+            val state = com.example.ymediaplayer.mycinema.service.TorrentEngine.downloads.value[resolvedStreamHash]
+            if (state != null &&
+                state.status != com.example.ymediaplayer.mycinema.service.TorrentDownloadState.Status.FINISHED &&
+                state.status != com.example.ymediaplayer.mycinema.service.TorrentDownloadState.Status.ERROR
+            ) resolvedStreamHash else null
+        } else null
+        val exoError = error as? ExoPlaybackException
+        if (activeStreamHash != null && exoError?.type != ExoPlaybackException.TYPE_RENDERER) {
+            scheduleStreamRetry(context, targetPlayer, activeStreamHash)
             return
         }
 
-        val exoError = error as? ExoPlaybackException
         val audioFailed = exoError?.rendererFormat?.sampleMimeType?.startsWith("audio/") == true ||
             exoError?.rendererName?.contains("audio", ignoreCase = true) == true
         if (audioFailed && recoveryAttempt <= 1) {
@@ -597,10 +681,13 @@ object VideoPlaybackManager {
         isManuallyPaused = false
 
         val applicationContext = context.applicationContext
+        appContextRef = applicationContext
         configuredSubtitlesEnabled = subtitlesEnabled
         val appPreferences = AppPreferences(context)
         val handleAudioFocus = !appPreferences.isPlayDuringCallsEnabled()
 
+        val videoSound = MusicSoundProcessor()
+        soundProcessor = videoSound
         val dynamics = VideoDynamicsProcessor()
         dynamicsProcessor = dynamics
         val haptics = VideoHaptics(applicationContext)
@@ -610,10 +697,16 @@ object VideoPlaybackManager {
         val renderersFactory = object : DefaultRenderersFactory(context) {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean): androidx.media3.exoplayer.audio.AudioSink {
+                val audioTrackBufferSizeProvider = androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider.Builder()
+                    .setMinPcmBufferDurationUs(80_000)
+                    .setMaxPcmBufferDurationUs(160_000)
+                    .setPcmBufferMultiplicationFactor(3)
+                    .build()
                 val sink = androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(false)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                    .setAudioProcessors(arrayOf(dynamics))
+                    .setAudioTrackBufferSizeProvider(audioTrackBufferSizeProvider)
+                    .setAudioProcessors(arrayOf(videoSound, dynamics))
                     .build()
                 return HapticAudioSink(sink, haptics)
             }
@@ -675,7 +768,7 @@ object VideoPlaybackManager {
         val newPlayer = ExoPlayer.Builder(
             applicationContext,
             renderersFactory,
-            buildMediaSourceFactory(applicationContext)
+            buildMediaSourceFactory(applicationContext, torrentStreaming)
         )
             .setLoadControl(loadControl)
             // Seeking with closest sync enables instant playback without keyframe decoding stalls
@@ -822,11 +915,16 @@ object VideoPlaybackManager {
         playerListener = listener
 
         player = newPlayer
-        android.os.Handler(android.os.Looper.getMainLooper()).post {
+        val syncPlayerState = {
             currentVideoUrl.value = url
             currentVideoTitle.value = title
             isPlaying.value = newPlayer.isPlaying
             currentAudioSessionId.value = newPlayer.audioSessionId
+        }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            syncPlayerState()
+        } else {
+            android.os.Handler(android.os.Looper.getMainLooper()).post(syncPlayerState)
         }
 
         if (handleAudioFocus) requestVideoAudioFocus(context)
@@ -880,6 +978,8 @@ object VideoPlaybackManager {
     }
 
     fun releasePlayer(clearSleepTimer: Boolean = true) {
+        soundProcessor = null
+        dynamicsProcessor = null
         videoHaptics?.release()
         videoHaptics = null
         if (clearSleepTimer) setSleepTimer(0)

@@ -29,7 +29,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import com.example.ymediaplayer.ui.HapticType
+import com.example.ymediaplayer.ui.performHaptic
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -89,7 +91,7 @@ fun TorrentSourcesBottomSheet(
 ) {
     val c = LocalAppColors.current
     val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
     val coroutineScope = rememberCoroutineScope()
 
     var resolvingSiteId by remember { mutableStateOf<String?>(null) }
@@ -98,7 +100,7 @@ fun TorrentSourcesBottomSheet(
 
     fun handleDownloadSiteClick(site: DownloadSite) {
         if (resolvingSiteId != null) return
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        view.performHaptic(HapticType.LIGHT)
         resolvingSiteId = site.id
         downloadSiteNotice = null
         coroutineScope.launch {
@@ -683,7 +685,6 @@ fun TorrentSourcesBottomSheet(
                 item = item,
                 onDismiss = { packSourceForEpisodePicker = null },
                 onSelectEpisode = { src, epFile ->
-                    packSourceForEpisodePicker = null
                     val rawHash = Regex("xt=urn:btih:([a-zA-Z0-9]+)", RegexOption.IGNORE_CASE)
                         .find(src.magnet)?.groupValues?.getOrNull(1)
                     val hash = rawHash?.let(TorrentEngine::normalizeInfoHash)

@@ -2,8 +2,108 @@ package com.example.ymediaplayer.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.Uri
 import com.example.ymediaplayer.mycinema.data.CinemaWatchHistoryItem
 import com.example.ymediaplayer.mycinema.data.TmdbItem
+
+internal data class OnlineTrackRecord(
+    val id: Long,
+    val uriStr: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val duration: Long,
+    val path: String,
+    val artworkUrl: String
+)
+
+internal object OnlineTrackStoreCodec {
+    const val MAX_ONLINE_HISTORY = 100
+    private const val REC_SEP = '\u001E'
+    private const val FLD_SEP = '\u001F'
+
+    fun isOnlineTrackUriString(uri: String): Boolean =
+        uri.startsWith("ytmusic://", ignoreCase = true) ||
+            uri.startsWith("jiosaavn://", ignoreCase = true)
+
+    fun fromMusicItem(song: MusicItem): OnlineTrackRecord = OnlineTrackRecord(
+        id = song.id,
+        uriStr = song.uri.toString(),
+        title = song.title,
+        artist = song.artist,
+        album = song.album,
+        duration = song.duration,
+        path = song.path,
+        artworkUrl = song.artworkUri?.toString().orEmpty()
+    )
+
+    fun toMusicItem(rec: OnlineTrackRecord): MusicItem = MusicItem(
+        id = rec.id,
+        uri = Uri.parse(rec.uriStr),
+        title = rec.title,
+        artist = rec.artist,
+        album = rec.album,
+        albumId = rec.id,
+        duration = rec.duration,
+        size = 0L,
+        path = rec.path,
+        relativePath = "",
+        artworkUri = rec.artworkUrl.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+    )
+
+    private fun cleanField(value: String): String =
+        value.replace(REC_SEP, ' ').replace(FLD_SEP, ' ').replace('\n', ' ').replace('\r', ' ')
+
+    fun encode(records: List<OnlineTrackRecord>): String =
+        records.joinToString(REC_SEP.toString()) { rec ->
+            listOf(
+                rec.id.toString(),
+                cleanField(rec.uriStr),
+                cleanField(rec.title),
+                cleanField(rec.artist),
+                cleanField(rec.album),
+                rec.duration.toString(),
+                cleanField(rec.path),
+                cleanField(rec.artworkUrl)
+            ).joinToString(FLD_SEP.toString())
+        }
+
+    fun decode(raw: String?): List<OnlineTrackRecord> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return raw.split(REC_SEP).mapNotNull { entry ->
+            if (entry.isBlank()) return@mapNotNull null
+            val parts = entry.split(FLD_SEP)
+            if (parts.size < 6) return@mapNotNull null
+            val uriStr = parts[1].trim()
+            if (uriStr.isBlank()) return@mapNotNull null
+            OnlineTrackRecord(
+                id = parts[0].toLongOrNull() ?: 0L,
+                uriStr = uriStr,
+                title = parts[2],
+                artist = parts[3],
+                album = parts[4],
+                duration = parts[5].toLongOrNull() ?: 0L,
+                path = parts.getOrElse(6) { "" },
+                artworkUrl = parts.getOrElse(7) { "" }
+            )
+        }
+    }
+
+    fun recordPlayed(existing: List<OnlineTrackRecord>, track: OnlineTrackRecord): List<OnlineTrackRecord> {
+        if (!isOnlineTrackUriString(track.uriStr)) return existing
+        return (listOf(track) + existing.filterNot { it.uriStr == track.uriStr })
+            .take(MAX_ONLINE_HISTORY)
+    }
+
+    fun toggleFavorite(existing: List<OnlineTrackRecord>, track: OnlineTrackRecord): Pair<List<OnlineTrackRecord>, Boolean> {
+        val already = existing.any { it.uriStr == track.uriStr }
+        return if (already) {
+            existing.filterNot { it.uriStr == track.uriStr } to false
+        } else {
+            (listOf(track) + existing) to true
+        }
+    }
+}
 
 class AppPreferences(private val prefs: SharedPreferences) {
     constructor(context: Context) : this(context.getSharedPreferences("ymedia_prefs", Context.MODE_PRIVATE))
@@ -464,7 +564,7 @@ class AppPreferences(private val prefs: SharedPreferences) {
 
     // Player Theme & Visual Customizations
     fun getPlayerTheme(): String {
-        return prefs.getString("player_theme", "ORANGE") ?: "ORANGE"
+        return prefs.getString("player_theme", "PINK") ?: "PINK"
     }
 
     fun savePlayerTheme(themeName: String) {
@@ -473,11 +573,12 @@ class AppPreferences(private val prefs: SharedPreferences) {
 
     fun getSubtitleDesign(): Int {
         if (!prefs.getBoolean("subtitle_design_dynamic_v1", false)) {
+            val existing = if (prefs.contains("subtitle_design")) prefs.getInt("subtitle_design", 3) else 3
             prefs.edit()
-                .putInt("subtitle_design", 3)
+                .putInt("subtitle_design", existing)
                 .putBoolean("subtitle_design_dynamic_v1", true)
                 .apply()
-            return 3
+            return existing
         }
         return prefs.getInt("subtitle_design", 3)
     }
@@ -544,12 +645,100 @@ class AppPreferences(private val prefs: SharedPreferences) {
         return getMusicFavorites().contains(uri)
     }
 
-    // Music Artwork Mode: "VINYL", "CARD", "SONIC_REACTOR", "CASSETTE", "CYBER_ORB", "WAVE", "ECLIPSE"
+    // Online Music Recent Searches (ordered newest-first)
+    fun getOnlineRecentSearches(): List<String> {
+        val raw = prefs.getString("online_recent_searches", null).orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return raw.split("\n").map { it.trim() }.filter { it.isNotBlank() }.distinct().take(10)
+    }
+
+    fun addOnlineRecentSearch(query: String) {
+        val clean = query.trim().replace("\n", " ")
+        if (clean.length < 2) return
+        val updated = (listOf(clean) + getOnlineRecentSearches().filterNot { it.equals(clean, ignoreCase = true) })
+            .take(10)
+        prefs.edit().putString("online_recent_searches", updated.joinToString("\n")).apply()
+    }
+
+    fun clearOnlineRecentSearches() {
+        prefs.edit().remove("online_recent_searches").apply()
+    }
+
+    // Separate Online Music Played History (up to 100 tracks across JioSaavn + YT Music, newest first)
+    fun getOnlinePlayedHistory(): List<MusicItem> =
+        OnlineTrackStoreCodec.decode(prefs.getString("online_played_history_v1", null))
+            .map { OnlineTrackStoreCodec.toMusicItem(it) }
+
+    fun recordOnlineSongPlayed(song: MusicItem) {
+        val rec = OnlineTrackStoreCodec.fromMusicItem(song)
+        if (!OnlineTrackStoreCodec.isOnlineTrackUriString(rec.uriStr)) return
+        val existing = OnlineTrackStoreCodec.decode(prefs.getString("online_played_history_v1", null))
+        val updated = OnlineTrackStoreCodec.recordPlayed(existing, rec)
+        prefs.edit().putString("online_played_history_v1", OnlineTrackStoreCodec.encode(updated)).apply()
+    }
+
+    fun clearOnlinePlayedHistory() {
+        prefs.edit().remove("online_played_history_v1").apply()
+    }
+
+    // Separate Online Music Favorites (isolated from offline device library favorites)
+    fun getOnlineFavoriteSongs(): List<MusicItem> =
+        OnlineTrackStoreCodec.decode(prefs.getString("online_favorite_tracks_v1", null))
+            .map { OnlineTrackStoreCodec.toMusicItem(it) }
+
+    fun getOnlineFavoriteUris(): Set<String> =
+        OnlineTrackStoreCodec.decode(prefs.getString("online_favorite_tracks_v1", null))
+            .mapTo(HashSet()) { it.uriStr }
+
+    fun isOnlineSongFavorite(uri: String): Boolean =
+        getOnlineFavoriteUris().contains(uri)
+
+    fun toggleOnlineFavorite(song: MusicItem): Boolean {
+        val rec = OnlineTrackStoreCodec.fromMusicItem(song)
+        val existing = OnlineTrackStoreCodec.decode(prefs.getString("online_favorite_tracks_v1", null))
+        val (updated, added) = OnlineTrackStoreCodec.toggleFavorite(existing, rec)
+        prefs.edit().putString("online_favorite_tracks_v1", OnlineTrackStoreCodec.encode(updated)).apply()
+        return added
+    }
+
+    // Music Library Mode ("ONLINE" default on first visit, remembers last selected section)
+    fun getMusicSourceMode(): String {
+        val mode = prefs.getString("music_source_mode", "ONLINE")?.uppercase() ?: "ONLINE"
+        return if (mode == "OFFLINE") "OFFLINE" else "ONLINE"
+    }
+
+    fun setMusicSourceMode(mode: String) {
+        val normalized = if (mode.uppercase() == "OFFLINE") "OFFLINE" else "ONLINE"
+        prefs.edit().putString("music_source_mode", normalized).apply()
+    }
+
+    fun hasSeenOnlineMusicBadge(): Boolean =
+        prefs.getBoolean("seen_online_music_badge_v1", false)
+
+    fun markOnlineMusicBadgeSeen() {
+        if (!hasSeenOnlineMusicBadge()) {
+            prefs.edit().putBoolean("seen_online_music_badge_v1", true).apply()
+        }
+    }
+
+    // Music Artwork Mode: "CARD" (default compact rounded card), "VINYL", "SONIC_REACTOR", etc.
     fun getMusicArtworkStyle(): String {
-        val style = prefs.getString("music_artwork_style", "VINYL") ?: "VINYL"
+        if (!prefs.getBoolean("migrated_compact_card_v1", false)) {
+            val resolved = if (prefs.contains("music_artwork_style")) {
+                prefs.getString("music_artwork_style", "CARD") ?: "CARD"
+            } else {
+                "CARD"
+            }
+            prefs.edit()
+                .putString("music_artwork_style", resolved)
+                .putBoolean("migrated_compact_card_v1", true)
+                .apply()
+            return resolved.uppercase()
+        }
+        val style = prefs.getString("music_artwork_style", "CARD") ?: "CARD"
         return when (style.uppercase()) {
             "VINYL", "CARD", "SONIC_REACTOR", "CASSETTE", "CYBER_ORB", "WAVE", "ECLIPSE" -> style.uppercase()
-            else -> "VINYL"
+            else -> "CARD"
         }
     }
 
@@ -557,9 +746,12 @@ class AppPreferences(private val prefs: SharedPreferences) {
         val normalized = style.uppercase()
         val validStyle = when (normalized) {
             "VINYL", "CARD", "SONIC_REACTOR", "CASSETTE", "CYBER_ORB", "WAVE", "ECLIPSE" -> normalized
-            else -> "VINYL"
+            else -> "CARD"
         }
-        prefs.edit().putString("music_artwork_style", validStyle).apply()
+        prefs.edit()
+            .putString("music_artwork_style", validStyle)
+            .putBoolean("migrated_compact_card_v1", true)
+            .apply()
     }
 
     // Feature Introductions & Tour Guides (Disabled)
@@ -580,8 +772,9 @@ class AppPreferences(private val prefs: SharedPreferences) {
             .apply()
     }
 
-    // Recently Played Music Tracks
+    // Recently Played Music Tracks (Offline Library History)
     fun recordMusicPlayed(uri: String) {
+        if (OnlineTrackStoreCodec.isOnlineTrackUriString(uri)) return
         val currentList = getRecentlyPlayedMusicUris().toMutableList()
         currentList.remove(uri)
         currentList.add(0, uri)
@@ -769,17 +962,20 @@ class AppPreferences(private val prefs: SharedPreferences) {
     fun setVideoHapticsEnabled(enabled: Boolean) { prefs.edit().putBoolean("video_haptics_enabled", enabled).apply() }
     fun isMusicHapticsEnabled(): Boolean = prefs.getBoolean("music_haptics_enabled", false)
     fun setMusicHapticsEnabled(enabled: Boolean) { prefs.edit().putBoolean("music_haptics_enabled", enabled).apply() }
-    internal fun getMusicHapticTuning(route: String) = com.example.ymediaplayer.player.HapticTuning(
-        strength = prefs.getFloat("music_haptic_strength_$route", 1f),
-        impactStrength = prefs.getFloat("music_haptic_impact_$route", 1f),
-        textureStrength = prefs.getFloat("music_haptic_texture_$route", 1f),
-        detail = prefs.getFloat("music_haptic_detail_$route", 1f),
-        dynamics = prefs.getFloat("music_haptic_dynamics_$route", 1f / 3f),
-        sensitivity = prefs.getFloat("music_haptic_sensitivity_$route", 1f),
-        syncMs = prefs.getLong("music_haptic_sync_$route", -20L),
-        impacts = prefs.getBoolean("music_haptic_impacts_$route", true),
-        textures = prefs.getBoolean("music_haptic_textures_$route", true)
-    ).bounded()
+    internal fun getMusicHapticTuning(route: String): com.example.ymediaplayer.player.HapticTuning {
+        val defaultSyncMs = if (route == "bluetooth") 95L else -20L
+        return com.example.ymediaplayer.player.HapticTuning(
+            strength = prefs.getFloat("music_haptic_strength_$route", 1f),
+            impactStrength = prefs.getFloat("music_haptic_impact_$route", 1f),
+            textureStrength = prefs.getFloat("music_haptic_texture_$route", 1f),
+            detail = prefs.getFloat("music_haptic_detail_$route", 1f),
+            dynamics = prefs.getFloat("music_haptic_dynamics_$route", 1f / 3f),
+            sensitivity = prefs.getFloat("music_haptic_sensitivity_$route", 1f),
+            syncMs = prefs.getLong("music_haptic_sync_$route", defaultSyncMs),
+            impacts = prefs.getBoolean("music_haptic_impacts_$route", true),
+            textures = prefs.getBoolean("music_haptic_textures_$route", true)
+        ).bounded()
+    }
     internal fun setMusicHapticTuning(route: String, value: com.example.ymediaplayer.player.HapticTuning) {
         val tuning = value.bounded()
         prefs.edit().putFloat("music_haptic_strength_$route", tuning.strength)
@@ -906,6 +1102,7 @@ class AppPreferences(private val prefs: SharedPreferences) {
         val allTracked = prefs.getStringSet("played_songs_uris", emptySet())?.toMutableSet() ?: mutableSetOf()
         allTracked.add(songUri)
         prefs.edit().putStringSet("played_songs_uris", allTracked).apply()
+        lastProgressUpdate.longValue++
     }
 
     fun getPlayCount(songUri: String): Int {
@@ -1037,8 +1234,10 @@ class AppPreferences(private val prefs: SharedPreferences) {
     fun isAutoBrightnessEnabled(): Boolean = prefs.getBoolean("player_auto_brightness", true)
     fun setAutoBrightnessEnabled(enabled: Boolean) { prefs.edit().putBoolean("player_auto_brightness", enabled).apply() }
 
-    fun isPlayDuringCallsEnabled(): Boolean = prefs.getBoolean("play_during_calls", true)
-    fun setPlayDuringCallsEnabled(enabled: Boolean) { prefs.edit().putBoolean("play_during_calls", enabled).apply() }
+    fun isPlayDuringCallsEnabled(): Boolean = prefs.getBoolean("bypass_audio_focus_interruptions", false)
+    fun setPlayDuringCallsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("bypass_audio_focus_interruptions", enabled).apply()
+    }
 
     fun isVideoSwitchGestureEnabled(): Boolean = prefs.getBoolean("gesture_video_switch_enabled", true)
     fun setVideoSwitchGestureEnabled(enabled: Boolean) { prefs.edit().putBoolean("gesture_video_switch_enabled", enabled).apply() }
@@ -1215,6 +1414,7 @@ class AppPreferences(private val prefs: SharedPreferences) {
             .remove("hdr_playback_enabled")
             .remove("sub_bg_enabled")
             .remove("play_during_calls")
+            .remove("bypass_audio_focus_interruptions")
             .remove("music_artwork_style")
             .remove("music_sound_mode")
             .remove("music_include_audio_recordings")
@@ -1305,6 +1505,11 @@ class AppPreferences(private val prefs: SharedPreferences) {
     fun getSkippedUpdateTag(): String? = prefs.getString("skipped_update_tag", null)
     fun setSkippedUpdateTag(tag: String?) {
         prefs.edit().putString("skipped_update_tag", tag).apply()
+    }
+
+    fun getLastSeenAppVersionCode(): Int = prefs.getInt("last_seen_app_version_code", 0)
+    fun setLastSeenAppVersionCode(code: Int) {
+        prefs.edit().putInt("last_seen_app_version_code", code).apply()
     }
 }
 

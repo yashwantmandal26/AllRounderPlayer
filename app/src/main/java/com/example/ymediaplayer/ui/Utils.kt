@@ -126,7 +126,7 @@ internal fun buildVideoThumbnailRequest(
 internal fun saveFrameThumbnail(context: Context, uriString: String, positionMs: Long, bitmap: android.graphics.Bitmap?) {
     if (bitmap == null || positionMs <= 0L) return
     try {
-        val dir = java.io.File(context.cacheDir, "cw_thumbs").apply { mkdirs() }
+        val dir = java.io.File(context.filesDir, "cw_thumbs").apply { mkdirs() }
         val file = java.io.File(dir, "${uriString.hashCode()}.jpg")
         java.io.FileOutputStream(file).use { out ->
             bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, out)
@@ -136,13 +136,24 @@ internal fun saveFrameThumbnail(context: Context, uriString: String, positionMs:
 }
 
 internal fun getCachedFrameThumbnail(context: Context, uriString: String): java.io.File? {
-    val file = java.io.File(context.cacheDir, "cw_thumbs/${uriString.hashCode()}.jpg")
-    return if (file.exists() && file.length() > 0) file else null
+    val persistentFile = java.io.File(context.filesDir, "cw_thumbs/${uriString.hashCode()}.jpg")
+    if (persistentFile.exists() && persistentFile.length() > 0) return persistentFile
+    val legacyFile = java.io.File(context.cacheDir, "cw_thumbs/${uriString.hashCode()}.jpg")
+    if (legacyFile.exists() && legacyFile.length() > 0) {
+        try {
+            persistentFile.parentFile?.mkdirs()
+            legacyFile.copyTo(persistentFile, overwrite = true)
+            if (persistentFile.exists() && persistentFile.length() > 0) return persistentFile
+        } catch (_: Throwable) {}
+        return legacyFile
+    }
+    return null
 }
 
 fun Modifier.bounceClick(
     scaleDown: Float = 0.97f,
     onLongClick: (() -> Unit)? = null,
+    holdHint: (() -> String)? = null,
     onClick: () -> Unit
 ): Modifier = composed {
     val interactionSource = remember { MutableInteractionSource() }
@@ -157,7 +168,14 @@ fun Modifier.bounceClick(
         label = "bounceScale"
     )
 
+    val hintModifier = if (holdHint != null && onLongClick == null) {
+        Modifier.holdActionHint(hint = holdHint)
+    } else {
+        Modifier
+    }
+
     this
+        .then(hintModifier)
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
@@ -397,6 +415,22 @@ enum class PlayerTheme(
         ),
         glowColor = Color(0xFFEF4444),
         previewGradient = listOf(Color(0xFFF87171), Color(0xFFB91C1C))
+    ),
+    PINK(
+        id = "PINK",
+        displayName = "Blossom Pink",
+        description = "Vibrant Rose Pink & Cotton Candy Glow",
+        primaryAccent = Color(0xFFEC4899),
+        secondaryAccent = Color(0xFFDB2777),
+        highlightColor = Color(0xFFF472B6),
+        orbBrush = Brush.radialGradient(
+            listOf(Color(0xFFF9A8D4), Color(0xFFEC4899), Color(0xFF9D174D))
+        ),
+        gestureBrush = Brush.verticalGradient(
+            listOf(Color(0xFFF9A8D4), Color(0xFFEC4899), Color(0xFFBE185D))
+        ),
+        glowColor = Color(0xFFEC4899),
+        previewGradient = listOf(Color(0xFFF472B6), Color(0xFFDB2777))
     );
 
     companion object {
@@ -419,7 +453,8 @@ enum class PlayerTheme(
                 "YELLOW", "SUNSET_GOLD" -> YELLOW
                 "ORANGE", "SUNSET" -> ORANGE
                 "RED", "SAKURA" -> RED
-                else -> entries.find { it.id.equals(id, ignoreCase = true) } ?: ORANGE
+                "PINK", "ROSE", "BLOSSOM" -> PINK
+                else -> entries.find { it.id.equals(id, ignoreCase = true) } ?: PINK
             }
         }
     }

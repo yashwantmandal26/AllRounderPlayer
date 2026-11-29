@@ -28,8 +28,8 @@ private val LightColorScheme = lightColorScheme(primary = Purple40, secondary = 
  */
 @Composable
 fun YMediaPlayerTheme(
-  themeMode: ThemeMode = ThemeMode.OLED_BLACK,
-  colorTheme: com.example.ymediaplayer.ui.PlayerTheme = com.example.ymediaplayer.ui.PlayerTheme.ORANGE,
+  themeMode: ThemeMode = ThemeMode.CLEAN_LIGHT,
+  colorTheme: com.example.ymediaplayer.ui.PlayerTheme = com.example.ymediaplayer.ui.PlayerTheme.PINK,
   content: @Composable () -> Unit,
 ) {
   val baseAppColors = when (themeMode) {

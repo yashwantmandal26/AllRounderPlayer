@@ -299,7 +299,7 @@ class VideoPlayerActivity : ComponentActivity() {
         if (!isPip && !isBg) {
             com.example.ymediaplayer.player.VideoPlaybackManager.manualPause()
             com.example.ymediaplayer.service.VideoPlaybackService.stopService(this)
-        } else if (player != null && player.isPlaying) {
+        } else if (player != null && (player.isPlaying || com.example.ymediaplayer.player.VideoPlaybackManager.isPlaying.value)) {
             com.example.ymediaplayer.service.VideoPlaybackService.startService(this)
             com.example.ymediaplayer.service.VideoPlaybackService.notifyPlayerUpdated()
         }

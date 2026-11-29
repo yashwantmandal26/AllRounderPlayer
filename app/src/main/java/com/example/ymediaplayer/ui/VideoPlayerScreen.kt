@@ -95,6 +95,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -782,6 +783,10 @@ fun VideoPlayerScreen(
     val preferredSubLang = remember { appPreferences.getPreferredSubtitleLanguage() }
     val subtitlesEnabled = remember { appPreferences.isSubtitlesEnabled() }
 
+    remember(streamTorrentHash) {
+        VideoPlaybackManager.activeStreamingHash = streamTorrentHash
+    }
+
     val exoPlayer = remember(videoUrl) {
         val initialProgress = appPreferences.getVideoStartPosition(videoUrl)
         val shouldPreload = streamTorrentHash == null || isStreamReady
@@ -811,6 +816,9 @@ fun VideoPlayerScreen(
         if (streamTorrentHash == null) {
             hasRenderedFirstFrame = true
             return@DisposableEffect onDispose {}
+        }
+        if (exoPlayer.playbackState == Player.STATE_READY && (exoPlayer.playWhenReady || exoPlayer.isPlaying)) {
+            hasRenderedFirstFrame = true
         }
         val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
@@ -866,19 +874,35 @@ fun VideoPlayerScreen(
     LaunchedEffect(streamTorrentHash) {
         val hash = streamTorrentHash ?: return@LaunchedEffect
         com.example.ymediaplayer.player.VideoPlaybackManager.activeStreamingHash = hash
-        while (true) {
-            if (com.example.ymediaplayer.mycinema.service.TorrentEngine.isStreamBufferReady(context, hash)) {
-                val path = com.example.ymediaplayer.mycinema.service.TorrentEngine.getFilePath(context, hash)
-                if (path != null && java.io.File(path).exists()) {
-                    android.util.Log.i("StreamDebug", "Stream buffer ready. Starting ExoPlayer with path: $path")
-                    currentUrl = path
-                    com.example.ymediaplayer.player.VideoPlaybackManager.currentVideoUrl.value = path
-                    if (streamTitle.isNotBlank()) {
-                        videoTitle = streamTitle
-                        com.example.ymediaplayer.player.VideoPlaybackManager.currentVideoTitle.value = streamTitle
+        var tick = 0
+        while (!isStreamReady) {
+            val readyPath = withContext(Dispatchers.IO) {
+                if (com.example.ymediaplayer.mycinema.service.TorrentEngine.isStreamBufferReady(context, hash)) {
+                    val path = com.example.ymediaplayer.mycinema.service.TorrentEngine.getFilePath(context, hash)
+                    if (path != null && java.io.File(path).exists()) {
+                        com.example.ymediaplayer.mycinema.service.TorrentEngine.updateStreamSlidingWindow(hash, 0.0, 6600L)
+                        path
+                    } else null
+                } else {
+                    if (tick % 6 == 0) {
+                        com.example.ymediaplayer.mycinema.service.TorrentEngine.prioritizeStreamHeadIfNeeded(hash, context)
                     }
+                    null
+                }
+            }
+            if (readyPath != null) {
+                android.util.Log.i("StreamDebug", "Stream buffer ready. Starting ExoPlayer with path: $readyPath")
+                currentUrl = readyPath
+                com.example.ymediaplayer.player.VideoPlaybackManager.currentVideoUrl.value = readyPath
+                if (streamTitle.isNotBlank()) {
+                    videoTitle = streamTitle
+                    com.example.ymediaplayer.player.VideoPlaybackManager.currentVideoTitle.value = streamTitle
+                }
+                val alreadyPreparedSameMedia = exoPlayer.currentMediaItem?.localConfiguration?.uri?.path == readyPath &&
+                    exoPlayer.playbackState != Player.STATE_IDLE
+                if (!alreadyPreparedSameMedia) {
                     val mItem = androidx.media3.common.MediaItem.Builder()
-                        .setUri(android.net.Uri.fromFile(java.io.File(path)))
+                        .setUri(android.net.Uri.fromFile(java.io.File(readyPath)))
                         .setMediaMetadata(
                             androidx.media3.common.MediaMetadata.Builder()
                                 .setTitle(if (streamTitle.isNotBlank()) streamTitle else videoTitle)
@@ -888,14 +912,40 @@ fun VideoPlayerScreen(
                         .build()
                     exoPlayer.setMediaItem(mItem)
                     exoPlayer.prepare()
-                    if (!VideoPlaybackManager.isManuallyPaused) {
-                        VideoPlaybackManager.manualPlay()
-                    }
-                    isStreamReady = true
+                }
+                if (!VideoPlaybackManager.isManuallyPaused) {
+                    exoPlayer.playWhenReady = true
+                    VideoPlaybackManager.manualPlay()
+                }
+                isStreamReady = true
+                break
+            }
+            tick++
+            kotlinx.coroutines.delay(250)
+        }
+
+        // Guard auto-start after buffer readiness until the first decoded video frame/STATE_READY clears the overlay
+        while (!hasRenderedFirstFrame) {
+            if (isVlcFallbackActive) {
+                if (vlcFallback.isPlaying.value) {
+                    hasRenderedFirstFrame = true
+                    break
+                }
+            } else {
+                if (!VideoPlaybackManager.isManuallyPaused && !exoPlayer.playWhenReady &&
+                    exoPlayer.playbackState != Player.STATE_IDLE
+                ) {
+                    exoPlayer.playWhenReady = true
+                    exoPlayer.play()
+                }
+                if ((exoPlayer.playbackState == Player.STATE_READY && (exoPlayer.playWhenReady || exoPlayer.isPlaying)) ||
+                    exoPlayer.isPlaying
+                ) {
+                    hasRenderedFirstFrame = true
                     break
                 }
             }
-            kotlinx.coroutines.delay(250)
+            kotlinx.coroutines.delay(200)
         }
     }
 
@@ -923,6 +973,9 @@ fun VideoPlayerScreen(
         if (isVlcFallbackActive && vlcW > 0 && vlcH > 0) {
             VideoPlaybackManager.videoWidth.value = vlcW
             VideoPlaybackManager.videoHeight.value = vlcH
+            if (streamTorrentHash != null) {
+                hasRenderedFirstFrame = true
+            }
         }
     }
 
@@ -992,9 +1045,10 @@ fun VideoPlayerScreen(
 
     // Auto-detect exotic codecs (e.g. HEVC 4:4:4, VC1, RV40) and seamlessly route to software decoder
     LaunchedEffect(currentUrl) {
-        if (currentUrl.isNotBlank()) {
+        if (currentUrl.isNotBlank() && streamTorrentHash == null) {
             val lower = (currentUrl + " " + videoTitle).lowercase()
-            val isExoticCodec = lower.contains("444") || lower.contains("hevc_444") || lower.contains("hevc-444") || lower.contains("vc1") || lower.contains("rv40")
+            val isExoticCodec = Regex("""(?:^|[^0-9a-z])(4:4:4|444p|yuv444|hi444pp|hevc[-_]444|vc1|rv40)(?:[^0-9a-z]|$)""")
+                .containsMatchIn(lower)
             if (isExoticCodec && !isVlcFallbackActive) {
                 VideoPlaybackManager.triggerCompatibilityFallback(
                     context,
@@ -1079,6 +1133,14 @@ fun VideoPlayerScreen(
     var isLocked by remember { mutableStateOf(false) }
     var isNightMode by remember { mutableStateOf(appPreferences.isNightMode()) }
     var isBackgroundAudio by remember { mutableStateOf(appPreferences.isBackgroundPlayEnabled()) }
+    val setBackgroundAudioEnabled: (Boolean) -> Unit = { enabled ->
+        isBackgroundAudio = enabled
+        appPreferences.setBackgroundPlayEnabled(enabled)
+        if (enabled) {
+            com.example.ymediaplayer.service.VideoPlaybackService.startService(context)
+            com.example.ymediaplayer.service.VideoPlaybackService.notifyPlayerUpdated()
+        }
+    }
     LaunchedEffect(resizeMode, isVlcFallbackActive) {
         if (isVlcFallbackActive) {
             vlcFallback.applyResizeMode(resizeMode)
@@ -1595,6 +1657,15 @@ fun VideoPlayerScreen(
 
     // Repeat Mode (0: Off, 1: One, 2: All)
     var repeatMode by remember { mutableIntStateOf(initialRepeatMode) }
+    val latestRepeatMode by rememberUpdatedState(repeatMode)
+    val latestIsAutoPlayEnabled by rememberUpdatedState(isAutoPlayEnabled)
+    LaunchedEffect(exoPlayer, repeatMode, playlistVideos.size) {
+        exoPlayer.repeatMode = if (repeatMode == Player.REPEAT_MODE_ONE || (repeatMode == Player.REPEAT_MODE_ALL && playlistVideos.size <= 1)) {
+            Player.REPEAT_MODE_ONE
+        } else {
+            Player.REPEAT_MODE_OFF
+        }
+    }
 
     // ─── Video Sound Profiles & Hardware Audio Effects ────────────────────────
     val activeAudioSessionId by remember { VideoPlaybackManager.currentAudioSessionId }
@@ -1623,6 +1694,37 @@ fun VideoPlayerScreen(
             quickHUDText = null
             quickHUDSubtext = null
         }
+    }
+
+    val cycleVideoRepeatMode: () -> Unit = {
+        val nextMode = when (repeatMode) {
+            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ONE
+            Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_ALL
+            else -> Player.REPEAT_MODE_OFF
+        }
+        repeatMode = nextMode
+        appPreferences.setPlayerRepeatMode(nextMode)
+        val effectiveExoRepeat = if (nextMode == Player.REPEAT_MODE_ONE || (nextMode == Player.REPEAT_MODE_ALL && playlistVideos.size <= 1)) {
+            Player.REPEAT_MODE_ONE
+        } else {
+            Player.REPEAT_MODE_OFF
+        }
+        exoPlayer.repeatMode = effectiveExoRepeat
+        if (nextMode != Player.REPEAT_MODE_OFF && !VideoPlaybackManager.isManuallyPaused) {
+            if (isVlcFallbackActive && vlcFallback.hasEnded.value) {
+                vlcFallback.seekTo(0L)
+                vlcFallback.play()
+            } else if (!isVlcFallbackActive && exoPlayer.playbackState == Player.STATE_ENDED) {
+                exoPlayer.seekTo(0L)
+                VideoPlaybackManager.manualPlay()
+            }
+        }
+        val (title, desc, icon) = when (nextMode) {
+            Player.REPEAT_MODE_ONE -> Triple("Loop 1", "Repeating current video", Icons.Rounded.RepeatOne)
+            Player.REPEAT_MODE_ALL -> Triple("Loop All", "Repeating playlist videos", Icons.Rounded.Repeat)
+            else -> Triple("Loop Off", "Video repeat turned off", Icons.Rounded.Repeat)
+        }
+        showQuickHUD(title, desc, icon)
     }
 
     LaunchedEffect(playbackRecoveryMessage) {
@@ -1767,20 +1869,15 @@ fun VideoPlayerScreen(
         showQuickHUD(nextLevel.displayName, nextLevel.description, nextLevel.icon)
     }
 
-    // Hardware Audio Effects (Equalizer, BassBoost, Virtualizer) attached to active session ID
-    // Only instantiated when a non-standard sound mode is active, avoiding AudioTrack reinit / audio stalls
-    val needsAudioEffects = !safePlaybackMode && !previewOriginal && videoSoundMode != VideoSoundMode.NORMAL
-    val audioEffects = remember(activeAudioSessionId, needsAudioEffects) {
-        if (activeAudioSessionId <= 0 || !needsAudioEffects) {
+    // Warm audio effects once per session for optional headphone surround without toggling latency
+    val allowAudioEffects = !safePlaybackMode
+    val audioEffects = remember(activeAudioSessionId, allowAudioEffects) {
+        if (activeAudioSessionId <= 0 || !allowAudioEffects) {
             Triple(null, null, null)
         } else {
-            var eq: Equalizer? = null
-            var bass: BassBoost? = null
             var virt: Virtualizer? = null
-            try { eq = Equalizer(0, activeAudioSessionId) } catch (_: Exception) {}
-            try { bass = BassBoost(0, activeAudioSessionId) } catch (_: Exception) {}
             try { virt = Virtualizer(0, activeAudioSessionId) } catch (_: Exception) {}
-            Triple(eq, bass, virt)
+            Triple<Equalizer?, BassBoost?, Virtualizer?>(null, null, virt)
         }
     }
 
@@ -1793,36 +1890,23 @@ fun VideoPlayerScreen(
         }
     }
 
-    val applyAcoustics: (VideoSoundMode) -> Unit = remember(audioEffects, audioStrength, audioRoute) {
-        { mode ->
-            val (eq, bass, virt) = audioEffects
-            if (mode == VideoSoundMode.NORMAL) {
-                try { eq?.enabled = false } catch (_: Exception) {}
-                try { bass?.enabled = false } catch (_: Exception) {}
-                try { virt?.enabled = false } catch (_: Exception) {}
+    val applyAcoustics: (VideoSoundMode, Float, Boolean, Boolean) -> Unit = remember(audioEffects, audioRoute) {
+        { mode, strength, leveling, safeMode ->
+            if (safeMode) {
+                VideoPlaybackManager.setAudioSoundMode(VideoSoundMode.NORMAL.id, 1.0f)
+                VideoPlaybackManager.setAudioDynamics(0f, false)
+                try { audioEffects.third?.enabled = false } catch (_: Exception) {}
             } else {
-                if (eq != null) {
-                    try {
-                        val minRange = eq.bandLevelRange[0]
-                        val maxRange = eq.bandLevelRange[1]
-                        for (index in 0 until eq.numberOfBands.toInt()) {
-                            val band = index.toShort()
-                            val db = interpolateVideoEqGain(eq.getCenterFreq(band) / 1000f, mode.bands) * audioStrength
-                            val level = (db * 100).toInt().coerceIn(minRange.toInt(), maxRange.toInt())
-                            eq.setBandLevel(band, level.toShort())
-                        }
-                        eq.enabled = true
-                    } catch (_: Exception) {}
-                }
-                if (bass != null) {
-                    try {
-                        bass.setStrength((mode.bassBoost * audioStrength * 1000).toInt().toShort())
-                        bass.enabled = (mode.bassBoost > 0f)
-                    } catch (_: Exception) {}
-                }
+                // Direct in-pipeline PCM shaping reflects immediately without Binder/AudioEffect lag.
+                VideoPlaybackManager.setAudioSoundMode(mode.id, strength)
+                VideoPlaybackManager.setAudioDynamics(
+                    if (mode == VideoSoundMode.NIGHT_MODE) strength else 0f,
+                    leveling
+                )
+                val virt = audioEffects.third
                 if (virt != null) {
                     try {
-                        virt.setStrength((mode.virtualizer * audioStrength * 1000).toInt().toShort())
+                        virt.setStrength((mode.virtualizer * strength * 1000).toInt().toShort())
                         virt.enabled = (mode.virtualizer > 0f && audioRoute == "headphones")
                     } catch (_: Exception) {}
                 }
@@ -1830,15 +1914,14 @@ fun VideoPlayerScreen(
         }
     }
 
-    LaunchedEffect(audioEffects, videoSoundMode, audioStrength, volumeLeveling, previewOriginal, exoPlayer) {
-        applyAcoustics(if (previewOriginal) VideoSoundMode.NORMAL else videoSoundMode)
-        VideoPlaybackManager.setAudioDynamics(
-            if (!previewOriginal && videoSoundMode == VideoSoundMode.NIGHT_MODE) audioStrength else 0f,
-            volumeLeveling && !previewOriginal)
+    LaunchedEffect(audioEffects, videoSoundMode, audioStrength, volumeLeveling, previewOriginal, safePlaybackMode, exoPlayer) {
+        val activeMode = if (previewOriginal) VideoSoundMode.NORMAL else videoSoundMode
+        applyAcoustics(activeMode, audioStrength, volumeLeveling && !previewOriginal, safePlaybackMode)
     }
 
     val selectVideoSoundMode: (VideoSoundMode) -> Unit = { nextMode ->
         videoSoundMode = nextMode
+        applyAcoustics(if (previewOriginal) VideoSoundMode.NORMAL else nextMode, audioStrength, volumeLeveling && !previewOriginal, safePlaybackMode)
         appPreferences.setVideoRouteSoundMode(audioRoute, nextMode.id)
         showQuickHUD(nextMode.displayName, nextMode.description, nextMode.icon)
     }
@@ -1857,7 +1940,7 @@ fun VideoPlayerScreen(
         com.example.ymediaplayer.mycinema.service.TorrentEngine.setSequential(hash, true)
     }
 
-    // ─── 2-Minute Sliding Buffer Window for Torrent Streaming ─────────────────
+    // ─── Sliding Buffer Window for Torrent Streaming ──────────────────────────
     LaunchedEffect(activeTorrentHash, isStreamReady) {
         val hash = activeTorrentHash ?: return@LaunchedEffect
         if (streamTorrentHash == null && cinemaDownloads[hash]?.isStream != true) return@LaunchedEffect
@@ -1865,7 +1948,9 @@ fun VideoPlayerScreen(
             if (isStreamReady) {
                 val durSec = if (duration > 0) duration / 1000L else 6600L
                 val frac = if (duration > 0) (currentPosition.toDouble() / duration.toDouble()).coerceIn(0.0, 1.0) else 0.0
-                com.example.ymediaplayer.mycinema.service.TorrentEngine.updateStreamSlidingWindow(hash, frac, durSec)
+                withContext(Dispatchers.IO) {
+                    com.example.ymediaplayer.mycinema.service.TorrentEngine.updateStreamSlidingWindow(hash, frac, durSec)
+                }
             }
             kotlinx.coroutines.delay(2000L)
         }
@@ -2287,6 +2372,9 @@ fun VideoPlayerScreen(
                     currentUrl.startsWith("http://127.0.0.1") ||
                     currentUrl.startsWith("http://localhost")
                 if (!isLocalOrLoopback) return@withContext
+                val isStreamingSparseFile = streamTorrentHash != null ||
+                    com.example.ymediaplayer.mycinema.service.TorrentEngine.getActiveTorrent(currentUrl) != null
+                if (isStreamingSparseFile) return@withContext
 
                 val r = android.media.MediaMetadataRetriever()
                 try {
@@ -2356,17 +2444,21 @@ fun VideoPlayerScreen(
                         appPreferences.saveEpisodeProgress(cinemaShowId, cinemaSeason, cinemaEpisode, endPos, endDur)
                     }
                     isPlaying = false
-                    if (repeatMode == Player.REPEAT_MODE_ONE && !VideoPlaybackManager.isManuallyPaused) {
+                    val curRepeat = latestRepeatMode
+                    if (curRepeat == Player.REPEAT_MODE_ONE && !VideoPlaybackManager.isManuallyPaused) {
                         exoPlayer.seekTo(0)
                         VideoPlaybackManager.manualPlay()
-                    } else if ((isAutoPlayEnabled || repeatMode == Player.REPEAT_MODE_ALL) && !VideoPlaybackManager.isManuallyPaused) {
+                    } else if ((latestIsAutoPlayEnabled || curRepeat == Player.REPEAT_MODE_ALL) && !VideoPlaybackManager.isManuallyPaused) {
                         if (playlistVideos.isNotEmpty()) {
                             val isLast = currentVideoIndex >= playlistVideos.size - 1
-                            if (!isLast || repeatMode == Player.REPEAT_MODE_ALL) {
+                            if (!isLast || curRepeat == Player.REPEAT_MODE_ALL) {
                                 playNextVideo()
                             } else {
                                 showControls = true
                             }
+                        } else if (curRepeat == Player.REPEAT_MODE_ALL) {
+                            exoPlayer.seekTo(0)
+                            VideoPlaybackManager.manualPlay()
                         } else {
                             showControls = true
                         }
@@ -2532,7 +2624,7 @@ fun VideoPlayerScreen(
                         playNextVideo()
                     }
                     ACTION_PIP_BG_PLAY -> {
-                        isBackgroundAudio = true
+                        setBackgroundAudioEnabled(true)
                         try {
                             activity?.moveTaskToBack(true)
                         } catch (_: Exception) {}
@@ -2808,16 +2900,20 @@ fun VideoPlayerScreen(
                 if (ended && !lastHandledVlcEnd) {
                     lastHandledVlcEnd = true
                     appPreferences.markCompleted(currentUrl, true)
-                    if (repeatMode == Player.REPEAT_MODE_ONE && !VideoPlaybackManager.isManuallyPaused) {
+                    val curRepeat = latestRepeatMode
+                    if (curRepeat == Player.REPEAT_MODE_ONE && !VideoPlaybackManager.isManuallyPaused) {
                         vlcFallback.seekTo(0L)
                         vlcFallback.play()
-                    } else if ((isAutoPlayEnabled || repeatMode == Player.REPEAT_MODE_ALL) && !VideoPlaybackManager.isManuallyPaused && playlistVideos.isNotEmpty()) {
+                    } else if ((latestIsAutoPlayEnabled || curRepeat == Player.REPEAT_MODE_ALL) && !VideoPlaybackManager.isManuallyPaused && playlistVideos.isNotEmpty()) {
                         val isLast = currentVideoIndex >= playlistVideos.size - 1
-                        if (!isLast || repeatMode == Player.REPEAT_MODE_ALL) {
+                        if (!isLast || curRepeat == Player.REPEAT_MODE_ALL) {
                             playNextVideo()
                         } else {
                             showControls = true
                         }
+                    } else if (curRepeat == Player.REPEAT_MODE_ALL && !VideoPlaybackManager.isManuallyPaused) {
+                        vlcFallback.seekTo(0L)
+                        vlcFallback.play()
                     } else {
                         showControls = true
                     }
@@ -3199,7 +3295,7 @@ fun VideoPlayerScreen(
             if (hash != null) {
                 if (streamTorrentHash != null || cinemaDownloads[hash]?.isStream == true) {
                     com.example.ymediaplayer.player.VideoPlaybackManager.activeStreamingHash = null
-                    com.example.ymediaplayer.mycinema.service.TorrentEngine.cancel(hash)
+                    // cleanupStream resolves and deletes stream_cache files before cancelling the native handle
                     com.example.ymediaplayer.mycinema.service.TorrentEngine.cleanupStream(context, hash)
                 }
             }
@@ -4667,47 +4763,70 @@ fun VideoPlayerScreen(
                                 }
                             }
 
-                            // Right: Playlist, Speed, Audio, Subtitles, More
+                            // Right: Background Play (Headphones), Speed, Audio, Subtitles, More
                             Row(
                                 verticalAlignment = Alignment.Top,
                                 horizontalArrangement = Arrangement.spacedBy(topBtnSpacing)
                             ) {
-                                // 1. Playlist / Queue
+                                // 1. Background Audio Play (continues listening as audio even when screen turns off)
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier.widthIn(min = topBtnSize)
                                 ) {
                                     PlayerIconButton(
-                                        name = "Playlist",
-                                        description = "View and select queued videos in current folder",
+                                        name = if (isBackgroundAudio) "Background play on" else "Background play",
+                                        description = "Keep playing video audio in the background even when screen is off",
                                         onClick = {
+                                            view.performHaptic(HapticType.LIGHT)
                                             isMoreExpanded = false
-                                            showPlaylistSheet = true
+                                            val nextBg = !isBackgroundAudio
+                                            setBackgroundAudioEnabled(nextBg)
+                                            showQuickHUD(
+                                                if (nextBg) "Background Play ON" else "Background Play OFF",
+                                                if (nextBg) "Continues playing as audio with screen off" else "Playback pauses when screen turns off",
+                                                Icons.Rounded.Headphones
+                                            )
                                         },
-                                        icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                                        icon = Icons.Rounded.Headphones,
                                         modifier = Modifier
+                                            .testTag("video_top_bg_play")
                                             .size(topBtnSize)
                                             .shadow(6.dp, CircleShape, ambientColor = Color.Black.copy(0.7f))
                                             .clip(CircleShape)
                                             .background(
-                                                if (isWhiteTheme) Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.08f)))
-                                                else Brush.verticalGradient(listOf(Color(0xFF252636), Color(0xFF11121C)))
+                                                if (isBackgroundAudio) {
+                                                    if (isWhiteTheme) Brush.verticalGradient(listOf(whiteShade1, whiteShade2))
+                                                    else Brush.radialGradient(listOf(primaryAccent.copy(alpha = 0.35f), Color(0xFF11121C)))
+                                                } else {
+                                                    if (isWhiteTheme) Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.08f)))
+                                                    else Brush.verticalGradient(listOf(Color(0xFF252636), Color(0xFF11121C)))
+                                                }
                                             )
                                             .border(
                                                 1.2.dp,
-                                                if (isWhiteTheme) BorderStroke(1.2.dp, Color.White.copy(alpha = 0.45f)).brush
-                                                else Brush.verticalGradient(listOf(primaryAccent.copy(0.6f), primaryAccent.copy(0.2f))),
+                                                if (isBackgroundAudio) {
+                                                    if (isWhiteTheme) BorderStroke(1.2.dp, Color(0xFFCBD5E1)).brush
+                                                    else BorderStroke(1.2.dp, primaryAccent).brush
+                                                } else {
+                                                    if (isWhiteTheme) BorderStroke(1.2.dp, Color.White.copy(alpha = 0.45f)).brush
+                                                    else Brush.verticalGradient(listOf(primaryAccent.copy(0.6f), primaryAccent.copy(0.2f)))
+                                                },
                                                 CircleShape
                                             )
                                     ) {
                                         Icon(
-                                            Icons.AutoMirrored.Rounded.QueueMusic,
-                                            contentDescription = "Playlist",
-                                            tint = topLabelTint,
+                                            Icons.Rounded.Headphones,
+                                            contentDescription = if (isBackgroundAudio) "Background play on" else "Background play",
+                                            tint = if (isBackgroundAudio) (if (isWhiteTheme) darkTextPrimary else primaryAccent) else topLabelTint,
                                             modifier = Modifier.size(topIconSize)
                                         )
                                     }
-                                    PlayerControlLabel(visible = isMoreExpanded, label = "Playlist", color = Color.White.copy(alpha = 0.85f))
+                                    PlayerControlLabel(
+                                        visible = isMoreExpanded,
+                                        label = if (isBackgroundAudio) "BG ON" else "BG Play",
+                                        color = if (isBackgroundAudio) primaryAccent else Color.White.copy(alpha = 0.85f),
+                                        isBold = isBackgroundAudio
+                                    )
                                 }
 
                                 // 2. Playback Speed (Shows set speed in expanded form if set or custom)
@@ -4940,7 +5059,45 @@ fun VideoPlayerScreen(
                                 horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 10.dp else 8.dp, Alignment.End),
                                 verticalAlignment = Alignment.Top
                             ) {
-                                // 1. Autoplay Toggle
+                                // 0. Playlist / Queue (moved inside 3-dots menu)
+                                TopBarOptionButton(
+                                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                                    label = "Playlist",
+                                    isActive = showPlaylistSheet,
+                                    accentColor = primaryAccent,
+                                    isWhiteTheme = isWhiteTheme,
+                                    darkTextPrimary = darkTextPrimary,
+                                    buttonSize = topBtnSize,
+                                    iconSize = topIconSize,
+                                    modifier = Modifier.testTag("video_more_playlist"),
+                                    onClick = {
+                                        view.performHaptic(HapticType.LIGHT)
+                                        isMoreExpanded = false
+                                        showPlaylistSheet = true
+                                    }
+                                )
+
+                                // 1. Repeat / Loop Toggle
+                                TopBarOptionButton(
+                                    icon = if (repeatMode == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                                    label = when (repeatMode) {
+                                        Player.REPEAT_MODE_ONE -> "Loop 1"
+                                        Player.REPEAT_MODE_ALL -> "Loop All"
+                                        else -> "Repeat"
+                                    },
+                                    isActive = repeatMode != Player.REPEAT_MODE_OFF,
+                                    accentColor = primaryAccent,
+                                    isWhiteTheme = isWhiteTheme,
+                                    darkTextPrimary = darkTextPrimary,
+                                    buttonSize = topBtnSize,
+                                    iconSize = topIconSize,
+                                    onClick = {
+                                        view.performHaptic(HapticType.LIGHT)
+                                        cycleVideoRepeatMode()
+                                    }
+                                )
+
+                                // 2. Autoplay Toggle
                                 TopBarOptionButton(
                                     icon = Icons.Rounded.Autorenew,
                                     label = if (isAutoPlayEnabled) "Auto ON" else "Auto OFF",
@@ -6518,8 +6675,7 @@ fun VideoPlayerScreen(
             val choices = when (category) {
                 "Video" -> VideoColorProfile.entries.map { PlayerModeOption(it.id, it.displayName, it.description) }
                 "Sharpness" -> VideoSharpnessLevel.entries.map { PlayerModeOption(it.id, it.displayName, it.description) }
-                else -> VideoSoundMode.entries.map { PlayerModeOption(it.id, it.displayName, it.description,
-                    it == VideoSoundMode.NORMAL || it == VideoSoundMode.NIGHT_MODE || audioEffects.first != null) }
+                else -> VideoSoundMode.entries.map { PlayerModeOption(it.id, it.displayName, it.description, true) }
             }
             val selected = when (category) {
                 "Video" -> videoColorProfile.id
@@ -6533,7 +6689,11 @@ fun VideoPlayerScreen(
                     when (category) {
                         "Video" -> { pictureStrength = it; appPreferences.setVideoModeStrength("picture", it) }
                         "Sharpness" -> { sharpnessStrength = it; appPreferences.setVideoModeStrength("sharpness", it) }
-                        else -> { audioStrength = it; appPreferences.setVideoRouteSoundStrength(audioRoute, it) }
+                        else -> {
+                            audioStrength = it
+                            applyAcoustics(if (previewOriginal) VideoSoundMode.NORMAL else videoSoundMode, it, volumeLeveling && !previewOriginal, safePlaybackMode)
+                            appPreferences.setVideoRouteSoundStrength(audioRoute, it)
+                        }
                     }
                 },
                 onReset = {
@@ -6545,13 +6705,27 @@ fun VideoPlayerScreen(
                     when (category) {
                         "Video" -> { selectVideoColorProfile(VideoColorProfile.NORMAL); pictureStrength = 1f; appPreferences.setVideoModeStrength("picture", 1f) }
                         "Sharpness" -> { selectVideoSharpness(VideoSharpnessLevel.OFF); sharpnessStrength = 1f; appPreferences.setVideoModeStrength("sharpness", 1f) }
-                        else -> { selectVideoSoundMode(VideoSoundMode.NORMAL); audioStrength = 1f; volumeLeveling = false
-                            appPreferences.setVideoRouteSoundStrength(audioRoute, 1f); appPreferences.setVideoVolumeLevelingEnabled(audioRoute, false) }
+                        else -> {
+                            audioStrength = 1f
+                            volumeLeveling = false
+                            selectVideoSoundMode(VideoSoundMode.NORMAL)
+                            appPreferences.setVideoRouteSoundStrength(audioRoute, 1f)
+                            appPreferences.setVideoVolumeLevelingEnabled(audioRoute, false)
+                        }
                     }
                 },
-                previewOriginal = previewOriginal, onPreview = { previewOriginal = it },
+                previewOriginal = previewOriginal, onPreview = {
+                    previewOriginal = it
+                    if (category == "Audio") {
+                        applyAcoustics(if (it) VideoSoundMode.NORMAL else videoSoundMode, audioStrength, volumeLeveling && !it, safePlaybackMode)
+                    }
+                },
                 normalize = if (category == "Audio") volumeLeveling else null,
-                onNormalizeChange = { volumeLeveling = it; appPreferences.setVideoVolumeLevelingEnabled(audioRoute, it) },
+                onNormalizeChange = {
+                    volumeLeveling = it
+                    applyAcoustics(if (previewOriginal) VideoSoundMode.NORMAL else videoSoundMode, audioStrength, it && !previewOriginal, safePlaybackMode)
+                    appPreferences.setVideoVolumeLevelingEnabled(audioRoute, it)
+                },
                 routeLabel = if (category == "Audio") audioRoute else "",
                 onSelect = { id ->
                     view.performHaptic(HapticType.LIGHT)
@@ -6649,6 +6823,7 @@ fun VideoPlayerScreen(
                 backdropUrl = streamBackdropUrl,
                 logoUrl = streamLogoUrl,
                 streamHash = streamTorrentHash ?: "",
+                isStreamReady = isStreamReady,
                 onCancel = { handleExit() }
             )
         }
@@ -6932,13 +7107,36 @@ private fun StreamPreRollBufferingOverlay(
     backdropUrl: String,
     logoUrl: String,
     streamHash: String,
+    isStreamReady: Boolean = false,
     onCancel: () -> Unit
 ) {
     val allDownloads by TorrentEngine.downloads.collectAsState()
-    val state = allDownloads[streamHash]
+    val normalizedStreamHash = remember(streamHash) {
+        TorrentEngine.normalizeInfoHash(streamHash) ?: streamHash.lowercase().trim()
+    }
+    val state = allDownloads[normalizedStreamHash] ?: allDownloads[streamHash]
     val dlBytes = state?.downloadedBytes ?: 0L
-    val targetBufferBytes = TorrentEngine.DEFAULT_STREAM_BUFFER_BYTES // ~8MB initial playback buffer
-    val progressFraction = (dlBytes.toFloat() / targetBufferBytes.toFloat()).coerceIn(0f, 1f)
+    var headBufferedBytes by remember(streamHash) { mutableLongStateOf(0L) }
+    var targetBufferBytes by remember(streamHash) { mutableLongStateOf(TorrentEngine.DEFAULT_STREAM_BUFFER_BYTES) }
+    LaunchedEffect(streamHash, isStreamReady) {
+        if (streamHash.isBlank()) return@LaunchedEffect
+        if (isStreamReady) {
+            targetBufferBytes = withContext(Dispatchers.IO) { TorrentEngine.getRequiredBufferBytes(streamHash) }
+            headBufferedBytes = targetBufferBytes
+            return@LaunchedEffect
+        }
+        while (true) {
+            val (req, head) = withContext(Dispatchers.IO) {
+                TorrentEngine.getRequiredBufferBytes(streamHash) to
+                    TorrentEngine.getAvailableDownloadedBytesFrom(streamHash, 0L)
+            }
+            targetBufferBytes = req
+            headBufferedBytes = head
+            kotlinx.coroutines.delay(250)
+        }
+    }
+    val displayBufferedBytes = if (isStreamReady) targetBufferBytes else headBufferedBytes.coerceAtMost(targetBufferBytes)
+    val progressFraction = if (isStreamReady) 1f else (displayBufferedBytes.toFloat() / targetBufferBytes.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
     val animatedProgress by animateFloatAsState(
         targetValue = progressFraction,
         animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
@@ -7058,7 +7256,7 @@ private fun StreamPreRollBufferingOverlay(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
+                .windowInsetsPadding(WindowInsets.displayCutout.union(WindowInsets.statusBars))
                 .padding(horizontal = 20.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
@@ -7238,7 +7436,7 @@ private fun StreamPreRollBufferingOverlay(
             Spacer(Modifier.height(14.dp))
 
             // Telemetry Metric Row (Speed, Seeds, MB Ready, %)
-            val mbBuffered = String.format(java.util.Locale.US, "%.1f", dlBytes / (1024.0 * 1024.0))
+            val mbBuffered = String.format(java.util.Locale.US, "%.1f", displayBufferedBytes / (1024.0 * 1024.0))
             val targetMb = String.format(java.util.Locale.US, "%.1f", targetBufferBytes / (1024.0 * 1024.0))
             Row(
                 modifier = Modifier.fillMaxWidth(0.72f),
@@ -7295,10 +7493,14 @@ private fun StreamPreRollBufferingOverlay(
 
             // Swarm Status Text
             val statusText = when {
+                isStreamReady ->
+                    "Starting cinema playback..."
                 state?.status == TorrentDownloadState.Status.ERROR ->
                     "Connection error: " + (state.error ?: "Stream error")
                 isSwarmStalled ->
                     "Swarm inactive (0 seeds). Torrent may be stalled."
+                headBufferedBytes >= targetBufferBytes ->
+                    "Verifying video index for instant playback..."
                 (state?.downloadSpeed ?: 0L) > 0L ->
                     "Buffering cinema stream chunks..."
                 dlBytes > 0L ->
@@ -7524,11 +7726,12 @@ private fun VerticalGestureBar(
     )
 
     var lastHapticMilestone by remember { mutableIntStateOf(((fillRatio * 100f) / 5f).roundToInt().coerceIn(0, 20)) }
-    val updateValueWithHaptic: (Float) -> Unit = { newVal ->
+    val updateValueWithHaptic: (Float) -> Boolean = { newVal ->
         val cl = newVal.coerceIn(0f, maxPercentage)
         val fRatio = (cl / maxPercentage).coerceIn(0f, 1f)
         val milestone = ((fRatio * 100f) / 5f).roundToInt().coerceIn(0, 20)
-        if (milestone != lastHapticMilestone) {
+        val hapticFired = milestone != lastHapticMilestone
+        if (hapticFired) {
             lastHapticMilestone = milestone
             if (milestone == 0) {
                 view.performHaptic(HapticType.LIGHT)
@@ -7539,6 +7742,7 @@ private fun VerticalGestureBar(
             }
         }
         onValueChange(cl)
+        hapticFired
     }
 
     val barWidth = 34.dp
@@ -7572,13 +7776,17 @@ private fun VerticalGestureBar(
                     }
 
                     if (!hasMoved) {
-                        view.performHaptic(HapticType.TICK)
                         if (onHeaderClick != null && downY < 40.dp.toPx()) {
+                            view.performHaptic(HapticType.TICK)
                             onHeaderClick()
                         } else if (downY < heightPx * 0.5f) {
-                            updateValueWithHaptic((clampedPct + 0.05f * maxPercentage).coerceAtMost(maxPercentage))
+                            if (!updateValueWithHaptic((clampedPct + 0.05f * maxPercentage).coerceAtMost(maxPercentage))) {
+                                view.performHaptic(HapticType.TICK)
+                            }
                         } else {
-                            updateValueWithHaptic((clampedPct - 0.05f * maxPercentage).coerceAtLeast(0f))
+                            if (!updateValueWithHaptic((clampedPct - 0.05f * maxPercentage).coerceAtLeast(0f))) {
+                                view.performHaptic(HapticType.TICK)
+                            }
                         }
                     }
                 }
@@ -7684,57 +7892,18 @@ data class ElementTooltipData(
     val timestamp: Long = System.currentTimeMillis()
 )
 
-// ─── Sleek Instant Element Tooltip HUD Pill (Frosted Card with Crisp Separation) ───
+// ─── Plain Text Element Tooltip HUD (No Boundary Card) ─────────────────────
 @Composable
 private fun ElementTooltipPill(
     tooltip: ElementTooltipData,
     accentColor: Color,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = Color(0xEE161724),
-        border = BorderStroke(1.2.dp, Color.White.copy(alpha = 0.22f)),
-        shadowElevation = 10.dp,
-        modifier = modifier
-            .padding(horizontal = 24.dp)
-            .clip(RoundedCornerShape(18.dp))
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            if (tooltip.icon != null) {
-                Icon(
-                    imageVector = tooltip.icon,
-                    contentDescription = null,
-                    tint = accentColor,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            Column(
-                horizontalAlignment = if (tooltip.icon == null) Alignment.CenterHorizontally else Alignment.Start
-            ) {
-                Text(
-                    text = tooltip.name,
-                    color = Color.White,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1
-                )
-                if (!tooltip.description.isNullOrBlank()) {
-                    Text(
-                        text = tooltip.description,
-                        color = Color.White.copy(alpha = 0.80f),
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp,
-                        maxLines = 2
-                    )
-                }
-            }
-        }
-    }
+    TextOnlyPlayerFeedback(
+        title = tooltip.name,
+        detail = tooltip.description,
+        modifier = modifier.padding(horizontal = 24.dp)
+    )
 }
 
 val LocalElementTooltipHandler = staticCompositionLocalOf<((String, String?, ImageVector?) -> Unit)?> { null }
@@ -7904,7 +8073,7 @@ fun applySubtitleDesign(
 
     val isBgEnabled = appPreferences?.isSubtitleBackgroundEnabled() ?: false
     val textColor = appPreferences?.getSubtitleColor()?.toInt() ?: android.graphics.Color.WHITE
-    val themeColorInt = dynamicAccentColor ?: PlayerTheme.fromId(appPreferences?.getPlayerTheme() ?: "YELLOW").primaryAccent.toArgb()
+    val themeColorInt = dynamicAccentColor ?: PlayerTheme.fromId(appPreferences?.getPlayerTheme() ?: "PINK").primaryAccent.toArgb()
     val bgStyle = appPreferences?.getSubtitleBackgroundStyle() ?: 0
     val outlineStyle = appPreferences?.getSubtitleOutlineStyle() ?: 2
 
@@ -8097,6 +8266,9 @@ private fun FloatingPlayerControlsBar(
                     color = if (isExpanded) primaryAccent.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.14f),
                     shape = RoundedCornerShape(16.dp)
                 )
+                .holdActionHint(forceDarkSurface = true) {
+                    if (isExpanded) "Collapse extra player options" else "Expand more player options"
+                }
                 .clickable { onToggleExpanded() }
                 .padding(horizontal = 11.dp, vertical = 7.dp)
         ) {
@@ -8619,6 +8791,8 @@ private fun TopBarOptionButton(
         else -> effectiveColor
     }
 
+    val tooltipHandler = LocalElementTooltipHandler.current
+    val view = LocalView.current
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
@@ -8635,7 +8809,18 @@ private fun TopBarOptionButton(
                 .combinedClickable(
                     role = Role.Button,
                     onClick = onClick,
-                    onLongClick = onLongClick
+                    onLongClick = {
+                        view.performHaptic(HapticType.MEDIUM)
+                        if (onLongClick != null) {
+                            onLongClick()
+                        } else {
+                            tooltipHandler?.invoke(
+                                label,
+                                if (isActive) "Active · Tap to adjust or toggle" else "Tap to turn ON or open",
+                                icon
+                            )
+                        }
+                    }
                 ),
             contentAlignment = Alignment.Center
         ) {
@@ -11027,6 +11212,8 @@ private fun ExplorerActionPill(
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
+    val tooltipHandler = LocalElementTooltipHandler.current
+    val view = LocalView.current
     val c = LocalAppColors.current
     val contentColor = if (isActive) Color.White else c.textPrimary
     Row(
@@ -11040,7 +11227,18 @@ private fun ExplorerActionPill(
             )
             .combinedClickable(
                 onClick = onClick,
-                onLongClick = onLongClick
+                onLongClick = {
+                    view.performHaptic(HapticType.MEDIUM)
+                    if (onLongClick != null) {
+                        onLongClick()
+                    } else {
+                        tooltipHandler?.invoke(
+                            label,
+                            if (isActive) "Active · Tap to adjust" else "Tap to turn ON or open",
+                            icon
+                        )
+                    }
+                }
             )
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,

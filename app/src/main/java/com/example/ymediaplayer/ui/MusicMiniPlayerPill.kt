@@ -91,35 +91,6 @@ fun MusicMiniPlayerPill(
                 view.performHaptic(HapticType.LIGHT)
                 onClick()
             })
-            .pointerInput(Unit) {
-                var totalDragX = 0f
-                var totalDragY = 0f
-                detectDragGestures(
-                    onDragStart = {
-                        totalDragX = 0f
-                        totalDragY = 0f
-                    },
-                    onDrag = { change, dragAmount ->
-                        totalDragX += dragAmount.x
-                        totalDragY += dragAmount.y
-                        if (abs(totalDragX) > 20f || abs(totalDragY) > 20f) {
-                            change.consume()
-                        }
-                    },
-                    onDragEnd = {
-                        if (totalDragY < -30f && abs(totalDragY) > abs(totalDragX)) {
-                            view.performHaptic(HapticType.LIGHT)
-                            onClick()
-                        } else if (totalDragX < -45f) {
-                            view.performHaptic(HapticType.LIGHT)
-                            onNext()
-                        } else if (totalDragX > 45f) {
-                            view.performHaptic(HapticType.LIGHT)
-                            onPrev()
-                        }
-                    }
-                )
-            }
             .padding(horizontal = 12.dp, vertical = 7.dp)
     ) {
         Row(
@@ -255,7 +226,9 @@ fun MusicMiniPlayerPill(
                     view.performHaptic(HapticType.LIGHT)
                     onPrev()
                 },
-                modifier = Modifier.size(32.dp)
+                modifier = Modifier
+                    .size(32.dp)
+                    .holdActionHint { "Play previous song" }
             ) {
                 Icon(
                     Icons.Rounded.SkipPrevious,
@@ -269,6 +242,7 @@ fun MusicMiniPlayerPill(
             Box(
                 modifier = Modifier
                     .size(36.dp)
+                    .holdActionHint { if (isPlaying) "Pause current song" else "Play current song" }
                     .shadow(
                         elevation = if (c.isMatte) 0.dp else 6.dp,
                         shape = CircleShape,
@@ -297,7 +271,9 @@ fun MusicMiniPlayerPill(
                     view.performHaptic(HapticType.LIGHT)
                     onNext()
                 },
-                modifier = Modifier.size(32.dp)
+                modifier = Modifier
+                    .size(32.dp)
+                    .holdActionHint { "Play next song" }
             ) {
                 Icon(
                     Icons.Rounded.SkipNext,
@@ -313,7 +289,9 @@ fun MusicMiniPlayerPill(
                     view.performHaptic(HapticType.LIGHT)
                     onClose()
                 },
-                modifier = Modifier.size(34.dp)
+                modifier = Modifier
+                    .size(34.dp)
+                    .holdActionHint { "Stop & close mini music player" }
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,

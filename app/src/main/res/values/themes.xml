@@ -2,7 +2,7 @@
 <resources>
 
     <style name="Theme.YMediaPlayer" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@android:color/black</item>
-        <item name="android:colorBackground">@android:color/black</item>
+        <item name="android:windowBackground">#FFF2F4F8</item>
+        <item name="android:colorBackground">#FFF2F4F8</item>
     </style>
 </resources>

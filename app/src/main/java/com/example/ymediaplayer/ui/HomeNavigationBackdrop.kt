@@ -35,6 +35,13 @@ internal fun Modifier.homeBackdropSource(layer: GraphicsLayer): Modifier = drawW
     drawLayer(layer)
 }
 
+/** Neutral gray/black/white tint for the bottom navigation blur so theme accents never wash it out. */
+internal fun neutralHomeBackdropTint(isDark: Boolean, baseBackground: Color): Color = when {
+    isDark && baseBackground == Color.Black -> Color.Black
+    isDark -> Color(0xFF0B0B0B)
+    else -> Color(0xFFF4F4F4)
+}
+
 /** Frosted screen scrim across the footer, with optional live backdrop blur. */
 @Composable
 internal fun HomeNavigationBackdrop(

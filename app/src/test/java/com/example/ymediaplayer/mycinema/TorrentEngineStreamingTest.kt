@@ -143,4 +143,98 @@ class TorrentEngineStreamingTest {
         assertTrue(fileInfo.isVideo)
         assertTrue(fileInfo.sizeFormatted.contains("GB") || fileInfo.sizeFormatted.contains("MB"))
     }
+
+    @Test
+    fun startupHeadPlanCoversAlignedRequiredBytesForMultiFileOffset() {
+        val pieceLen = 1024L * 1024L // 1 MB
+        val baseOffset = 500_000L // Unaligned offset inside piece 0 (preceded by .txt/.nfo or earlier episode)
+        val fileSize = 1_500_000_000L
+        val required = TorrentEngine.DEFAULT_STREAM_BUFFER_BYTES // 8 MB
+
+        val plan = TorrentEngine.computeStartupHeadPlan(
+            firstPiece = 0,
+            lastPiece = 1430,
+            baseOffset = baseOffset,
+            fileSize = fileSize,
+            pieceLength = pieceLen,
+            requiredBytes = required
+        )
+
+        val contiguousProvided = (plan.startupEndPiece + 1).toLong() * pieceLen - baseOffset
+        assertTrue(
+            "Startup pieces must supply full required head bytes despite unaligned baseOffset",
+            contiguousProvided >= plan.requiredHeadBytes
+        )
+        assertEquals(8, plan.startupEndPiece)
+        assertTrue(plan.lookaheadEndPiece > plan.startupEndPiece)
+        assertTrue(plan.tailStartPiece > plan.lookaheadEndPiece)
+        assertTrue(plan.tailStartPiece <= plan.lastPiece)
+    }
+
+    @Test
+    fun startupHeadPlanCoversFullEightMegabytesOnSmallPieceTorrents() {
+        val pieceLen = 512L * 1024L // 512 KB pieces (previously capped at 4 pieces = 2 MB!)
+        val plan = TorrentEngine.computeStartupHeadPlan(
+            firstPiece = 0,
+            lastPiece = 3000,
+            baseOffset = 0L,
+            fileSize = 1_500_000_000L,
+            pieceLength = pieceLen,
+            requiredBytes = TorrentEngine.DEFAULT_STREAM_BUFFER_BYTES
+        )
+
+        assertEquals(15, plan.startupEndPiece) // 16 pieces * 512 KB = 8 MB
+        assertEquals(TorrentEngine.DEFAULT_STREAM_BUFFER_BYTES, plan.requiredHeadBytes)
+        assertEquals(63, plan.lookaheadEndPiece) // 8 MB + 24 MB = 32 MB -> 64 pieces (0..63)
+    }
+
+    @Test
+    fun slidingWindowPlanClampsStrictlyWithinTargetFileRange() {
+        val plan = TorrentEngine.computeSlidingWindowPlan(
+            firstPiece = 500,
+            lastPiece = 750,
+            progressFraction = 0.99,
+            totalDurationSec = 3600L,
+            pieceLength = 1024L * 1024L
+        )
+
+        assertTrue(plan.targetPiece in 500..750)
+        assertTrue(plan.immediateEndPiece in plan.targetPiece..750)
+        assertTrue(plan.windowEndPiece in plan.immediateEndPiece..750)
+        assertTrue(plan.tailKeepStartPiece >= plan.windowEndPiece + 1 || plan.windowEndPiece == 750)
+    }
+
+    @Test
+    fun mp4InspectorDetectsFaststartAndTrailingMoovLayouts() {
+        fun boxHeader(size: Long, type: String): ByteArray = byteArrayOf(
+            ((size ushr 24) and 0xFF).toByte(),
+            ((size ushr 16) and 0xFF).toByte(),
+            ((size ushr 8) and 0xFF).toByte(),
+            (size and 0xFF).toByte(),
+            type[0].code.toByte(),
+            type[1].code.toByte(),
+            type[2].code.toByte(),
+            type[3].code.toByte()
+        )
+
+        val ftyp = boxHeader(24L, "ftyp") + ByteArray(16)
+        val fastMoov = boxHeader(1024L, "moov")
+        val fastHeader = ftyp + fastMoov
+        val fastResult = TorrentEngine.inspectMp4ContainerLayout(fastHeader, fastHeader.size, 1_000_000_000L)
+        assertTrue(fastResult is TorrentEngine.Mp4ContainerLayout.MoovAtStart)
+        assertEquals(24L + 1024L, (fastResult as TorrentEngine.Mp4ContainerLayout.MoovAtStart).moovEndOffset)
+
+        val trailingMdatSize = 995_000_000L
+        val nonFastHeader = ftyp + boxHeader(trailingMdatSize, "mdat")
+        val nonFastResult = TorrentEngine.inspectMp4ContainerLayout(nonFastHeader, nonFastHeader.size, 1_000_000_000L)
+        assertTrue(nonFastResult is TorrentEngine.Mp4ContainerLayout.MoovAfterMdat)
+        assertEquals(
+            24L + trailingMdatSize,
+            (nonFastResult as TorrentEngine.Mp4ContainerLayout.MoovAfterMdat).moovStartOffset
+        )
+
+        val mkvHeader = byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte()) + ByteArray(20)
+        val mkvResult = TorrentEngine.inspectMp4ContainerLayout(mkvHeader, mkvHeader.size, 1_000_000_000L)
+        assertEquals(TorrentEngine.Mp4ContainerLayout.NotMp4OrUnknown, mkvResult)
+    }
 }

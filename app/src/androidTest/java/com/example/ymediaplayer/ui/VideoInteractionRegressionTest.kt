@@ -234,4 +234,23 @@ class VideoInteractionRegressionTest {
         main { assertFalse(VideoPlaybackManager.player!!.playWhenReady) }
     }
 
+    @Test fun topBarHasBackgroundPlayHeadphonesAndPlaylistInsideMoreMenu() {
+        main { VideoPlaybackManager.player!!.pause() }
+        rule.waitForIdle()
+        // Tap top bar Background Play headphone icon directly and verify it updates preference
+        rule.onNodeWithTag("video_top_bg_play").assertIsDisplayed()
+        val initialBg = AppPreferences(context).isBackgroundPlayEnabled()
+        rule.onNodeWithTag("video_top_bg_play").performClick()
+        rule.waitForIdle()
+        assertEquals(!initialBg, AppPreferences(context).isBackgroundPlayEnabled())
+
+        // Playlist option moved inside the 3-dots ("More") menu rather than top bar
+        rule.onNodeWithTag("video_more_playlist").assertDoesNotExist()
+        rule.onNodeWithContentDescription("More").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("video_more_playlist").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        rule.onAllNodesWithText("Playlist", substring = true)
+    }
+
 }

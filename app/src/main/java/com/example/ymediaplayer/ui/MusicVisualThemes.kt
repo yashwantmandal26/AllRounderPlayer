@@ -29,7 +29,8 @@ import kotlin.math.*
 internal fun MusicVisualTheme(
     style: String, song: MusicItem, progress: Float,
     phase: () -> Float, spin: () -> Float, energy: () -> Float,
-    bands: () -> FloatArray, waveform: () -> FloatArray
+    bands: () -> FloatArray, waveform: () -> FloatArray,
+    cardSize: androidx.compose.ui.unit.Dp = 286.dp
 ) {
     val c = LocalAppColors.current
     val accent = c.accentBlue
@@ -38,8 +39,9 @@ internal fun MusicVisualTheme(
     val ink = Color(0xFF101827)
     val foreground = if (c.isDark) Color.White else ink
     val rim = Brush.linearGradient(listOf(Color.White.copy(0.7f), accent.copy(0.2f), Color.White.copy(0.15f)))
-    val frame = RoundedCornerShape(28.dp)
-    Box(Modifier.size(320.dp, 290.dp), contentAlignment = Alignment.Center) {
+    val stageSize = if (style == "CARD") cardSize + 24.dp else 320.dp
+    val stageHeight = if (style == "CARD") cardSize + 24.dp else 290.dp
+    Box(Modifier.size(stageSize, stageHeight), contentAlignment = Alignment.Center) {
         when (style) {
             "CASSETTE" -> {
                 Column(Modifier.width(300.dp).height(198.dp)
@@ -97,26 +99,75 @@ internal fun MusicVisualTheme(
                 }
             }
             "CARD" -> {
-                Column(Modifier.width(248.dp).height(278.dp)
-                    .graphicsLayer {
-                        rotationY = sin(phase() * 0.65f) * 3f
-                        rotationZ = sin(phase() * 0.4f) * 0.6f
-                        translationY = sin(phase() * 0.75f) * 3.dp.toPx()
-                        cameraDistance = 20f * density
-                    }.shadow(18.dp, frame).clip(frame)
-                    .background((if(c.isDark) ink else Color.White).copy(0.65f))
-                    .border(1.dp, rim, frame).padding(10.dp)) {
-                    Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(20.dp))) {
-                        Album(song, Modifier.fillMaxSize())
-                        Canvas(Modifier.matchParentSize()) {
-                            val shift = sin(phase() * 0.6f) * size.width * 0.4f
-                            drawRect(Brush.linearGradient(listOf(Color.Transparent, Color.White.copy(0.16f), Color.Transparent),
-                                Offset(shift,0f), Offset(shift + size.width * 0.8f,size.height)))
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth().height(32.dp).padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("STUDIO", color = foreground.copy(0.65f), letterSpacing = 2.sp, fontSize = 8.sp, modifier = Modifier.weight(1f))
-                        MiniSpectrum(accent, bands, phase, Modifier.width(66.dp).height(18.dp))
+                val cardShape = RoundedCornerShape(24.dp)
+                val backCardShape = RoundedCornerShape(22.dp)
+                val rim3d = Brush.linearGradient(
+                    listOf(
+                        Color.White.copy(alpha = 0.55f),
+                        c.accentBlue.copy(alpha = 0.35f),
+                        c.accentGreen.copy(alpha = 0.35f),
+                        Color.Black.copy(alpha = 0.35f)
+                    )
+                )
+                Box(Modifier.size(cardSize + 24.dp), contentAlignment = Alignment.Center) {
+                    // Ambient radial glow behind the 3D card following app VIBGYOR color theme
+                    Box(
+                        Modifier
+                            .size(cardSize + 24.dp)
+                            .background(
+                                Brush.radialGradient(
+                                    listOf(
+                                        c.accentBlue.copy(alpha = 0.38f),
+                                        c.accentGreen.copy(alpha = 0.24f),
+                                        Color.Transparent
+                                    )
+                                ),
+                                CircleShape
+                            )
+                    )
+                    // 3D depth back-plate layer
+                    Box(
+                        Modifier
+                            .size(cardSize - 18.dp)
+                            .offset(y = 11.dp)
+                            .clip(backCardShape)
+                            .background(Color(0xFF141826).copy(alpha = 0.55f))
+                            .border(1.dp, Color.White.copy(alpha = 0.10f), backCardShape)
+                    )
+                    // Main big HD 3D square album card
+                    Box(
+                        Modifier
+                            .size(cardSize)
+                            .graphicsLayer {
+                                cameraDistance = 14f * density
+                                shadowElevation = 28.dp.toPx()
+                                shape = cardShape
+                                clip = false
+                            }
+                            .shadow(
+                                elevation = 28.dp,
+                                shape = cardShape,
+                                ambientColor = c.accentBlue.copy(alpha = 0.52f),
+                                spotColor = c.accentGreen.copy(alpha = 0.45f)
+                            )
+                            .clip(cardShape)
+                            .border(1.5.dp, rim3d, cardShape)
+                    ) {
+                        Album(song, Modifier.fillMaxSize(), highQuality = true)
+                        // Subtle top-left 3D glass sheen highlight
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .fillMaxHeight(0.32f)
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            Color.White.copy(alpha = 0.14f),
+                                            Color.Transparent
+                                        )
+                                    )
+                                )
+                        )
                     }
                 }
             }
@@ -209,8 +260,8 @@ internal fun MusicVisualTheme(
 }
 
 @Composable
-private fun Album(song: MusicItem, modifier: Modifier) {
-    MusicAlbumArtImage(song.albumArtUri, modifier, seedText = song.title + song.artist)
+private fun Album(song: MusicItem, modifier: Modifier, highQuality: Boolean = false) {
+    MusicAlbumArtImage(song.albumArtUri, modifier, seedText = song.title + song.artist, highQuality = highQuality)
 }
 
 @Composable
@@ -230,16 +281,40 @@ private fun MiniSpectrum(color: Color, bands: () -> FloatArray, clock: () -> Flo
 @Composable
 internal fun VinylRecordHighlights(spin: () -> Float, modifier: Modifier = Modifier) {
     Canvas(modifier) {
-        val r = size.minDimension/2
-        repeat(44) { i ->
-            drawCircle(Color.White.copy(if (i % 4 == 0) 0.075f else 0.032f),
-                r * (0.53f + i * 0.0102f), style = Stroke(0.45.dp.toPx()))
+        val r = size.minDimension / 2f
+        // Realistic micro-grooves spanning the outer vinyl ring around the enlarged center label
+        repeat(38) { i ->
+            drawCircle(
+                Color.White.copy(if (i % 4 == 0) 0.08f else 0.032f),
+                r * (0.58f + i * 0.0098f),
+                style = Stroke(0.48.dp.toPx())
+            )
         }
-        drawCircle(Color(0xFF9DA9BA).copy(0.42f), r - 1.dp.toPx(), style = Stroke(1.dp.toPx()))
-        rotate(spin()*0.08f) {
-            drawArc(Brush.sweepGradient(listOf(Color.Transparent,Color.White.copy(0.16f),Color.Transparent,Color.White.copy(0.04f),Color.Transparent)),
-                0f,360f,false, style=Stroke(1.5.dp.toPx()))
-            drawArc(Color.White.copy(0.065f),218f,58f,false,Offset(r*0.08f,r*0.08f),Size(r*1.84f,r*1.84f),style=Stroke(r*0.25f))
+        // Technics-style DJ strobe calibration dots spinning with the platter rim
+        rotate(spin()) {
+            val dotRadius = r * 0.972f
+            val dotCount = 36
+            for (d in 0 until dotCount) {
+                val angle = (d * 2.0 * PI / dotCount).toFloat()
+                val p = Offset(center.x + cos(angle) * dotRadius, center.y + sin(angle) * dotRadius)
+                drawCircle(
+                    color = Color.White.copy(alpha = if (d % 3 == 0) 0.48f else 0.20f),
+                    radius = if (d % 3 == 0) 1.7.dp.toPx() else 1.05.dp.toPx(),
+                    center = p
+                )
+            }
+        }
+        drawCircle(Color(0xFF9DA9BA).copy(0.48f), r - 1.dp.toPx(), style = Stroke(1.2.dp.toPx()))
+        rotate(spin() * 0.08f) {
+            drawArc(
+                Brush.sweepGradient(listOf(Color.Transparent, Color.White.copy(0.18f), Color.Transparent, Color.White.copy(0.05f), Color.Transparent)),
+                0f, 360f, false, style = Stroke(1.5.dp.toPx())
+            )
+            drawArc(
+                Color.White.copy(0.075f), 218f, 58f, false,
+                Offset(r * 0.08f, r * 0.08f), Size(r * 1.84f, r * 1.84f),
+                style = Stroke(r * 0.22f)
+            )
         }
     }
 }

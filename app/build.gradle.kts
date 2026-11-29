@@ -22,8 +22,8 @@ android {
         applicationId = "com.example.ymediaplayer"
         minSdk = 24
         targetSdk = 37
-        versionCode = 43
-        versionName = "2.8.3"
+        versionCode = 44
+        versionName = "3.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -109,6 +109,7 @@ dependencies {
   implementation(libs.androidx.media3.effect)
   implementation(libs.androidx.media3.ui)
   implementation(libs.androidx.media3.session)
+  implementation(libs.androidx.media3.datasource.okhttp)
   implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
   // Native compatibility backend for uncommon codecs and recoverable damaged media.
   implementation(libs.libvlc.all)
@@ -120,6 +121,14 @@ dependencies {
   implementation(libs.okhttp)
   implementation(libs.okhttp.dnsoverhttps)
   implementation(libs.kotlinx.serialization.json)
+  implementation(libs.ktor.client.core)
+  implementation(libs.ktor.client.okhttp)
+  implementation(libs.ktor.client.content.negotiation)
+  implementation(libs.ktor.serialization.kotlinx.json)
+
+  // Official Online Music Extraction (YouTube Music InnertubeX + NewPipeExtractor)
+  implementation(libs.innertubex.android)
+  implementation(libs.newpipe.extractor)
 
   // Torrent Engine (libtorrent4j)
   implementation(libs.libtorrent4j.core)

@@ -53,9 +53,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
@@ -75,9 +79,17 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -101,7 +113,12 @@ import com.example.ymediaplayer.data.AppPreferences
 import com.example.ymediaplayer.data.MusicItem
 import com.example.ymediaplayer.data.MusicRepository
 import com.example.ymediaplayer.data.OnlineMusicRepository
-import com.example.ymediaplayer.data.OnlineMusicFeed
+import com.example.ymediaplayer.data.online.OnlineChartWindow
+import com.example.ymediaplayer.data.online.OnlineCollection
+import com.example.ymediaplayer.data.online.OnlineLanguage
+import com.example.ymediaplayer.data.online.OnlineMusicSource
+import com.example.ymediaplayer.data.online.OnlineSearchTab
+import com.example.ymediaplayer.data.online.OnlineVibeFilter
 import com.example.ymediaplayer.service.MusicService
 import com.example.ymediaplayer.player.LrclibLyricsManager
 import com.example.ymediaplayer.player.SongLyrics
@@ -111,6 +128,7 @@ import com.example.ymediaplayer.util.OfflineArtistAvatarCache
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -133,40 +151,6 @@ val defaultEqPresets = listOf(
 )
 
 private data class MusicSortOption(val id: String, val label: String, val icon: ImageVector)
-
-private data class OnlineMusicCategory(
-    val id: String,
-    val label: String,
-    val subtitle: String,
-    val icon: ImageVector,
-    val query: String = "",
-    val genre: String? = null,
-    val feed: OnlineMusicFeed = OnlineMusicFeed.SEARCH_POPULAR
-)
-
-private val onlineMusicCategories = listOf(
-    OnlineMusicCategory("TRENDING", "Trending", "Popular now", Icons.Rounded.Whatshot, feed = OnlineMusicFeed.TRENDING),
-    OnlineMusicCategory("INDIA", "Trending India", "Indian search trends", Icons.Rounded.Flag, query = "Indian"),
-    OnlineMusicCategory("HINDI", "Hindi / हिंदी", "Hindi tracks", Icons.Rounded.Language, query = "Hindi"),
-    OnlineMusicCategory("ENGLISH", "English", "English tracks", Icons.Rounded.Language, query = "English"),
-    OnlineMusicCategory("BOLLYWOOD", "Bollywood", "Film & remix", Icons.Rounded.Movie, query = "Bollywood"),
-    OnlineMusicCategory("PUNJABI", "Punjabi / ਪੰਜਾਬੀ", "Punjabi tracks", Icons.Rounded.MusicNote, query = "Punjabi"),
-    OnlineMusicCategory("TAMIL", "Tamil / தமிழ்", "Tamil tracks", Icons.Rounded.MusicNote, query = "Tamil"),
-    OnlineMusicCategory("TELUGU", "Telugu / తెలుగు", "Telugu tracks", Icons.Rounded.MusicNote, query = "Telugu"),
-    OnlineMusicCategory("MALAYALAM", "Malayalam / മലയാളം", "Malayalam tracks", Icons.Rounded.MusicNote, query = "Malayalam"),
-    OnlineMusicCategory("BENGALI", "Bengali / বাংলা", "Bengali tracks", Icons.Rounded.MusicNote, query = "Bengali"),
-    OnlineMusicCategory("MARATHI", "Marathi / मराठी", "Marathi tracks", Icons.Rounded.MusicNote, query = "Marathi"),
-    OnlineMusicCategory("DEVOTIONAL", "Devotional", "Spiritual music", Icons.Rounded.SelfImprovement, genre = "Devotional", feed = OnlineMusicFeed.TRENDING),
-    OnlineMusicCategory("CLASSICAL", "Indian Classical", "Classical search", Icons.Rounded.Piano, query = "Indian classical"),
-    OnlineMusicCategory("ROMANTIC", "Romantic", "Love songs", Icons.Rounded.Favorite, query = "Romantic"),
-    OnlineMusicCategory("INSTRUMENTAL", "Instrumental", "Instrumental music", Icons.Rounded.Piano, query = "Instrumental"),
-    OnlineMusicCategory("LOFI", "Lo-Fi / Chill", "Focus & chill", Icons.Rounded.Headphones, genre = "Lo-Fi", feed = OnlineMusicFeed.TRENDING),
-    OnlineMusicCategory("POP", "Pop", "Pop music", Icons.Rounded.Star, genre = "Pop", feed = OnlineMusicFeed.TRENDING),
-    OnlineMusicCategory("HIPHOP", "Hip-Hop", "Rap & hip-hop", Icons.Rounded.Mic, genre = "Hip-Hop/Rap", feed = OnlineMusicFeed.TRENDING),
-    OnlineMusicCategory("ELECTRONIC", "Electronic", "Electronic music", Icons.Rounded.Bolt, genre = "Electronic", feed = OnlineMusicFeed.TRENDING),
-    OnlineMusicCategory("JAZZ", "Jazz", "Jazz music", Icons.Rounded.GraphicEq, genre = "Jazz", feed = OnlineMusicFeed.TRENDING),
-    OnlineMusicCategory("NEW", "New Releases", "Fresh uploads", Icons.Rounded.NewReleases, feed = OnlineMusicFeed.LATEST)
-)
 
 private val allMusicSortOptions = listOf(
     MusicSortOption("TITLE", "Title (A to Z)", Icons.Rounded.SortByAlpha),
@@ -264,9 +248,9 @@ enum class MusicSoundMode(
 ) {
     ORIGINAL(
         id = "ORIGINAL",
-        displayName = "Original",
-        shortName = "Original",
-        description = "Unprocessed audio, exactly as recorded",
+        displayName = "Normal",
+        shortName = "Normal",
+        description = "Original audio, unprocessed exactly as recorded",
         bands = listOf(0.0f, 0.0f, 0.0f, 0.0f, 0.0f),
         bassBoost = 0.0f,
         virtualizer = 0.0f,
@@ -311,7 +295,7 @@ enum class MusicSoundMode(
     companion object {
         fun fromId(id: String?): MusicSoundMode {
             return when (id?.uppercase()) {
-                "BALANCED" -> ORIGINAL
+                "BALANCED", "NORMAL", "ORIGINAL" -> ORIGINAL
                 "SPATIAL_3D" -> LIVE_STAGE
                 else -> entries.find { it.id.equals(id, ignoreCase = true) } ?: ORIGINAL
             }
@@ -361,7 +345,9 @@ fun MusicScreen(
     hasMediaPermission: Boolean = true,
     onRequestPermission: () -> Unit = {},
     showFloatingMiniPlayer: Boolean = false,
-    isTabSelected: Boolean = true
+    isTabSelected: Boolean = true,
+    showOnlineMusicBadge: Boolean = false,
+    onOnlineMusicViewed: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val view = androidx.compose.ui.platform.LocalView.current
@@ -371,14 +357,37 @@ fun MusicScreen(
     val appPreferences = remember { AppPreferences(context) }
     val coroutineScope = rememberCoroutineScope()
 
-    var musicMode by remember { mutableStateOf("OFFLINE") }
+    var musicMode by remember { mutableStateOf(appPreferences.getMusicSourceMode()) }
+    LaunchedEffect(isTabSelected, musicMode, showOnlineMusicBadge) {
+        if (isTabSelected && musicMode == "ONLINE" && showOnlineMusicBadge) {
+            onOnlineMusicViewed()
+        }
+    }
     var onlineSongs by remember { mutableStateOf<List<MusicItem>>(emptyList()) }
+    var onlineCollections by remember { mutableStateOf<List<OnlineCollection>>(emptyList()) }
+    var selectedOnlineCollection by remember { mutableStateOf<OnlineCollection?>(null) }
+    var onlineCollectionSongs by remember { mutableStateOf<List<MusicItem>>(emptyList()) }
+    var isOnlineCollectionLoading by remember { mutableStateOf(false) }
+    var onlineCollectionError by remember { mutableStateOf<String?>(null) }
+    var onlineCollectionReloadNonce by remember { mutableIntStateOf(0) }
     var isOnlineLoading by remember { mutableStateOf(false) }
     var onlineError by remember { mutableStateOf<String?>(null) }
     var onlineReloadNonce by remember { mutableIntStateOf(0) }
-    var selectedOnlineCategoryId by remember { mutableStateOf("TRENDING") }
-    val selectedOnlineCategory = onlineMusicCategories.firstOrNull { it.id == selectedOnlineCategoryId }
-        ?: onlineMusicCategories.first()
+    var lastDebouncedSearchQuery by remember { mutableStateOf("") }
+    var selectedOnlineSource by remember { mutableStateOf(OnlineMusicSource.JIOSAAVN) }
+    var selectedOnlineSection by remember { mutableStateOf(OnlineLibrarySection.DISCOVER) }
+    var onlineHistorySongs by remember { mutableStateOf(appPreferences.getOnlinePlayedHistory()) }
+    var onlineFavoriteSongs by remember { mutableStateOf(appPreferences.getOnlineFavoriteSongs()) }
+    val onlineFavoriteUris = remember(onlineFavoriteSongs) {
+        onlineFavoriteSongs.mapTo(HashSet()) { it.uri.toString() }
+    }
+    var selectedOnlineVibe by remember { mutableStateOf(OnlineVibeFilter.TRENDING) }
+    var selectedOnlineLanguage by remember { mutableStateOf(OnlineLanguage.ALL) }
+    var selectedOnlineWindow by remember { mutableStateOf(OnlineChartWindow.DAY) }
+    var selectedOnlineSearchTab by remember { mutableStateOf(OnlineSearchTab.SONGS) }
+    var onlineSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+    var onlineRecentSearches by remember { mutableStateOf(appPreferences.getOnlineRecentSearches()) }
+    var onlineSongForOptions by remember { mutableStateOf<MusicItem?>(null) }
 
     var allSongs by remember { mutableStateOf<List<MusicItem>>(MusicRepository.getCachedMusic() ?: emptyList()) }
     var isLoading by remember { mutableStateOf(MusicRepository.getCachedMusic() == null) }
@@ -440,14 +449,37 @@ fun MusicScreen(
     // Playback modes
     val isShuffle by remember { MusicService.shuffleEnabled }
     val repeatMode by remember { MusicService.repeatMode } // 0: OFF, 1: ONE, 2: ALL
-    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
 
-    // Customization State - Vinyl Disc is the default visual artwork style
+    // Keep three focused player designs. Existing saved styles are migrated below.
     var artworkStyle by remember {
-        val saved = appPreferences.getMusicArtworkStyle()
-        mutableStateOf(if (saved.isBlank() || saved.equals("CARD", ignoreCase = true)) "VINYL" else saved)
+        val saved = appPreferences.getMusicArtworkStyle().uppercase()
+        val normalized = when (saved) {
+            "VINYL", "CARD", "SONIC_REACTOR" -> saved
+            "WAVE" -> "SONIC_REACTOR"
+            else -> "CARD"
+        }
+        mutableStateOf(normalized)
     }
     var favorites by remember { mutableStateOf(appPreferences.getMusicFavorites()) }
+    fun isSongFavorite(song: MusicItem): Boolean {
+        val key = song.uri.toString()
+        return if (com.example.ymediaplayer.data.OnlineTrackStoreCodec.isOnlineTrackUriString(key)) {
+            onlineFavoriteUris.contains(key)
+        } else {
+            favorites.contains(key)
+        }
+    }
+
+    fun toggleSongFavorite(song: MusicItem) {
+        val key = song.uri.toString()
+        if (com.example.ymediaplayer.data.OnlineTrackStoreCodec.isOnlineTrackUriString(key)) {
+            appPreferences.toggleOnlineFavorite(song)
+            onlineFavoriteSongs = appPreferences.getOnlineFavoriteSongs()
+        } else {
+            appPreferences.toggleMusicFavorite(key)
+            favorites = appPreferences.getMusicFavorites()
+        }
+    }
 
     // Library Filtering & Search
     var searchQuery by remember { mutableStateOf("") }
@@ -460,26 +492,86 @@ fun MusicScreen(
         }
     }
 
-    // Search the public Audius catalog only while Online mode is selected.
-    // The small debounce prevents a request for every keystroke.
-    LaunchedEffect(musicMode, searchQuery, selectedOnlineCategoryId, onlineReloadNonce) {
+    LaunchedEffect(musicMode, searchQuery, isSearching) {
+        if (musicMode != "ONLINE" || !isSearching || searchQuery.trim().length < 2) {
+            onlineSuggestions = emptyList()
+            return@LaunchedEffect
+        }
+        delay(220L)
+        onlineSuggestions = onlineRepository.getSearchSuggestions(searchQuery)
+    }
+
+    LaunchedEffect(
+        musicMode,
+        searchQuery,
+        selectedOnlineSource,
+        selectedOnlineVibe,
+        selectedOnlineLanguage,
+        selectedOnlineWindow,
+        selectedOnlineSearchTab,
+        onlineReloadNonce
+    ) {
         if (musicMode != "ONLINE") return@LaunchedEffect
-        if (searchQuery.isNotBlank()) delay(350L)
+        selectedOnlineCollection = null
+        onlineCollectionSongs = emptyList()
+        onlineCollectionError = null
+        val trimmedQuery = searchQuery.trim()
         isOnlineLoading = true
         onlineError = null
-        val category = onlineMusicCategories.firstOrNull { it.id == selectedOnlineCategoryId }
-            ?: onlineMusicCategories.first()
-        val isSearch = searchQuery.isNotBlank()
-        onlineRepository.getTracks(
-            query = if (isSearch) searchQuery else category.query,
-            genre = if (isSearch) null else category.genre,
-            feed = if (isSearch) OnlineMusicFeed.SEARCH_POPULAR else category.feed
-        ).fold(
-            onSuccess = { tracks -> onlineSongs = tracks },
-            onFailure = { error -> onlineError = error.message ?: "Could not load online music" }
-        )
+        if (trimmedQuery.isNotBlank()) {
+            if (selectedOnlineSearchTab == OnlineSearchTab.SONGS) {
+                onlineCollections = emptyList()
+            } else {
+                onlineSongs = emptyList()
+            }
+            if (lastDebouncedSearchQuery != trimmedQuery) {
+                delay(350L)
+                lastDebouncedSearchQuery = trimmedQuery
+            }
+            if (selectedOnlineSearchTab == OnlineSearchTab.SONGS) {
+                onlineRepository.searchSongs(selectedOnlineSource, trimmedQuery).fold(
+                    onSuccess = { tracks -> onlineSongs = tracks },
+                    onFailure = { error -> onlineError = error.message ?: "Could not search online songs" }
+                )
+            } else {
+                onlineRepository.searchCollections(selectedOnlineSource, trimmedQuery, selectedOnlineSearchTab).fold(
+                    onSuccess = { cols -> onlineCollections = cols },
+                    onFailure = { error -> onlineError = error.message ?: "Could not search ${selectedOnlineSearchTab.label.lowercase()}" }
+                )
+            }
+            if (trimmedQuery.length >= 2) {
+                delay(450L)
+                appPreferences.addOnlineRecentSearch(trimmedQuery)
+                onlineRecentSearches = appPreferences.getOnlineRecentSearches()
+            }
+        } else {
+            lastDebouncedSearchQuery = ""
+            onlineCollections = emptyList()
+            onlineRepository.getDiscoveryTracks(
+                source = selectedOnlineSource,
+                vibe = selectedOnlineVibe,
+                language = selectedOnlineLanguage,
+                window = selectedOnlineWindow
+            ).fold(
+                onSuccess = { tracks -> onlineSongs = tracks },
+                onFailure = { error -> onlineError = error.message ?: "Could not load online music" }
+            )
+        }
         isOnlineLoading = false
     }
+
+    LaunchedEffect(selectedOnlineCollection, onlineCollectionReloadNonce) {
+        val col = selectedOnlineCollection ?: return@LaunchedEffect
+        isOnlineCollectionLoading = true
+        onlineCollectionError = null
+        onlineCollectionSongs = emptyList()
+        onlineRepository.getCollectionTracks(col).fold(
+            onSuccess = { tracks -> onlineCollectionSongs = tracks },
+            onFailure = { error -> onlineCollectionError = error.message ?: "Could not load ${col.title}" }
+        )
+        isOnlineCollectionLoading = false
+    }
+
     var selectedCategory by remember { mutableStateOf("Explore") } // Default to Explore screen on music open
     var selectedArtist by remember { mutableStateOf<String?>(null) }
     var selectedAlbum by remember { mutableStateOf<Long?>(null) }
@@ -498,8 +590,12 @@ fun MusicScreen(
     var showAllMusicSortMenu by remember { mutableStateOf(false) }
 
     // Handle back button when searching or viewing an artist, album, or playlist drilldown
-    BackHandler(enabled = isSearching || searchQuery.isNotEmpty() || selectedArtist != null || selectedAlbum != null || selectedPlaylist != null) {
-        if (selectedArtist != null) {
+    BackHandler(enabled = selectedOnlineCollection != null || isSearching || searchQuery.isNotEmpty() || selectedArtist != null || selectedAlbum != null || selectedPlaylist != null) {
+        if (selectedOnlineCollection != null) {
+            selectedOnlineCollection = null
+            onlineCollectionSongs = emptyList()
+            onlineCollectionError = null
+        } else if (selectedArtist != null) {
             selectedArtist = null
         } else if (selectedAlbum != null) {
             selectedAlbum = null
@@ -516,7 +612,6 @@ fun MusicScreen(
     var showVisualStyleDialog by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showSleepDialog by remember { mutableStateOf(false) }
-    var showSpeedDialog by remember { mutableStateOf(false) }
     var showSongInfoDialog by remember { mutableStateOf(false) }
     var songInfoTarget by remember { mutableStateOf<MusicItem?>(null) }
 
@@ -567,14 +662,6 @@ fun MusicScreen(
         MusicService.setEqEnabled(context, enabled)
     }
 
-    // Inform parent of full screen state so floating pill navigation hides
-    LaunchedEffect(showFullScreenPlayer) {
-        if (showFullScreenPlayer && currentlyPlaying == null) {
-            currentlyPlaying = MusicService.currentMusicItem.value
-        }
-        onFullScreenChanged(showFullScreenPlayer)
-    }
-
     // Handle back button when full screen player is open
     BackHandler(enabled = showFullScreenPlayer) {
         showFullScreenPlayer = false
@@ -593,14 +680,37 @@ fun MusicScreen(
     }
 
     // Periodic position update (supports both ExoPlayer and LibVLC compatibility engine)
-    LaunchedEffect(mediaController) {
-        while (true) {
+    LaunchedEffect(mediaController, showFullScreenPlayer) {
+        while (isActive) {
             val usingFallback = MusicService.isUsingFallbackEngine.value
-            val playing = if (usingFallback) MusicService.isMusicPlaying.value else (mediaController?.isPlaying == true)
-            isPlaying = playing
-            currentPosition = if (usingFallback) MusicService.getPlaybackPositionMs() else (mediaController?.currentPosition ?: 0L)
-            duration = if (usingFallback) MusicService.getPlaybackDurationMs() else (mediaController?.duration ?: 0L).coerceAtLeast(0L)
-            delay(if (playing) 250L else 1000L)
+            val playing = if (usingFallback) {
+                MusicService.isMusicPlaying.value
+            } else {
+                mediaController?.isPlaying ?: (MusicService.playerInstance?.isPlaying == true)
+            }
+            val rawPosition = if (usingFallback) {
+                MusicService.getPlaybackPositionMs()
+            } else {
+                (mediaController?.currentPosition ?: 0L).coerceAtLeast(0L)
+            }
+            val nextPosition = if (showFullScreenPlayer) rawPosition else (rawPosition / 500L) * 500L
+            val nextDuration = if (usingFallback) {
+                MusicService.getPlaybackDurationMs().coerceAtLeast(0L)
+            } else {
+                (mediaController?.duration ?: 0L).coerceAtLeast(0L)
+            }
+
+            if (isPlaying != playing) isPlaying = playing
+            if (currentPosition != nextPosition) currentPosition = nextPosition
+            if (duration != nextDuration) duration = nextDuration
+
+            delay(
+                when {
+                    playing && showFullScreenPlayer -> 250L
+                    playing -> 750L
+                    else -> 1500L
+                }
+            )
         }
     }
 
@@ -618,6 +728,10 @@ fun MusicScreen(
         MusicService.currentPlaylist = queue.ifEmpty { listOf(song) }
         MusicService.currentSongIndex = MusicService.currentPlaylist.indexOfFirst { it.uri == song.uri }
         currentlyPlaying = song
+        if (com.example.ymediaplayer.data.OnlineTrackStoreCodec.isOnlineTrackUriString(song.uri.toString())) {
+            appPreferences.recordOnlineSongPlayed(song)
+            onlineHistorySongs = appPreferences.getOnlinePlayedHistory()
+        }
         MusicService.playSong(song)
 
     }
@@ -659,7 +773,21 @@ fun MusicScreen(
         onCancelled = { songPendingDelete = null }
     )
 
-    // Initial load
+    val songDownloads by com.example.ymediaplayer.data.online.OnlineMusicDownloader.downloads.collectAsState()
+    val completedDownloadRev by com.example.ymediaplayer.data.online.OnlineMusicDownloader.completedRevision.collectAsState()
+
+    val triggerSongDownload: (MusicItem) -> Unit = { target ->
+        view.performHaptic(HapticType.LIGHT)
+        showInstantHud(Icons.Rounded.Download, "Downloading Song", "${target.title} → AllRounderPlayer/Offline Music", c.accentBlue)
+        com.example.ymediaplayer.data.online.OnlineMusicDownloader.enqueueDownload(context, target) { ok, message ->
+            android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
+            if (ok) {
+                showInstantHud(Icons.Rounded.DownloadDone, "Downloaded", "${target.title} saved to Offline Music", c.accentGreen)
+            }
+        }
+    }
+
+    // Initial load & refresh on offline download completion
     LaunchedEffect(Unit) {
         val songs = repository.getMusicFiles()
         allSongs = songs
@@ -667,6 +795,11 @@ fun MusicScreen(
         if (MusicService.currentPlaylist.isEmpty()) MusicService.currentPlaylist = songs
         if (currentlyPlaying == null && MusicService.currentMusicItem.value != null) {
             currentlyPlaying = MusicService.currentMusicItem.value
+        }
+    }
+    LaunchedEffect(completedDownloadRev) {
+        if (completedDownloadRev > 0L) {
+            allSongs = repository.getMusicFiles(forceRefresh = true)
         }
     }
 
@@ -678,6 +811,16 @@ fun MusicScreen(
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlayingState: Boolean) {
                 isPlaying = isPlayingState
+            }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (!MusicService.isUsingFallbackEngine.value) {
+                    isPlaying = mediaController?.isPlaying == true
+                }
+            }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!MusicService.isUsingFallbackEngine.value) {
+                    isPlaying = mediaController?.isPlaying == true
+                }
             }
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 if (mediaItem != null) {
@@ -739,12 +882,18 @@ fun MusicScreen(
     }
 
     // ─── Sync now-playing state to MusicService companion so Video tab can show indicator & controls ───
-    LaunchedEffect(currentlyPlaying, isPlaying, allSongs) {
+    LaunchedEffect(currentlyPlaying, isPlaying, allSongs, mediaController) {
         if (MusicService.isMiniPlayerDismissed.value) {
             MusicService.isMusicPlaying.value = false
             return@LaunchedEffect
         }
-        MusicService.isMusicPlaying.value = isPlaying && currentlyPlaying != null
+        val controller = mediaController
+        val resolvedPlaying = if (MusicService.isUsingFallbackEngine.value) {
+            MusicService.isMusicPlaying.value
+        } else {
+            controller?.isPlaying ?: MusicService.playerInstance?.isPlaying ?: isPlaying
+        }
+        MusicService.isMusicPlaying.value = resolvedPlaying && currentlyPlaying != null
         val song = currentlyPlaying
         if (song != null) {
             MusicService.currentMusicItem.value = song
@@ -780,6 +929,12 @@ fun MusicScreen(
             currentlyPlaying = null
         } else if (currentlyPlaying?.id != serviceCurrentSong?.id) {
             currentlyPlaying = serviceCurrentSong
+            serviceCurrentSong?.let { active ->
+                if (com.example.ymediaplayer.data.OnlineTrackStoreCodec.isOnlineTrackUriString(active.uri.toString())) {
+                    appPreferences.recordOnlineSongPlayed(active)
+                    onlineHistorySongs = appPreferences.getOnlinePlayedHistory()
+                }
+            }
         }
     }
 
@@ -941,6 +1096,49 @@ fun MusicScreen(
         }
     }
 
+    // Hoisted scroll states so opening Artist/Album/Playlist/Collection/Search keeps exact scroll on Back
+    val exploreListState = rememberLazyListState()
+    val recentListState = rememberLazyListState()
+    val tracksListState = rememberLazyListState()
+    val recordingsListState = rememberLazyListState()
+    val ringtonesListState = rememberLazyListState()
+    val artistsListState = rememberLazyListState()
+    val albumsListState = rememberLazyListState()
+    val favoritesListState = rememberLazyListState()
+    val playlistsListState = rememberLazyListState()
+    val offlineSearchListState = rememberLazyListState()
+    val onlineFeedListState = rememberLazyListState()
+    val onlineHistoryListState = rememberLazyListState()
+    val onlineFavoritesListState = rememberLazyListState()
+    val onlineSearchListState = rememberLazyListState()
+    val onlineCollectionListState = rememberLazyListState()
+
+    val headerScrollHolder = remember {
+        object {
+            var maxHeightPx: Int = 0
+        }
+    }
+    var headerOffsetPx by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(musicMode, selectedArtist, selectedAlbum, selectedOnlineCollection, selectedCategory, selectedOnlineSection, selectedOnlineSearchTab) {
+        headerOffsetPx = 0f
+    }
+    val musicHeaderNestedScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val maxHide = headerScrollHolder.maxHeightPx.toFloat()
+                if (maxHide <= 0f || source != NestedScrollSource.UserInput) return Offset.Zero
+                val dy = available.y
+                val current = headerOffsetPx.coerceIn(-maxHide, 0f)
+                if ((dy < 0f && current > -maxHide) || (dy > 0f && current < 0f)) {
+                    val next = (current + dy).coerceIn(-maxHide, 0f)
+                    headerOffsetPx = next
+                    return Offset(0f, next - current)
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             // ─── Top Bar & Navigation ───────────────────────────────────────
@@ -987,7 +1185,21 @@ fun MusicScreen(
                     }
                 }
             } else {
-                // Standard Online Top Bar with Full-Width Search (Just like Video mode)
+                Column(
+                    modifier = Modifier
+                        .clipToBounds()
+                        .layout { measurable, constraints ->
+                            val placeable = measurable.measure(constraints)
+                            val fullH = placeable.height
+                            headerScrollHolder.maxHeightPx = fullH
+                            val offsetInt = headerOffsetPx.roundToInt().coerceIn(-fullH, 0)
+                            val visibleH = (fullH + offsetInt).coerceAtLeast(0)
+                            layout(placeable.width, visibleH) {
+                                placeable.placeRelative(0, offsetInt)
+                            }
+                        }
+                ) {
+                        // Standard Online Top Bar with Full-Width Search (Just like Video mode)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1043,8 +1255,8 @@ fun MusicScreen(
                     }
                 }
 
-                // Library source toggle. Offline is the device MediaStore;
-                // Online is a searchable, creator-published Audius catalog.
+                // Library source toggle. Online (YouTube Music & JioSaavn) comes first by default,
+                // while remembering whichever section the user last visited.
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1056,8 +1268,8 @@ fun MusicScreen(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     listOf(
-                        Triple("OFFLINE", "Offline", Icons.Rounded.DownloadForOffline),
-                        Triple("ONLINE", "Online", Icons.Rounded.Cloud)
+                        Triple("ONLINE", "Online", Icons.Rounded.Cloud),
+                        Triple("OFFLINE", "Offline", Icons.Rounded.DownloadForOffline)
                     ).forEach { (mode, label, icon) ->
                         val selected = musicMode == mode
                         Row(
@@ -1065,8 +1277,16 @@ fun MusicScreen(
                                 .weight(1f)
                                 .clip(RoundedCornerShape(11.dp))
                                 .background(if (selected) c.accentBlue else Color.Transparent)
+                                .holdActionHint {
+                                    if (mode == "ONLINE") {
+                                        if (selected) "Online music streaming is active" else "Switch to Online JioSaavn & YT Music"
+                                    } else {
+                                        if (selected) "Offline device music is active" else "Switch to Offline songs on your phone"
+                                    }
+                                }
                                 .clickable {
                                     musicMode = mode
+                                    appPreferences.setMusicSourceMode(mode)
                                     selectedCategory = "Explore"
                                     if (mode == "OFFLINE") onlineError = null
                                 }
@@ -1074,48 +1294,68 @@ fun MusicScreen(
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp), tint = if (selected) c.onAccent else c.textSecondary)
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp), tint = if (selected) c.onAccent else c.textSecondary)
+                                if (mode == "ONLINE" && showOnlineMusicBadge && !selected) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .offset(x = 3.dp, y = (-2).dp)
+                                            .size(6.5.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFFFF2D55))
+                                            .border(0.8.dp, c.cardBg, CircleShape)
+                                    )
+                                }
+                            }
                             Spacer(Modifier.width(6.dp))
                             Text(label, color = if (selected) c.onAccent else c.textPrimary, fontSize = 13.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
                         }
                     }
                 }
 
-                // Online discovery categories. The row is intentionally scrollable
-                // so regional languages and genre options remain one tap away.
-                if (musicMode == "ONLINE" && !isSearching && searchQuery.isEmpty()) {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(onlineMusicCategories, key = { it.id }) { category ->
-                            val selected = selectedOnlineCategoryId == category.id
-                            val shape = RoundedCornerShape(16.dp)
-                            Row(
-                                modifier = Modifier
-                                    .clip(shape)
-                                    .background(if (selected) c.accentBlue else c.cardBgElevated)
-                                    .border(1.dp, if (selected) c.accentBlue else c.glassBorder, shape)
-                                    .clickable { selectedOnlineCategoryId = category.id }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    category.icon,
-                                    contentDescription = category.subtitle,
-                                    tint = if (selected) c.onAccent else c.textSecondary,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    category.label,
-                                    color = if (selected) c.onAccent else c.textPrimary,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1
-                                )
+                if (musicMode == "ONLINE" && selectedOnlineCollection == null) {
+                    OnlineSourceToggleRow(
+                        selectedSource = selectedOnlineSource,
+                        onSelect = { src ->
+                            selectedOnlineSection = OnlineLibrarySection.DISCOVER
+                            if (selectedOnlineSource != src) {
+                                selectedOnlineSource = src
+                                onlineSongs = emptyList()
+                                onlineCollections = emptyList()
+                                onlineError = null
                             }
                         }
+                    )
+                    if (isSearching || searchQuery.isNotBlank()) {
+                        OnlineSearchControls(
+                            selectedTab = selectedOnlineSearchTab,
+                            suggestions = onlineSuggestions,
+                            recentSearches = onlineRecentSearches,
+                            searchQuery = searchQuery,
+                            onSelectTab = { selectedOnlineSearchTab = it },
+                            onPickQuery = { picked ->
+                                searchQuery = picked
+                                isSearching = true
+                            },
+                            onClearRecent = {
+                                appPreferences.clearOnlineRecentSearches()
+                                onlineRecentSearches = emptyList()
+                            }
+                        )
+                    } else {
+                        OnlineFilterControls(
+                            selectedSection = selectedOnlineSection,
+                            historyCount = onlineHistorySongs.size,
+                            favoritesCount = onlineFavoriteSongs.size,
+                            selectedVibe = selectedOnlineVibe,
+                            selectedLanguage = selectedOnlineLanguage,
+                            selectedWindow = selectedOnlineWindow,
+                            onSelectSection = { selectedOnlineSection = it },
+                            onSelectVibe = { selectedOnlineVibe = it },
+                            onSelectLanguage = { selectedOnlineLanguage = it },
+                            onSelectWindow = { selectedOnlineWindow = it }
+                        )
                     }
                 }
 
@@ -1173,7 +1413,11 @@ fun MusicScreen(
                                         else (if (c.isMatte && c.isDark) androidx.compose.ui.graphics.SolidColor(c.glassBorder) else Brush.verticalGradient(listOf(c.cardBorderHighlight, c.cardBorderShadow))),
                                         chipShape
                                     )
-                                    .bounceClick { selectedCategory = cat }
+                                    .bounceClick(
+                                        holdHint = {
+                                            if (selected) "Viewing offline $cat" else "Browse offline $cat"
+                                        }
+                                    ) { selectedCategory = cat }
                                     .padding(horizontal = 14.dp, vertical = 8.dp)
                             ) {
                                 Icon(
@@ -1193,87 +1437,292 @@ fun MusicScreen(
                         }
                     }
                 }
+                }
             }
 
             // ─── Main Content Body ───────────────────────────────────────────
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .nestedScroll(musicHeaderNestedScroll)
+            ) {
             if (isLoading && musicMode == "OFFLINE") {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = c.accentBlue, strokeWidth = 3.dp)
                 }
             } else if (musicMode == "ONLINE") {
+                val activeCollection = selectedOnlineCollection
+                val showingPersonalOnlineTab = activeCollection == null &&
+                    searchQuery.isBlank() &&
+                    selectedOnlineSection != OnlineLibrarySection.DISCOVER
+                val showRanked = searchQuery.isBlank() &&
+                    activeCollection == null &&
+                    selectedOnlineSection == OnlineLibrarySection.DISCOVER &&
+                    selectedOnlineVibe == OnlineVibeFilter.TRENDING
+                val visibleSongs = when {
+                    activeCollection != null -> onlineCollectionSongs
+                    showingPersonalOnlineTab && selectedOnlineSection == OnlineLibrarySection.HISTORY -> onlineHistorySongs
+                    showingPersonalOnlineTab && selectedOnlineSection == OnlineLibrarySection.FAVORITES -> onlineFavoriteSongs
+                    else -> onlineSongs
+                }
+                val showingCollections = activeCollection == null &&
+                    searchQuery.isNotBlank() &&
+                    selectedOnlineSearchTab != OnlineSearchTab.SONGS
+                val loadingNow = if (activeCollection != null) isOnlineCollectionLoading else (isOnlineLoading && !showingPersonalOnlineTab)
+                val activeListEmpty = if (showingCollections) onlineCollections.isEmpty() else visibleSongs.isEmpty()
+
                 when {
-                    isOnlineLoading && onlineSongs.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = c.accentBlue, strokeWidth = 3.dp)
-                    }
-                    onlineError != null && onlineSongs.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(28.dp)) {
-                            Icon(Icons.Rounded.CloudOff, contentDescription = null, tint = c.textSecondary, modifier = Modifier.size(54.dp))
-                            Spacer(Modifier.height(12.dp))
-                            Text("Online music is unavailable", color = c.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                            Spacer(Modifier.height(6.dp))
-                            Text(onlineError.orEmpty(), color = c.textSecondary, fontSize = 13.sp, textAlign = TextAlign.Center)
-                            Spacer(Modifier.height(16.dp))
-                            OutlinedButton(onClick = { onlineError = null; onlineReloadNonce++ }) { Text("Try again") }
+                    activeCollection == null && !showingPersonalOnlineTab && loadingNow && activeListEmpty -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = c.accentBlue, strokeWidth = 3.dp)
                         }
                     }
-                    onlineSongs.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("No online tracks found", color = c.textSecondary, fontSize = 14.sp)
+                    activeCollection == null && !showingPersonalOnlineTab && onlineError != null && activeListEmpty -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(28.dp)) {
+                                Icon(Icons.Rounded.CloudOff, contentDescription = null, tint = c.textSecondary, modifier = Modifier.size(54.dp))
+                                Spacer(Modifier.height(12.dp))
+                                Text("Online music is unavailable", color = c.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.height(6.dp))
+                                Text(onlineError.orEmpty(), color = c.textSecondary, fontSize = 13.sp, textAlign = TextAlign.Center)
+                                Spacer(Modifier.height(16.dp))
+                                OutlinedButton(onClick = { onlineError = null; onlineReloadNonce++ }) { Text("Try again") }
+                            }
+                        }
                     }
-                    else -> LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = if (currentlyPlaying != null) 210.dp else 120.dp)
-                    ) {
-                        item {
-                            Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Rounded.Cloud, contentDescription = null, tint = c.accentBlue, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        if (searchQuery.isBlank()) selectedOnlineCategory.label.uppercase(Locale.getDefault()) else "SEARCH RESULTS",
-                                        color = c.textPrimary,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = 1.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    if (isOnlineLoading) {
-                                        Spacer(Modifier.width(10.dp))
-                                        CircularProgressIndicator(color = c.accentBlue, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
-                                    }
-                                }
-                                Spacer(Modifier.height(4.dp))
+                    showingPersonalOnlineTab && visibleSongs.isEmpty() -> {
+                        val isHist = selectedOnlineSection == OnlineLibrarySection.HISTORY
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(28.dp)) {
+                                Icon(
+                                    imageVector = if (isHist) Icons.Rounded.History else Icons.Rounded.FavoriteBorder,
+                                    contentDescription = null,
+                                    tint = if (isHist) c.accentBlue else Color(0xFFFF4D6D),
+                                    modifier = Modifier.size(48.dp)
+                                )
+                                Spacer(Modifier.height(12.dp))
                                 Text(
-                                    if (searchQuery.isBlank()) selectedOnlineCategory.subtitle
-                                    else "Free creator-published tracks matching \"$searchQuery\"",
+                                    text = if (isHist) "No online song history yet" else "No online favorites yet",
+                                    color = c.textPrimary,
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = if (isHist) {
+                                        "Songs played from JioSaavn & YouTube Music appear here (up to 100)"
+                                    } else {
+                                        "Tap the heart button on any JioSaavn or YouTube Music song to save it here"
+                                    },
                                     color = c.textSecondary,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    fontSize = 13.sp,
+                                    textAlign = TextAlign.Center
                                 )
                             }
                         }
-                        items(onlineSongs, key = { "online_${it.id}" }) { song ->
-                            val isCurrent = currentlyPlaying?.id == song.id
-                            // Audius stream URLs are signed and can rotate; use
-                            // the stable catalog permalink as the favorite key.
-                            val favoriteKey = song.path.takeIf { it.startsWith("https://audius.co/") }
-                                ?: song.uri.toString()
-                            MusicListItem(
-                                song = song,
-                                isCurrentlyPlaying = isCurrent,
-                                isPlaying = isPlaying && isCurrent,
-                                isFavorite = favorites.contains(favoriteKey),
-                                onFavoriteToggle = {
-                                    appPreferences.toggleMusicFavorite(favoriteKey)
-                                    favorites = appPreferences.getMusicFavorites()
-                                },
-                                onLongClick = null,
-                                onMoreClick = null,
-                                onClick = {
-                                    if (!isCurrent) playSongForce(song, onlineSongs) else MusicService.togglePlayPause()
+                    }
+                    activeCollection == null && showingCollections && onlineCollections.isEmpty() -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("No ${selectedOnlineSearchTab.label.lowercase()} found", color = c.textSecondary, fontSize = 14.sp)
+                        }
+                    }
+                    activeCollection == null && !showingCollections && visibleSongs.isEmpty() -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("No online tracks found", color = c.textSecondary, fontSize = 14.sp)
+                        }
+                    }
+                    else -> LazyColumn(
+                        state = when {
+                            activeCollection != null -> onlineCollectionListState
+                            searchQuery.isNotBlank() -> onlineSearchListState
+                            selectedOnlineSection == OnlineLibrarySection.HISTORY -> onlineHistoryListState
+                            selectedOnlineSection == OnlineLibrarySection.FAVORITES -> onlineFavoritesListState
+                            else -> onlineFeedListState
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = if (currentlyPlaying != null) 210.dp else 120.dp)
+                    ) {
+                        item(key = "music_online_top_anchor") { Spacer(Modifier.height(1.dp)) }
+                        if (activeCollection != null) {
+                            item {
+                                OnlineCollectionHeaderCard(
+                                    collection = activeCollection,
+                                    trackCount = visibleSongs.size,
+                                    onBack = {
+                                        selectedOnlineCollection = null
+                                        onlineCollectionSongs = emptyList()
+                                        onlineCollectionError = null
+                                    },
+                                    onPlayAll = {
+                                        visibleSongs.firstOrNull()?.let { first -> playSongForce(first, visibleSongs) }
+                                    },
+                                    onShuffleAll = {
+                                        val shuffled = visibleSongs.shuffled()
+                                        shuffled.firstOrNull()?.let { first -> playSongForce(first, shuffled) }
+                                    }
+                                )
+                            }
+                            if (isOnlineCollectionLoading && visibleSongs.isEmpty()) {
+                                item {
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CircularProgressIndicator(color = c.accentBlue, strokeWidth = 3.dp)
+                                    }
                                 }
-                            )
+                            } else if (onlineCollectionError != null && visibleSongs.isEmpty()) {
+                                item {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 32.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Icon(Icons.Rounded.CloudOff, contentDescription = null, tint = c.textSecondary, modifier = Modifier.size(44.dp))
+                                        Spacer(Modifier.height(10.dp))
+                                        Text(onlineCollectionError.orEmpty(), color = c.textSecondary, fontSize = 13.sp, textAlign = TextAlign.Center)
+                                        Spacer(Modifier.height(12.dp))
+                                        OutlinedButton(onClick = { onlineCollectionError = null; onlineCollectionReloadNonce++ }) {
+                                            Text("Try again")
+                                        }
+                                    }
+                                }
+                            } else if (visibleSongs.isEmpty()) {
+                                item {
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text("No tracks found in ${activeCollection.title}", color = c.textSecondary, fontSize = 14.sp)
+                                    }
+                                }
+                            }
+                        } else {
+                            item {
+                                val titleText = when {
+                                    searchQuery.isNotBlank() -> "${selectedOnlineSearchTab.label.uppercase(Locale.getDefault())} RESULTS"
+                                    selectedOnlineSection == OnlineLibrarySection.HISTORY -> "ONLINE HISTORY (${onlineHistorySongs.size}/100)"
+                                    selectedOnlineSection == OnlineLibrarySection.FAVORITES -> "ONLINE FAVORITES (${onlineFavoriteSongs.size})"
+                                    selectedOnlineVibe.supportsWindow -> {
+                                        val langTag = if (selectedOnlineLanguage == OnlineLanguage.ALL) "INDIA" else selectedOnlineLanguage.shortLabel.uppercase(Locale.getDefault())
+                                        "${selectedOnlineWindow.subtitleLabel.uppercase(Locale.getDefault())} ${selectedOnlineVibe.label.uppercase(Locale.getDefault())} · $langTag"
+                                    }
+                                    else -> {
+                                        val langTag = if (selectedOnlineLanguage == OnlineLanguage.ALL) "" else " · ${selectedOnlineLanguage.shortLabel.uppercase(Locale.getDefault())}"
+                                        "${selectedOnlineVibe.label.uppercase(Locale.getDefault())}$langTag"
+                                    }
+                                }
+                                Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        when {
+                                            selectedOnlineSection == OnlineLibrarySection.HISTORY -> Icon(
+                                                Icons.Rounded.History,
+                                                contentDescription = null,
+                                                tint = c.accentBlue,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            selectedOnlineSection == OnlineLibrarySection.FAVORITES -> Icon(
+                                                Icons.Rounded.Favorite,
+                                                contentDescription = null,
+                                                tint = Color(0xFFFF4D6D),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            else -> OnlineSourceBrandIcon(selectedOnlineSource, size = 18.dp)
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            titleText,
+                                            color = c.textPrimary,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 0.8.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (loadingNow) {
+                                            Spacer(Modifier.width(8.dp))
+                                            CircularProgressIndicator(color = c.accentBlue, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                                        }
+                                        if (!showingCollections && visibleSongs.isNotEmpty()) {
+                                            if (selectedOnlineSection == OnlineLibrarySection.HISTORY && searchQuery.isBlank()) {
+                                                TextButton(
+                                                    onClick = {
+                                                        appPreferences.clearOnlinePlayedHistory()
+                                                        onlineHistorySongs = emptyList()
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                                ) {
+                                                    Text("Clear", color = c.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                                }
+                                            }
+                                            TextButton(
+                                                onClick = { playSongForce(visibleSongs.first(), visibleSongs) },
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = c.accentBlue, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(2.dp))
+                                                Text("Play", color = c.accentBlue, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    val shuffled = visibleSongs.shuffled()
+                                                    playSongForce(shuffled.first(), shuffled)
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Shuffle, contentDescription = null, tint = c.textPrimary, modifier = Modifier.size(15.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (showingCollections) {
+                            items(onlineCollections, key = { "col_${it.source.id}_${it.id}" }) { col ->
+                                OnlineCollectionRow(
+                                    collection = col,
+                                    onClick = { selectedOnlineCollection = col }
+                                )
+                            }
+                        } else {
+                            items(
+                                count = visibleSongs.size,
+                                key = { idx -> "online_${visibleSongs[idx].uri}_$idx" }
+                            ) { idx ->
+                                val song = visibleSongs[idx]
+                                val isCurrent = currentlyPlaying?.uri == song.uri
+                                val playRev = appPreferences.lastProgressUpdate.longValue
+                                val playCount = remember(song.uri, playRev) {
+                                    appPreferences.getPlayCount(song.uri.toString())
+                                }
+                                val sourceBadge = if (showingPersonalOnlineTab) {
+                                    if (com.example.ymediaplayer.data.online.JioSaavnClient.isJioSaavnUri(song.uri)) "JioSaavn" else "YT Music"
+                                } else null
+                                val historyBadge = if (showingPersonalOnlineTab && selectedOnlineSection == OnlineLibrarySection.HISTORY) {
+                                    val countText = if (playCount > 0) {
+                                        if (playCount == 1) "Played 1 time" else "Played $playCount times"
+                                    } else null
+                                    listOfNotNull(sourceBadge, countText).joinToString(" · ")
+                                } else {
+                                    sourceBadge
+                                }
+                                MusicListItem(
+                                    song = song,
+                                    isCurrentlyPlaying = isCurrent,
+                                    isPlaying = isPlaying && isCurrent,
+                                    isFavorite = isSongFavorite(song),
+                                    playCountBadge = historyBadge,
+                                    rank = if (showRanked) idx + 1 else null,
+                                    onFavoriteToggle = { toggleSongFavorite(song) },
+                                    onLongClick = { onlineSongForOptions = song },
+                                    onMoreClick = { onlineSongForOptions = song },
+                                    onClick = {
+                                        if (!isCurrent) playSongForce(song, visibleSongs) else MusicService.togglePlayPause()
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -1518,6 +1967,7 @@ fun MusicScreen(
                     }
                 } else {
                     LazyColumn(
+                        state = offlineSearchListState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = if (currentlyPlaying != null) 210.dp else 120.dp)
                     ) {
@@ -1745,7 +2195,7 @@ fun MusicScreen(
                                     onLongClick = { songForContextMenu = song },
                                     onMoreClick = { songForContextMenu = song },
                                     onClick = {
-                                        if (!isCurrent) playSongForce(song)
+                                        if (!isCurrent) playSongForce(song, searchMatchingSongs)
                                         else MusicService.togglePlayPause()
                                     }
                                 )
@@ -1757,9 +2207,11 @@ fun MusicScreen(
                 // ─── 1. EXPLORE (ONLINE STREAMING HOME FEED) ─────────────────
                 "Explore" -> {
                     LazyColumn(
+                        state = exploreListState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = if (currentlyPlaying != null) 210.dp else 120.dp)
                     ) {
+                        item(key = "music_explore_top_anchor") { Spacer(Modifier.height(1.dp)) }
                         // Hero "FEATURED PICK" Auto-Selected Music Card
                         item {
                             val featured = randomFeaturedSong ?: effectiveSongs.firstOrNull()
@@ -1836,7 +2288,7 @@ fun MusicScreen(
                                                 if (currentlyPlaying?.id == song.id) {
                                                     MusicService.togglePlayPause()
                                                 } else {
-                                                    playSongForce(song)
+                                                    playSongForce(song, recentlyPlayedSongs)
                                                 }
                                             }
                                         )
@@ -1960,18 +2412,12 @@ fun MusicScreen(
                                     },
                                     onLongClick = { songForContextMenu = song },
                                     onMoreClick = { songForContextMenu = song },
+                                    showDivider = index < allMusicDeviceSongs.lastIndex,
                                     onClick = {
                                         if (!isCurrent) playSongForce(song, allMusicDeviceSongs)
                                         else MusicService.togglePlayPause()
                                     }
                                 )
-                                if (index < allMusicDeviceSongs.lastIndex) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.fillMaxWidth().padding(start = 82.dp, end = 28.dp),
-                                        thickness = 0.5.dp,
-                                        color = c.textSecondary.copy(alpha = if (c.isDark) 0.20f else 0.18f)
-                                    )
-                                }
                             }
                         }
                         item { Spacer(Modifier.height(14.dp)) }
@@ -2090,7 +2536,7 @@ fun MusicScreen(
                                     onLongClick = { songForContextMenu = song },
                                     onMoreClick = { songForContextMenu = song },
                                     onClick = {
-                                        if (!isCurrent) playSongForce(song)
+                                        if (!isCurrent) playSongForce(song, mostPlayedSongs)
                                         else MusicService.togglePlayPause()
                                     }
                                 )
@@ -2125,7 +2571,7 @@ fun MusicScreen(
                                     onLongClick = { songForContextMenu = song },
                                     onMoreClick = { songForContextMenu = song },
                                     onClick = {
-                                        if (!isCurrent) playSongForce(song)
+                                        if (!isCurrent) playSongForce(song, recentlyAddedSongs)
                                         else MusicService.togglePlayPause()
                                     }
                                 )
@@ -2137,6 +2583,7 @@ fun MusicScreen(
                 // ─── 1.5 RECENT (RECENTLY PLAYED SONGS) ─────────────────────
                 "Recent" -> {
                     LazyColumn(
+                        state = recentListState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = if (currentlyPlaying != null) 210.dp else 120.dp)
                     ) {
@@ -2179,14 +2626,22 @@ fun MusicScreen(
                                 }
                             }
                         } else {
+                            val playRev = appPreferences.lastProgressUpdate.longValue
                             items(filteredSongs, key = { "recent_cat_${it.id}" }) { song ->
                                 val isCurrent = currentlyPlaying?.id == song.id
                                 val isFav = favorites.contains(song.uri.toString())
+                                val playCount = remember(song.uri, playRev) {
+                                    appPreferences.getPlayCount(song.uri.toString())
+                                }
+                                val playLabel = if (playCount > 0) {
+                                    if (playCount == 1) "Played 1 time" else "Played $playCount times"
+                                } else null
                                 MusicListItem(
                                     song = song,
                                     isCurrentlyPlaying = isCurrent,
                                     isPlaying = isPlaying && isCurrent,
                                     isFavorite = isFav,
+                                    playCountBadge = playLabel,
                                     onFavoriteToggle = {
                                         appPreferences.toggleMusicFavorite(song.uri.toString())
                                         favorites = appPreferences.getMusicFavorites()
@@ -2194,7 +2649,7 @@ fun MusicScreen(
                                     onLongClick = { songForContextMenu = song },
                                     onMoreClick = { songForContextMenu = song },
                                     onClick = {
-                                        if (!isCurrent) playSongForce(song)
+                                        if (!isCurrent) playSongForce(song, filteredSongs)
                                         else MusicService.togglePlayPause()
                                     }
                                 )
@@ -2205,7 +2660,13 @@ fun MusicScreen(
 
                 // ─── 2. TRACKS / RECORDINGS / RINGTONES (FILTERED VIEW) ──────
                 "Tracks", "Recordings", "Ringtones" -> {
+                    val catListState = when (selectedCategory) {
+                        "Recordings" -> recordingsListState
+                        "Ringtones" -> ringtonesListState
+                        else -> tracksListState
+                    }
                     LazyColumn(
+                        state = catListState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = if (currentlyPlaying != null) 210.dp else 120.dp)
                     ) {
@@ -2310,24 +2771,24 @@ fun MusicScreen(
                                 }
                             }
                         }
-                        items(filteredSongs, key = { it.id }) { song ->
-                            val isCurrent = currentlyPlaying?.id == song.id
-                            val isFav = favorites.contains(song.uri.toString())
-                            MusicListItem(
-                                song = song,
-                                isCurrentlyPlaying = isCurrent,
-                                isPlaying = isPlaying && isCurrent,
-                                isFavorite = isFav,
-                                onFavoriteToggle = {
-                                    appPreferences.toggleMusicFavorite(song.uri.toString())
-                                    favorites = appPreferences.getMusicFavorites()
-                                },
-                                onLongClick = { songForContextMenu = song },
-                                onMoreClick = { songForContextMenu = song },
-                                onClick = {
-                                    if (!isCurrent) playSongForce(song)
-                                    else MusicService.togglePlayPause()
-                                }
+                            items(filteredSongs, key = { it.id }) { song ->
+                                val isCurrent = currentlyPlaying?.id == song.id
+                                val isFav = favorites.contains(song.uri.toString())
+                                MusicListItem(
+                                    song = song,
+                                    isCurrentlyPlaying = isCurrent,
+                                    isPlaying = isPlaying && isCurrent,
+                                    isFavorite = isFav,
+                                    onFavoriteToggle = {
+                                        appPreferences.toggleMusicFavorite(song.uri.toString())
+                                        favorites = appPreferences.getMusicFavorites()
+                                    },
+                                    onLongClick = { songForContextMenu = song },
+                                    onMoreClick = { songForContextMenu = song },
+                                    onClick = {
+                                        if (!isCurrent) playSongForce(song, filteredSongs)
+                                        else MusicService.togglePlayPause()
+                                    }
                             )
                         }
                     }
@@ -2336,6 +2797,7 @@ fun MusicScreen(
                 // ─── 3. ARTISTS (CATALOG GALLERY) ────────────────────────────
                 "Artists" -> {
                     LazyColumn(
+                        state = artistsListState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
                     ) {
@@ -2393,6 +2855,7 @@ fun MusicScreen(
                 // ─── 4. ALBUMS (2-COLUMN GRID GALLERY) ───────────────────────
                 "Albums" -> {
                     LazyColumn(
+                        state = albumsListState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                     ) {
@@ -2430,6 +2893,7 @@ fun MusicScreen(
                 "Favorites" -> {
                     val favSongs = allSongs.filter { favorites.contains(it.uri.toString()) }
                     LazyColumn(
+                        state = favoritesListState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = if (currentlyPlaying != null) 210.dp else 120.dp)
                     ) {
@@ -2486,7 +2950,7 @@ fun MusicScreen(
                                     onLongClick = { songForContextMenu = song },
                                     onMoreClick = { songForContextMenu = song },
                                     onClick = {
-                                        if (!isCurrent) playSongForce(song)
+                                        if (!isCurrent) playSongForce(song, favSongs)
                                         else MusicService.togglePlayPause()
                                     }
                                 )
@@ -2499,6 +2963,7 @@ fun MusicScreen(
                 "Playlists" -> {
                     if (selectedPlaylist == null) {
                         LazyColumn(
+                            state = playlistsListState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = if (currentlyPlaying != null) 210.dp else 120.dp)
                         ) {
@@ -2723,6 +3188,7 @@ fun MusicScreen(
                     }
                 }
             }
+            }
         }
 
         // ─── Floating Mini Player ───────────────────────────────────────────
@@ -2778,10 +3244,9 @@ fun MusicScreen(
                     duration = duration,
                     isShuffle = isShuffle,
                     repeatMode = repeatMode,
-                    playbackSpeed = playbackSpeed,
                     artworkStyle = artworkStyle,
                     sleepTimerSecondsRemaining = sleepTimerSecondsRemaining,
-                    isFavorite = favorites.contains(song.uri.toString()),
+                    isFavorite = isSongFavorite(song),
                     onPlayPause = { MusicService.togglePlayPause() },
                     onPausePlayback = {
                         if (MusicService.isUsingFallbackEngine.value) MusicService.pauseMusic()
@@ -2807,8 +3272,8 @@ fun MusicScreen(
                     onToggleRepeat = {
                         view.performHaptic(HapticType.LIGHT)
                         MusicService.setRepeatMode(when (repeatMode) {
-                            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
-                            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ONE
+                            Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_ALL
                             else -> Player.REPEAT_MODE_OFF
                         })
                     },
@@ -2833,14 +3298,12 @@ fun MusicScreen(
                     },
                     onFavoriteToggle = {
                         view.performHaptic(HapticType.MEDIUM)
-                        appPreferences.toggleMusicFavorite(song.uri.toString())
-                        favorites = appPreferences.getMusicFavorites()
+                        toggleSongFavorite(song)
                     },
                     onOpenQueue = { view.performHaptic(HapticType.LIGHT); showQueueSheet = true },
                     onOpenVisualStyleDialog = { view.performHaptic(HapticType.LIGHT); showVisualStyleDialog = true },
                     onOpenSleepTimer = { view.performHaptic(HapticType.LIGHT); showSleepDialog = true },
-                    onOpenSpeed = { view.performHaptic(HapticType.LIGHT); showSpeedDialog = true },
-                    onOpenSongInfo = { view.performHaptic(HapticType.LIGHT); songInfoTarget = currentlyPlaying; showSongInfoDialog = true },
+                    onOpenSongInfo = { view.performHaptic(HapticType.LIGHT); songInfoTarget = song; showSongInfoDialog = true },
                     onOpenMoreOptions = {
                         view.performHaptic(HapticType.LIGHT)
                         songForContextMenu = song
@@ -2848,14 +3311,29 @@ fun MusicScreen(
                     hudFeedback = hudFeedback,
                     soundMode = soundMode,
                     onSelectSoundMode = { mode ->
-                        applySoundMode(mode)
+                        applySoundMode(mode, notify = true)
                         view.performHaptic(HapticType.LIGHT)
                     },
                     onCycleSoundMode = {
                         val nextMode = soundMode.next()
-                        applySoundMode(nextMode)
+                        applySoundMode(nextMode, notify = true)
                         view.performHaptic(HapticType.LIGHT)
                     },
+                    onToggleHapticsFeedback = { nextEnabled, routeLabel ->
+                        showInstantHud(
+                            Icons.Rounded.Vibration,
+                            if (nextEnabled) "Beat Haptics On" else "Beat Haptics Off",
+                            if (nextEnabled) "Synced to beats · $routeLabel (hold to tune)" else "Song beat vibration turned off",
+                            c.accentBlue
+                        )
+                    },
+                    isOnlineTrack = com.example.ymediaplayer.data.OnlineTrackStoreCodec.isOnlineTrackUriString(song.uri.toString()),
+                    downloadState = songDownloads[song.uri.toString()],
+                    isDownloaded = remember(song.uri, completedDownloadRev) {
+                        com.example.ymediaplayer.data.OnlineTrackStoreCodec.isOnlineTrackUriString(song.uri.toString()) &&
+                            com.example.ymediaplayer.data.online.OnlineMusicDownloader.isDownloaded(context, song)
+                    },
+                    onDownloadTrack = { triggerSongDownload(song) },
                     onClose = { showFullScreenPlayer = false }
                 )
             }
@@ -2896,6 +3374,59 @@ fun MusicScreen(
             )
         }
 
+        onlineSongForOptions?.let { targetSong ->
+            val targetDlState = songDownloads[targetSong.uri.toString()]
+            val targetDownloaded = remember(targetSong.uri, completedDownloadRev) {
+                com.example.ymediaplayer.data.online.OnlineMusicDownloader.isDownloaded(context, targetSong)
+            }
+            OnlineSongOptionsSheet(
+                song = targetSong,
+                source = if (com.example.ymediaplayer.data.online.JioSaavnClient.isJioSaavnUri(targetSong.uri)) {
+                    OnlineMusicSource.JIOSAAVN
+                } else {
+                    OnlineMusicSource.YOUTUBE_MUSIC
+                },
+                downloadState = targetDlState,
+                isDownloaded = targetDownloaded,
+                onDismiss = { onlineSongForOptions = null },
+                onPlayNow = { playSongForce(targetSong, onlineCollectionSongs.ifEmpty { onlineSongs }) },
+                onPlayNext = {
+                    if (MusicService.enqueueNext(targetSong)) {
+                        showInstantHud(Icons.AutoMirrored.Rounded.PlaylistAdd, "Play Next", targetSong.title, c.accentBlue)
+                    } else {
+                        playSongForce(targetSong, onlineCollectionSongs.ifEmpty { onlineSongs })
+                    }
+                },
+                onAddToQueue = {
+                    if (MusicService.enqueueLast(targetSong)) {
+                        showInstantHud(Icons.AutoMirrored.Rounded.QueueMusic, "Added to Queue", targetSong.title, c.accentBlue)
+                    } else {
+                        playSongForce(targetSong, onlineCollectionSongs.ifEmpty { onlineSongs })
+                    }
+                },
+                onDownload = { triggerSongDownload(targetSong) },
+                onStartRadio = {
+                    coroutineScope.launch {
+                        showInstantHud(Icons.Rounded.Radio, "Starting Radio", targetSong.title, c.accentBlue)
+                        val radio = onlineRepository.getSongRadio(targetSong, limit = 20).getOrDefault(emptyList())
+                        val queue = listOf(targetSong) + radio
+                        playSongForce(targetSong, queue)
+                    }
+                },
+                onOpenExternal = {
+                    val targetUrl = targetSong.path.takeIf { it.startsWith("https://") }
+                        ?: "https://music.youtube.com/search?q=${Uri.encode("${targetSong.title} ${targetSong.artist}")}"
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        )
+                    }
+                }
+            )
+        }
+
         // ─── Sleep Timer Dialog ─────────────────────────────────────────────
         if (showSleepDialog) {
             SleepTimerDialog(
@@ -2912,18 +3443,7 @@ fun MusicScreen(
             )
         }
 
-        // ─── Speed Selector Dialog ──────────────────────────────────────────
-        if (showSpeedDialog) {
-            SpeedSelectorDialog(
-                currentSpeed = playbackSpeed,
-                onSelectSpeed = { speed ->
-                    playbackSpeed = speed
-                    MusicService.setPlaybackParameters(speed, 1f)
-                    showSpeedDialog = false
-                },
-                onDismiss = { showSpeedDialog = false }
-            )
-        }
+
 
         // ─── Song Info Dialog ───────────────────────────────────────────────
         if (showSongInfoDialog && songInfoTarget != null) {
@@ -2933,9 +3453,21 @@ fun MusicScreen(
         // ─── Song Context Menu Sheet ─────────────────────────────────────────
         if (songForContextMenu != null) {
             val s = songForContextMenu!!
+            val sIsOnline = com.example.ymediaplayer.data.OnlineTrackStoreCodec.isOnlineTrackUriString(s.uri.toString())
+            val sDlState = if (sIsOnline) songDownloads[s.uri.toString()] else null
+            val sDownloaded = remember(s.uri, completedDownloadRev) {
+                sIsOnline && com.example.ymediaplayer.data.online.OnlineMusicDownloader.isDownloaded(context, s)
+            }
             SongActionMenuSheet(
                 song = s,
-                isFavorite = favorites.contains(s.uri.toString()),
+                isFavorite = isSongFavorite(s),
+                isOnlineTrack = sIsOnline,
+                downloadState = sDlState,
+                isDownloaded = sDownloaded,
+                onDownload = {
+                    triggerSongDownload(s)
+                    songForContextMenu = null
+                },
                 onPlayNext = {
                     val enqueued = MusicService.enqueueNext(s)
                     songForContextMenu = null
@@ -2951,8 +3483,7 @@ fun MusicScreen(
                     songForContextMenu = null
                 },
                 onToggleFavorite = {
-                    appPreferences.toggleMusicFavorite(s.uri.toString())
-                    favorites = appPreferences.getMusicFavorites()
+                    toggleSongFavorite(s)
                     songForContextMenu = null
                 },
                 onShare = {
@@ -3860,6 +4391,8 @@ fun MusicListItem(
     isPlaying: Boolean,
     isFavorite: Boolean,
     playCountBadge: String? = null,
+    rank: Int? = null,
+    showDivider: Boolean = true,
     onFavoriteToggle: () -> Unit,
     onLongClick: (() -> Unit)? = null,
     onMoreClick: (() -> Unit)? = null,
@@ -3867,115 +4400,211 @@ fun MusicListItem(
 ) {
     val c = LocalAppColors.current
     val itemShape = RoundedCornerShape(14.dp)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 2.5.dp)
-            .clip(itemShape)
-            .then(
-                if (isCurrentlyPlaying) Modifier
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(
-                                c.accentBlue.copy(alpha = 0.20f),
-                                c.cardBgElevated.copy(alpha = 0.85f),
-                                Color.Transparent
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 2.5.dp)
+                .clip(itemShape)
+                .then(
+                    if (isCurrentlyPlaying) Modifier
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    c.accentBlue.copy(alpha = 0.20f),
+                                    c.cardBgElevated.copy(alpha = 0.85f),
+                                    Color.Transparent
+                                )
                             )
                         )
-                    )
-                    .border(1.dp, c.accentBlue.copy(alpha = 0.4f), itemShape)
-                else Modifier
-            )
-            .combinedClickable(onLongClick = onLongClick, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(46.dp)
-                .shadow(elevation = if (isCurrentlyPlaying) 6.dp else 2.dp, shape = RoundedCornerShape(10.dp))
-                .clip(RoundedCornerShape(10.dp))
-                .border(0.8.dp, if (isCurrentlyPlaying) c.accentBlue.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+                        .border(1.dp, c.accentBlue.copy(alpha = 0.4f), itemShape)
+                    else Modifier
+                )
+                .combinedClickable(onLongClick = onLongClick, onClick = onClick)
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            MusicAlbumArtImage(
-                artUri = song.albumArtUri,
-                iconSize = 20.dp,
-                seedText = song.title + song.artist,
-                modifier = Modifier.fillMaxSize()
-            )
-            if (isCurrentlyPlaying) {
+            if (rank != null) {
+                val rankColor = when (rank) {
+                    1 -> Color(0xFFFFD166)
+                    2 -> Color(0xFFCBD5E1)
+                    3 -> Color(0xFFF4A261)
+                    else -> c.textSecondary
+                }
                 Box(
-                    modifier = Modifier.fillMaxSize().background(Color.Black.copy(0.55f)),
-                    contentAlignment = Alignment.Center
+                    modifier = Modifier.width(28.dp),
+                    contentAlignment = if (rank == 1) Alignment.Center else Alignment.CenterStart
                 ) {
-                    BeatVisualizer(isPlaying = isPlaying, barCount = 4, height = 18.dp, withReflection = false)
+                    if (rank == 1) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Canvas(modifier = Modifier.size(width = 18.dp, height = 13.dp)) {
+                                val w = size.width
+                                val h = size.height
+                                val crownPath = Path().apply {
+                                    moveTo(w * 0.08f, h * 0.88f)
+                                    lineTo(w * 0.02f, h * 0.28f)
+                                    lineTo(w * 0.30f, h * 0.56f)
+                                    lineTo(w * 0.50f, h * 0.14f)
+                                    lineTo(w * 0.70f, h * 0.56f)
+                                    lineTo(w * 0.98f, h * 0.28f)
+                                    lineTo(w * 0.92f, h * 0.88f)
+                                    close()
+                                }
+                                drawPath(
+                                    path = crownPath,
+                                    brush = Brush.verticalGradient(
+                                        listOf(Color(0xFFFFE57F), Color(0xFFFFB300))
+                                    )
+                                )
+                                drawRoundRect(
+                                    color = Color(0xFFFFA000),
+                                    topLeft = Offset(w * 0.08f, h * 0.84f),
+                                    size = Size(w * 0.84f, h * 0.16f),
+                                    cornerRadius = CornerRadius(h * 0.08f, h * 0.08f)
+                                )
+                                val tipRadius = w * 0.075f
+                                drawCircle(Color(0xFFFFF3B0), radius = tipRadius, center = Offset(w * 0.04f, h * 0.24f))
+                                drawCircle(Color(0xFFFF5252), radius = tipRadius * 1.1f, center = Offset(w * 0.50f, h * 0.10f))
+                                drawCircle(Color(0xFFFFF3B0), radius = tipRadius, center = Offset(w * 0.96f, h * 0.24f))
+                            }
+                            Spacer(Modifier.height(1.dp))
+                            Text(
+                                text = "1",
+                                color = Color(0xFFFFD166),
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                lineHeight = 10.sp
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "$rank",
+                            color = rankColor,
+                            fontSize = if (rank <= 3) 14.sp else 12.5.sp,
+                            fontWeight = if (rank <= 3) FontWeight.ExtraBold else FontWeight.SemiBold
+                        )
+                    }
                 }
             }
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                song.title,
-                fontSize = 14.5.sp,
-                fontWeight = if (isCurrentlyPlaying) FontWeight.Bold else FontWeight.Medium,
-                color = if (isCurrentlyPlaying) c.accentBlue else c.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(2.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .shadow(elevation = if (isCurrentlyPlaying) 6.dp else 2.dp, shape = RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(10.dp))
+                    .border(0.8.dp, if (isCurrentlyPlaying) c.accentBlue.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+            ) {
+                MusicAlbumArtImage(
+                    artUri = song.albumArtUri,
+                    iconSize = 20.dp,
+                    seedText = song.title + song.artist,
+                    modifier = Modifier.fillMaxSize()
+                )
+                if (isCurrentlyPlaying) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().background(Color.Black.copy(0.55f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BeatVisualizer(isPlaying = isPlaying, barCount = 4, height = 18.dp, withReflection = false)
+                    }
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    song.artist,
-                    fontSize = 12.sp,
-                    color = c.textSecondary,
+                    song.title,
+                    fontSize = 14.5.sp,
+                    fontWeight = if (isCurrentlyPlaying) FontWeight.Bold else FontWeight.Medium,
+                    color = if (isCurrentlyPlaying) c.accentBlue else c.textPrimary,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
+                    overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    " • ${formatTime(song.duration)}",
-                    fontSize = 11.5.sp,
-                    color = c.textSecondary.copy(alpha = 0.7f)
-                )
-            }
-            if (playCountBadge != null) {
                 Spacer(Modifier.height(2.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(c.accentBlue.copy(alpha = 0.15f))
-                        .padding(horizontal = 6.dp, vertical = 1.dp)
-                ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        playCountBadge,
-                        color = c.accentBlue,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.SemiBold
+                        song.artist,
+                        fontSize = 12.sp,
+                        color = c.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Text(
+                        " • ${formatTime(song.duration)}",
+                        fontSize = 11.5.sp,
+                        color = c.textSecondary.copy(alpha = 0.7f)
                     )
                 }
+                if (playCountBadge != null) {
+                    Spacer(Modifier.height(2.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(c.accentBlue.copy(alpha = 0.15f))
+                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            playCountBadge,
+                            color = c.accentBlue,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
             }
-        }
-        IconButton(
-            onClick = onFavoriteToggle,
-            modifier = Modifier.size(36.dp)
-        ) {
-            Icon(
-                if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                contentDescription = "Favorite",
-                tint = if (isFavorite) Color(0xFFFF4D6D) else c.textSecondary.copy(0.45f),
-                modifier = Modifier.size(19.dp)
-            )
-        }
-        if (onMoreClick != null) {
             IconButton(
-                onClick = onMoreClick,
-                modifier = Modifier.size(32.dp)
+                onClick = onFavoriteToggle,
+                modifier = Modifier.size(36.dp)
             ) {
                 Icon(
-                    Icons.Rounded.MoreVert,
-                    contentDescription = "Options",
-                    tint = c.textSecondary.copy(0.7f),
-                    modifier = Modifier.size(18.dp)
+                    if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    contentDescription = "Favorite",
+                    tint = if (isFavorite) Color(0xFFFF4D6D) else c.textSecondary.copy(0.45f),
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            if (onMoreClick != null) {
+                IconButton(
+                    onClick = onMoreClick,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.MoreVert,
+                        contentDescription = "Options",
+                        tint = c.textSecondary.copy(0.7f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+        if (showDivider) {
+            val midTint = c.accentBlue.copy(alpha = if (c.isDark) 0.34f else 0.28f)
+            val edgeTint = (if (c.isDark) Color.White else Color(0xFF475569))
+                .copy(alpha = if (c.isDark) 0.08f else 0.10f)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 1.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.92f)
+                        .height(1.dp)
+                        .testTag("music_song_divider")
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    Color.Transparent,
+                                    edgeTint,
+                                    midTint,
+                                    edgeTint,
+                                    Color.Transparent
+                                )
+                            )
+                        )
                 )
             }
         }
@@ -4153,7 +4782,6 @@ fun FullScreenMusicPlayer(
     duration: Long,
     isShuffle: Boolean,
     repeatMode: Int,
-    playbackSpeed: Float,
     artworkStyle: String,
     sleepTimerSecondsRemaining: Int,
     isFavorite: Boolean,
@@ -4172,13 +4800,17 @@ fun FullScreenMusicPlayer(
     onOpenQueue: () -> Unit,
     onOpenVisualStyleDialog: () -> Unit = {},
     onOpenSleepTimer: () -> Unit,
-    onOpenSpeed: () -> Unit,
     onOpenSongInfo: () -> Unit,
     onOpenMoreOptions: () -> Unit = {},
     soundMode: MusicSoundMode = MusicSoundMode.ORIGINAL,
     onCycleSoundMode: () -> Unit = {},
     onSelectSoundMode: (MusicSoundMode) -> Unit = {},
     hudFeedback: HudFeedback? = null,
+    onToggleHapticsFeedback: (Boolean, String) -> Unit = { _, _ -> },
+    isOnlineTrack: Boolean = false,
+    downloadState: com.example.ymediaplayer.data.online.SongDownloadState? = null,
+    isDownloaded: Boolean = false,
+    onDownloadTrack: () -> Unit = {},
     onClose: () -> Unit
 ) {
     val c = LocalAppColors.current
@@ -4240,8 +4872,68 @@ fun FullScreenMusicPlayer(
         val vol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
         mutableFloatStateOf(vol.toFloat() / maxVolume.toFloat())
     }
-    var showVolumeBar by remember { mutableStateOf(false) }
-    var volumeTouchTrigger by remember { mutableLongStateOf(0L) }
+    var showVolumeBar by remember { mutableStateOf(true) }
+    var volumeTouchTrigger by remember { mutableLongStateOf(1L) }
+    var isVolumeSliderDragging by remember { mutableStateOf(false) }
+    var lastVolumeDragMs by remember { mutableLongStateOf(0L) }
+
+    val applyGuardedVolume: (Float, Boolean) -> Unit = { requestedRatio, isContinuousDrag ->
+        val earphonesActive = com.example.ymediaplayer.player.AudioOutputController.isActivelyUsingEarphones(context)
+        val currentSystemRatio = (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVolume.toFloat()).coerceIn(0f, 1f)
+        if (earphonesActive && currentSystemRatio > com.example.ymediaplayer.player.EarphoneVolumeGuard.SAFE_RATIO + 0.01f) {
+            com.example.ymediaplayer.player.EarphoneVolumeGuard.markAlreadyAboveSafe()
+        }
+        val decision = com.example.ymediaplayer.player.EarphoneVolumeGuard.evaluateVolumeChange(
+            requestedRatio = requestedRatio,
+            earphonesActive = earphonesActive,
+            isContinuousDrag = isContinuousDrag
+        )
+        val allowed = decision.allowedRatio.coerceIn(0f, 1f)
+        volumePct = allowed
+        lastVolumeDragMs = android.os.SystemClock.elapsedRealtime()
+        val newVol = (allowed * maxVolume).roundToInt().coerceIn(0, maxVolume)
+        if (newVol != audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)) {
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newVol, 0)
+        }
+        if (decision.triggeredWarning) {
+            view.performHaptic(HapticType.MEDIUM)
+            com.example.ymediaplayer.player.AudioOutputController.triggerHighVolumeWarning()
+        }
+    }
+
+    DisposableEffect(audioManager, maxVolume) {
+        com.example.ymediaplayer.player.AudioOutputController.refreshConnectionState(context)
+        val deviceCallback = object : android.media.AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out android.media.AudioDeviceInfo>?) {
+                com.example.ymediaplayer.player.AudioOutputController.refreshConnectionState(context)
+            }
+            override fun onAudioDevicesRemoved(removedDevices: Array<out android.media.AudioDeviceInfo>?) {
+                com.example.ymediaplayer.player.AudioOutputController.refreshConnectionState(context)
+            }
+        }
+        audioManager.registerAudioDeviceCallback(deviceCallback, null)
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: android.content.Intent?) {
+                if (!isVolumeSliderDragging && android.os.SystemClock.elapsedRealtime() - lastVolumeDragMs > 500L) {
+                    val vol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                    volumePct = (vol.toFloat() / maxVolume.toFloat()).coerceIn(0f, 1f)
+                    showVolumeBar = true
+                    volumeTouchTrigger = android.os.SystemClock.elapsedRealtime().coerceAtLeast(1L)
+                }
+            }
+        }
+        val filter = android.content.IntentFilter("android.media.VOLUME_CHANGED_ACTION")
+        androidx.core.content.ContextCompat.registerReceiver(
+            context,
+            receiver,
+            filter,
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        onDispose {
+            runCatching { audioManager.unregisterAudioDeviceCallback(deviceCallback) }
+            runCatching { context.unregisterReceiver(receiver) }
+        }
+    }
 
     LaunchedEffect(brightnessTouchTrigger) {
         if (brightnessTouchTrigger > 0L) {
@@ -4251,9 +4943,9 @@ fun FullScreenMusicPlayer(
         }
     }
 
-    LaunchedEffect(volumeTouchTrigger) {
-        if (volumeTouchTrigger > 0L) {
-            delay(1800L)
+    LaunchedEffect(volumeTouchTrigger, isVolumeSliderDragging) {
+        if (!isVolumeSliderDragging && volumeTouchTrigger > 0L) {
+            delay(2000L)
             showVolumeBar = false
             volumeTouchTrigger = 0L
         }
@@ -4395,29 +5087,25 @@ fun FullScreenMusicPlayer(
                     onDragStart = { offset ->
                         isVertical = false
                         isHorizontal = false
-                        // Strict edge boundaries: Left 22% for brightness, Right 22% for volume.
-                        // Center 56% is strictly reserved for Vinyl DJ scratching and playback controls.
+                        // Left 22% controls brightness; volume is adjusted strictly via the top horizontal slider.
                         val isLeftZone = offset.x <= size.width * 0.22f
-                        val isRightZone = offset.x >= size.width * 0.78f
-                        isGestureAllowed = isLeftZone || isRightZone
+                        isGestureAllowed = isLeftZone
                         isLeft = isLeftZone
                     },
                     onDragEnd = {
-                        if (isGestureAllowed && isVertical) {
-                            if (isLeft) brightnessTouchTrigger = System.currentTimeMillis()
-                            else volumeTouchTrigger = System.currentTimeMillis()
+                        if (isGestureAllowed && isVertical && isLeft) {
+                            brightnessTouchTrigger = System.currentTimeMillis()
                         }
                         isGestureAllowed = false
                     },
                     onDragCancel = {
-                        if (isGestureAllowed && isVertical) {
-                            if (isLeft) brightnessTouchTrigger = System.currentTimeMillis()
-                            else volumeTouchTrigger = System.currentTimeMillis()
+                        if (isGestureAllowed && isVertical && isLeft) {
+                            brightnessTouchTrigger = System.currentTimeMillis()
                         }
                         isGestureAllowed = false
                     },
                     onDrag = { change, dragAmount ->
-                        if (!isGestureAllowed || isDjScratching) return@detectDragGestures
+                        if (!isGestureAllowed || isDjScratching || !isLeft) return@detectDragGestures
 
                         if (!isVertical && !isHorizontal) {
                             if (abs(dragAmount.y) > abs(dragAmount.x) && abs(dragAmount.y) > 6f) {
@@ -4428,25 +5116,13 @@ fun FullScreenMusicPlayer(
                         }
                         if (isVertical) {
                             change.consume()
-                            val barTravelPx = with(density) { 172.dp.toPx() }.coerceAtLeast(100f)
+                            val barTravelPx = with(density) { 260.dp.toPx() }.coerceAtLeast(140f)
                             val dragDelta = -dragAmount.y / barTravelPx
-                            if (isLeft) {
-                                brightnessPct = (brightnessPct + dragDelta).coerceIn(0.01f, 1f)
-                                hasUserAdjustedBrightness = true
-                                showBrightnessBar = true
-                                showVolumeBar = false
-                                brightnessTouchTrigger = 0L
-                            } else {
-                                val newVol = (volumePct + dragDelta).coerceIn(0f, 1f)
-                                volumePct = newVol
-                                val streamVol = (newVol * maxVolume).roundToInt().coerceIn(0, maxVolume)
-                                if (streamVol != audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)) {
-                                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, streamVol, 0)
-                                }
-                                showVolumeBar = true
-                                showBrightnessBar = false
-                                volumeTouchTrigger = 0L
-                            }
+                            brightnessPct = (brightnessPct + dragDelta).coerceIn(0.01f, 1f)
+                            hasUserAdjustedBrightness = true
+                            showBrightnessBar = true
+                            showVolumeBar = false
+                            brightnessTouchTrigger = 0L
                         }
                     }
                 )
@@ -4531,6 +5207,7 @@ fun FullScreenMusicPlayer(
         val adaptivePlayOuterSize = if (screenHeightDp < 700) 74.dp else 84.dp
         val adaptivePlayInnerSize = if (screenHeightDp < 700) 66.dp else 76.dp
         val adaptivePlayIconSize = if (screenHeightDp < 700) 36.dp else 44.dp
+        val bigCardSize = minOf(screenWidthDp - 72, screenHeightDp - 415).coerceIn(220, 304).dp
 
         Column(
             modifier = Modifier
@@ -4584,61 +5261,124 @@ fun FullScreenMusicPlayer(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    // Visual Style Theme Switcher (Instant one-tap cycle through themes)
-                    IconButton(onClick = onToggleArtworkStyle) {
+                    IconButton(
+                        onClick = {
+                            view.performHaptic(HapticType.LIGHT)
+                            showLyrics = !showLyrics
+                        },
+                        modifier = Modifier.holdActionHint {
+                            if (showLyrics) "Hide synced song lyrics" else "Show synced song lyrics"
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lyrics,
+                            contentDescription = "Toggle Synced Lyrics",
+                            tint = if (showLyrics) c.accentBlue else (if (c.isDark) Color.White.copy(0.85f) else Color(0xFF334155)),
+                            modifier = Modifier.size(23.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onOpenQueue,
+                        modifier = Modifier.holdActionHint { "Open upcoming songs queue" }
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                            contentDescription = "Queue",
+                            tint = if (c.isDark) Color.White.copy(0.85f) else Color(0xFF334155),
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            view.performHaptic(HapticType.LIGHT)
+                            onToggleArtworkStyle()
+                        },
+                        modifier = Modifier.holdActionHint {
+                            val modeName = when (artworkStyle.uppercase()) {
+                                "VINYL" -> "DJ Vinyl"
+                                "SONIC_REACTOR" -> "Sonic Reactor"
+                                else -> "Album Card"
+                            }
+                            "Switch player style · Current: $modeName"
+                        }
+                    ) {
                         AnimatedContent(
                             targetState = artworkStyle.uppercase(),
                             transitionSpec = {
-                                (fadeIn(tween(220)) + scaleIn(initialScale = 0.8f, animationSpec = tween(220)))
-                                    .togetherWith(fadeOut(tween(180)) + scaleOut(targetScale = 0.8f, animationSpec = tween(180)))
+                                (fadeIn(tween(180)) + scaleIn(initialScale = 0.82f, animationSpec = tween(180)))
+                                    .togetherWith(fadeOut(tween(140)) + scaleOut(targetScale = 0.82f, animationSpec = tween(140)))
                             },
                             label = "themeIconTransition"
                         ) { currentStyle ->
                             val (styleIcon, styleColor) = when (currentStyle) {
                                 "VINYL" -> Icons.Rounded.Album to c.accentBlue
-                                "CARD" -> Icons.Rounded.CropPortrait to c.accentBlue
-                                "SONIC_REACTOR" -> Icons.Rounded.GraphicEq to Color(0xFF00F5D4)
-                                "CASSETTE" -> Icons.Rounded.Audiotrack to Color(0xFFFFB703)
-                                "CYBER_ORB" -> Icons.Rounded.Radio to Color(0xFFFF007F)
-                                "WAVE" -> Icons.Rounded.Waves to Color(0xFF00F5D4)
-                                "ECLIPSE" -> Icons.Rounded.Flare to Color(0xFFFFD166)
-                                else -> Icons.Rounded.Palette to c.accentBlue
+                                "SONIC_REACTOR" -> Icons.Rounded.GraphicEq to c.accentGreen
+                                else -> Icons.Rounded.CropPortrait to c.accentBlue
                             }
                             Icon(
                                 imageVector = styleIcon,
-                                contentDescription = "Switch Visual Theme (Tap to cycle)",
+                                contentDescription = "Switch player design",
                                 tint = styleColor,
-                                modifier = Modifier.size(26.dp)
+                                modifier = Modifier.size(24.dp)
                             )
                         }
                     }
-                    // Synced Lyrics
-                    IconButton(onClick = {
-                        view.performHaptic(HapticType.LIGHT)
-                        showLyrics = !showLyrics
-                    }) {
+                    IconButton(
+                        onClick = onOpenMoreOptions,
+                        modifier = Modifier.holdActionHint { "More song options (share, ringtone, details)" }
+                    ) {
                         Icon(
-                            imageVector = Icons.Rounded.Lyrics,
-                            contentDescription = "Toggle Synced Lyrics",
-                            tint = if (showLyrics) c.accentBlue else (if (c.isDark) Color.White.copy(0.85f) else Color(0xFF334155)),
-                            modifier = Modifier.size(24.dp)
+                            Icons.Rounded.MoreVert,
+                            contentDescription = "More options",
+                            tint = if (c.isDark) Color.White.copy(0.82f) else Color(0xFF334155)
                         )
-                    }
-                    // Song Info
-                    IconButton(onClick = onOpenSongInfo) {
-                        Icon(Icons.Rounded.Info, contentDescription = "Info", tint = if (c.isDark) Color.White.copy(0.8f) else Color(0xFF334155))
-                    }
-                    // More Options (3 Dots)
-                    IconButton(onClick = onOpenMoreOptions) {
-                        Icon(Icons.Rounded.MoreVert, contentDescription = "More options", tint = if (c.isDark) Color.White.copy(0.8f) else Color(0xFF334155))
                     }
                 }
             }
 
+            // ─── Top Horizontal Volume Bar (Surface-Matched, Non-Dark) ─────
+            Spacer(Modifier.height(if (screenHeightDp < 700) 6.dp else 10.dp))
+            val topVolumeIcon = when {
+                volumePct <= 0.001f -> Icons.AutoMirrored.Rounded.VolumeOff
+                volumePct < 0.35f -> Icons.AutoMirrored.Rounded.VolumeMute
+                volumePct < 0.70f -> Icons.AutoMirrored.Rounded.VolumeDown
+                else -> Icons.AutoMirrored.Rounded.VolumeUp
+            }
+            MusicHorizontalVolumeBar(
+                icon = topVolumeIcon,
+                percentage = volumePct,
+                isVisible = showVolumeBar || isVolumeSliderDragging,
+                accentColor = c.accentBlue,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("music_volume_bar")
+                    .semantics {
+                        contentDescription = "Volume slider"
+                        stateDescription = "${(volumePct * 100f).roundToInt()}% · ${if (showVolumeBar || isVolumeSliderDragging) "visible" else "hidden"}"
+                    },
+                onDragStateChange = { dragging ->
+                    isVolumeSliderDragging = dragging
+                    lastVolumeDragMs = android.os.SystemClock.elapsedRealtime()
+                    if (dragging) {
+                        showVolumeBar = true
+                    } else {
+                        com.example.ymediaplayer.player.EarphoneVolumeGuard.onDragEnded()
+                        volumeTouchTrigger = android.os.SystemClock.elapsedRealtime().coerceAtLeast(1L)
+                    }
+                },
+                onValueChange = {
+                    applyGuardedVolume(it, true)
+                    showVolumeBar = true
+                    volumeTouchTrigger = android.os.SystemClock.elapsedRealtime().coerceAtLeast(1L)
+                }
+            )
+
             Spacer(if (screenHeightDp >= 660) Modifier.weight(1f) else Modifier.height(10.dp))
 
-            // ─── Customizable Artwork: 7 Visual Themes with Double-Tap Like ───
+            // ─── Customizable Artwork: three player designs with double-tap like ───
             var showHeartBurst by remember { mutableStateOf(false) }
+            val latestIsFavorite by rememberUpdatedState(isFavorite)
+            val latestOnFavoriteToggle by rememberUpdatedState(onFavoriteToggle)
             val heartScale by animateFloatAsState(
                 targetValue = if (showHeartBurst) 1.35f else 0f,
                 animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
@@ -4662,14 +5402,20 @@ fun FullScreenMusicPlayer(
                         .height(320.dp)
                 )
             } else {
+                val vinylSize = minOf(screenWidthDp - 64, screenHeightDp - 395).coerceIn(236, 316).dp
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.pointerInput(artworkStyle) {
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("music_player_artwork")
+                    .pointerInput(artworkStyle) {
                         if (artworkStyle.uppercase() != "VINYL") {
                             detectTapGestures(
                                 onDoubleTap = {
-                                    if (!isFavorite) {
-                                        onFavoriteToggle()
+                                    if (!latestIsFavorite) {
+                                        latestOnFavoriteToggle()
+                                    } else {
+                                        view.performHaptic(HapticType.LIGHT)
                                     }
                                     showHeartBurst = true
                                 }
@@ -4680,7 +5426,7 @@ fun FullScreenMusicPlayer(
                 // Calm, soft ambient backdrop behind artwork (zero pulsing/dance ring effects)
                 Box(
                     modifier = Modifier
-                        .size(308.dp)
+                        .size(if (artworkStyle.uppercase() == "VINYL") vinylSize + 24.dp else 308.dp)
                         .clip(CircleShape)
                         .background(
                             Brush.radialGradient(
@@ -4700,20 +5446,20 @@ fun FullScreenMusicPlayer(
                 ) { currentTheme ->
                     when (currentTheme) {
                         "VINYL" -> {
-                            // 1. Spinning Vinyl Record with Realistic Turntable Tonearm & Interactive DJ Scratch
+                            // 1. Large Interactive DJ Vinyl Record with Enlarged HD Thumbnail & Real Turntable Scratch
                             Box(
-                                modifier = Modifier.size(320.dp, 290.dp),
+                                modifier = Modifier.size(vinylSize + 20.dp, vinylSize + 4.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                // Vinyl Disc Platter with Interactive DJ Scratch & Scrubbing
+                                // Enlarged Vinyl Disc Platter with Interactive DJ Scratch & Reverse Scrubbing
                                 Box(
                                     modifier = Modifier
-                                        .size(280.dp)
+                                        .size(vinylSize)
                                         .shadow(
-                                            if (c.isMatte && c.isDark) 0.dp else 28.dp,
+                                            if (c.isMatte && c.isDark) 0.dp else 30.dp,
                                             CircleShape,
                                             ambientColor = if (c.isDark) Color.Black else Color(0x35000000),
-                                            spotColor = c.accentBlue.copy(0.40f)
+                                            spotColor = c.accentBlue.copy(0.45f)
                                         )
                                         .clip(CircleShape)
                                         .pointerInput(song.uri, duration, scratchAudio) {
@@ -4762,7 +5508,8 @@ fun FullScreenMusicPlayer(
 
                                                         if (!hasMovedSignificantly) {
                                                             accumulatedMovement += kotlin.math.abs(deltaAngle)
-                                                            if (accumulatedMovement > 2.0f) {
+                                                            val dragDist = (currentPos - down.position).getDistance()
+                                                            if (accumulatedMovement > 4.5f && dragDist > 14f) {
                                                                 hasMovedSignificantly = true
                                                                 isDjScratching = true
                                                                 view.performHaptic(HapticType.TICK)
@@ -4790,9 +5537,9 @@ fun FullScreenMusicPlayer(
 
                                                             if (kotlin.math.abs(deltaAngle) > 0.02f) {
                                                                 djScratchDirection = if (deltaAngle > 0f) 1 else -1
-                                                                // One revolution follows the same 25 degrees/sec as normal rotation.
+                                                                // Realistic DJ platter sensitivity (~4.7s per 360° spin) for crisp "ik-jik" forward & reverse scratches
                                                                 liveAudioPosition = scratchAudio.constrain(
-                                                                    (liveAudioPosition + (deltaAngle * 40f).toLong())
+                                                                    (liveAudioPosition + (deltaAngle * 13f).toLong())
                                                                         .coerceIn(0L, duration.coerceAtLeast(0L)))
                                                                 djScrubPosition = liveAudioPosition
                                                                 djScratchDeltaSeconds = (liveAudioPosition - startScratchPosition) / 1000f
@@ -4805,15 +5552,15 @@ fun FullScreenMusicPlayer(
                                                 if (hasMovedSignificantly) {
                                                     scratchAudio.end()
                                                     onSeek(liveAudioPosition)
-                                                    onSetPlaybackParameters(playbackSpeed, 1.0f)
+                                                    onSetPlaybackParameters(1.0f, 1.0f)
                                                     if (wasPlayingWhenTouched) onResumePlayback() else onPausePlayback()
                                                     view.performHaptic(HapticType.LIGHT)
 
+                                                    val currentAngle = spinAngle.value + manualScratchAngle
                                                     coroutineScope.launch {
-                                                        val currentAngle = spinAngle.value + manualScratchAngle
                                                         spinAngle.snapTo((currentAngle % 360f + 360f) % 360f)
-                                                        manualScratchAngle = 0f
                                                     }
+                                                    manualScratchAngle = 0f
 
                                                     val completedScratchGeneration = scratchGestureGeneration
                                                     // Smooth handoff: hold djScrubPosition for 120ms to prevent seekbar bounce
@@ -4828,12 +5575,13 @@ fun FullScreenMusicPlayer(
                                                     }
                                                 } else {
                                                     val now = System.currentTimeMillis()
-                                                    if (now - lastDiscTapTime < 320L) {
-                                                        if (!isFavorite) {
-                                                            onFavoriteToggle()
+                                                    if (now - lastDiscTapTime < 360L) {
+                                                        if (!latestIsFavorite) {
+                                                            latestOnFavoriteToggle()
+                                                        } else {
+                                                            view.performHaptic(HapticType.LIGHT)
                                                         }
                                                         showHeartBurst = true
-                                                        view.performHaptic(HapticType.MEDIUM)
                                                         lastDiscTapTime = 0L
                                                     } else {
                                                         lastDiscTapTime = now
@@ -4869,19 +5617,20 @@ fun FullScreenMusicPlayer(
                                         spin = { spinAngle.value + manualScratchAngle },
                                         modifier = Modifier.matchParentSize()
                                     )
-                                    // Center Spinning Album Art Label
+                                    // Center Spinning Enlarged HD Album Art Label
                                     Box(
                                         modifier = Modifier
-                                            .size((136f * 1.02f).dp)
-                                            .shadow(if (c.isMatte && c.isDark) 0.dp else 10.dp, CircleShape)
+                                            .size(vinylSize * 0.56f)
+                                            .shadow(if (c.isMatte && c.isDark) 0.dp else 12.dp, CircleShape)
                                             .clip(CircleShape)
-                                            .border(2.dp, Color.White.copy(0.25f), CircleShape)
+                                            .border(2.5.dp, Color.White.copy(0.28f), CircleShape)
                                             .graphicsLayer { rotationZ = spinAngle.value + manualScratchAngle }
                                     ) {
                                         MusicAlbumArtImage(
                                             artUri = song.albumArtUri,
-                                            iconSize = 48.dp,
+                                            iconSize = 54.dp,
                                             seedText = song.title + song.artist,
+                                            highQuality = true,
                                             modifier = Modifier.fillMaxSize()
                                         )
                                         Box(
@@ -4962,7 +5711,7 @@ fun FullScreenMusicPlayer(
                                         Box(
                                             modifier = Modifier
                                                 .width(4.5.dp)
-                                                .height(115.dp)
+                                                .height(vinylSize * 0.40f)
                                                 .background(
                                                     Brush.verticalGradient(
                                                         listOf(
@@ -5059,7 +5808,8 @@ fun FullScreenMusicPlayer(
                             spin = { spinAngle.value + manualScratchAngle },
                             energy = { reactiveEnergy },
                             bands = { displayBands },
-                            waveform = { displayWave }
+                            waveform = { displayWave },
+                            cardSize = bigCardSize
                         )
                     }
                 }
@@ -5094,7 +5844,7 @@ fun FullScreenMusicPlayer(
                     Text(
                         song.title,
                         color = if (c.isDark) Color.White else Color(0xFF0F172A),
-                        fontSize = if (screenHeightDp < 700) 20.sp else 24.sp,
+                        fontSize = if (screenHeightDp < 700) 19.6.sp else 23.5.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -5105,18 +5855,93 @@ fun FullScreenMusicPlayer(
                         color = if (c.isDark) Color.White.copy(0.7f) else Color(0xFF64748B),
                         fontSize = if (screenHeightDp < 700) 14.sp else 16.sp,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable(
+                            enabled = song.artist.isNotBlank() && !song.artist.equals("<unknown>", ignoreCase = true)
+                        ) {
+                            searchQueryInGoogle(context, song.artist)
+                        }
                     )
                 }
-                IconButton(onClick = onFavoriteToggle) {
-                    Icon(
-                        if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        contentDescription = "Favorite",
-                        tint = if (isFavorite) Color(0xFFFF4D6D) else (if (c.isDark) Color.White.copy(0.7f) else Color(0xFF94A3B8)),
-                        modifier = Modifier.size(if (screenHeightDp < 700) 28.dp else 32.dp)
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = {
+                            view.performHaptic(HapticType.LIGHT)
+                            onOpenSongInfo()
+                        },
+                        modifier = Modifier.holdActionHint { "View song credits and audio details" }
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(c.accentBlue.copy(alpha = 0.14f))
+                                .border(1.dp, c.accentBlue.copy(alpha = 0.35f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Rounded.Info,
+                                contentDescription = "Song details",
+                                tint = c.accentBlue,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+                    if (isOnlineTrack) {
+                        val isDlNow = downloadState?.status == com.example.ymediaplayer.data.online.SongDownloadStatus.DOWNLOADING
+                        val isDlDone = isDownloaded || downloadState?.status == com.example.ymediaplayer.data.online.SongDownloadStatus.COMPLETED
+                        IconButton(
+                            onClick = {
+                                if (!isDlNow) onDownloadTrack()
+                            },
+                            modifier = Modifier.holdActionHint {
+                                when {
+                                    isDlNow -> "Downloading ${(downloadState.progress * 100f).toInt()}% to Offline Music"
+                                    isDlDone -> "Saved in Downloads/AllRounderPlayer/Offline Music"
+                                    else -> "Download song to Downloads/AllRounderPlayer/Offline Music"
+                                }
+                            }
+                        ) {
+                            if (isDlNow) {
+                                CircularProgressIndicator(
+                                    progress = { downloadState.progress.coerceIn(0.05f, 1f) },
+                                    modifier = Modifier.size(22.dp),
+                                    color = c.accentBlue,
+                                    strokeWidth = 2.4.dp
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background((if (isDlDone) c.accentGreen else c.accentBlue).copy(alpha = 0.14f))
+                                        .border(1.dp, (if (isDlDone) c.accentGreen else c.accentBlue).copy(alpha = 0.35f), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (isDlDone) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                                        contentDescription = "Download Song",
+                                        tint = if (isDlDone) c.accentGreen else c.accentBlue,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    IconButton(
+                        onClick = onFavoriteToggle,
+                        modifier = Modifier.holdActionHint {
+                            if (isFavorite) "Remove song from Favorites" else "Save song to Favorites"
+                        }
+                    ) {
+                        Icon(
+                            if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            contentDescription = "Favorite",
+                            tint = if (isFavorite) Color(0xFFFF4D6D) else (if (c.isDark) Color.White.copy(0.7f) else Color(0xFF94A3B8)),
+                            modifier = Modifier.size(if (screenHeightDp < 700) 28.dp else 32.dp)
+                        )
+                    }
                 }
-                MusicHapticsControl()
             }
 
             Spacer(Modifier.height(adaptiveSpacerMid))
@@ -5131,24 +5956,16 @@ fun FullScreenMusicPlayer(
 
             Spacer(Modifier.height(adaptiveSpacerSmall))
 
-            // ─── Playback Controls: Shuffle, Prev, Play/Pause, Next, Repeat ──
+            // ─── Main Playback Controls: Prev, Play/Pause, Next ─────────────
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(34.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Shuffle Button
-                IconButton(onClick = onToggleShuffle) {
-                    Icon(
-                        Icons.Rounded.Shuffle,
-                        contentDescription = "Shuffle",
-                        tint = if (isShuffle) c.accentBlue else (if (c.isDark) Color.White.copy(0.5f) else Color(0xFF94A3B8)),
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-
-                // Previous Track
-                IconButton(onClick = onPrev) {
+                IconButton(
+                    onClick = onPrev,
+                    modifier = Modifier.holdActionHint { "Play previous song" }
+                ) {
                     Icon(
                         Icons.Rounded.SkipPrevious,
                         contentDescription = "Previous",
@@ -5157,7 +5974,6 @@ fun FullScreenMusicPlayer(
                     )
                 }
 
-                // Main Radiant Play/Pause Button (Adaptive dimension for all screen sizes)
                 Box(
                     modifier = Modifier.size(adaptivePlayOuterSize),
                     contentAlignment = Alignment.Center
@@ -5166,14 +5982,24 @@ fun FullScreenMusicPlayer(
                         modifier = Modifier
                             .size(adaptivePlayOuterSize)
                             .clip(CircleShape)
-                            .background(if (isPlaying) c.accentBlue.copy(alpha = 0.22f) else Color.Transparent)
+                            .background(if (isPlaying) c.accentBlue.copy(alpha = 0.24f) else Color.Transparent)
                     )
                     Box(
                         modifier = Modifier
                             .size(adaptivePlayInnerSize)
-                            .shadow(if (c.isMatte && c.isDark) 0.dp else 20.dp, CircleShape, ambientColor = c.accentBlue, spotColor = c.accentBlue)
+                            .holdActionHint { if (isPlaying) "Pause song" else "Play song" }
+                            .shadow(
+                                if (c.isMatte && c.isDark) 0.dp else 20.dp,
+                                CircleShape,
+                                ambientColor = c.accentBlue,
+                                spotColor = c.accentGreen
+                            )
                             .clip(CircleShape)
-                            .background(c.accentBlue)
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(c.accentBlue, c.accentGreen)
+                                )
+                            )
                             .clickable(
                                 interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                                 indication = null,
@@ -5190,8 +6016,10 @@ fun FullScreenMusicPlayer(
                     }
                 }
 
-                // Next Track
-                IconButton(onClick = onNext) {
+                IconButton(
+                    onClick = onNext,
+                    modifier = Modifier.holdActionHint { "Play next song" }
+                ) {
                     Icon(
                         Icons.Rounded.SkipNext,
                         contentDescription = "Next",
@@ -5199,148 +6027,218 @@ fun FullScreenMusicPlayer(
                         modifier = Modifier.size(if (screenHeightDp < 700) 36.dp else 42.dp)
                     )
                 }
-
-                // Repeat Mode Button
-                IconButton(onClick = onToggleRepeat) {
-                    val repeatIcon = if (repeatMode == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat
-                    val repeatTint = if (repeatMode != Player.REPEAT_MODE_OFF) c.accentBlue else (if (c.isDark) Color.White.copy(0.5f) else Color(0xFF94A3B8))
-                    Icon(
-                        repeatIcon,
-                        contentDescription = "Repeat",
-                        tint = repeatTint,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
             }
 
             Spacer(Modifier.height(adaptiveSpacerMid))
 
-            // ─── Utility Bottom Controls: Speed, Autoplay, Sleep Timer, Queue, Share ─────────
+            // ─── Bottom Rounded-Square Glass Action Row ─────────────────────
             Row(
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).premiumGlass(useBackdrop = false).border(1.dp, c.glassBorder, RoundedCornerShape(24.dp)).padding(vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
             ) {
-                // 1. Speed Capsule Pill
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Surface(
-                        onClick = onOpenSpeed,
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (playbackSpeed != 1.0f) c.accentBlue.copy(alpha = 0.2f) else (if (c.isDark) Color.White.copy(alpha = 0.08f) else Color(0xFFFFFFFF)),
-                        border = BorderStroke(1.dp, if (playbackSpeed != 1.0f) c.accentBlue.copy(alpha = 0.5f) else (if (c.isDark) Color.White.copy(alpha = 0.12f) else Color(0xFFE2E8F0)))
+                val tileShape = RoundedCornerShape(14.dp)
+                val tileSize = if (screenHeightDp < 700) 46.dp else 50.dp
+                val inactiveBg = if (c.isDark) Color(0xFF151C32).copy(alpha = 0.80f) else Color(0xFFF1F5F9)
+                val activeBg = if (c.isDark) c.accentBlue.copy(alpha = 0.24f) else c.accentBlue.copy(alpha = 0.14f)
+                val inactiveBorder = if (c.isDark) Color.White.copy(alpha = 0.11f) else Color(0xFFCBD5E1)
+                val activeBorder = c.accentBlue.copy(alpha = 0.75f)
+                val labelColor = if (c.isDark) Color.White.copy(alpha = 0.65f) else Color(0xFF64748B)
+
+                @Composable
+                fun GlassActionTile(
+                    label: String,
+                    isActive: Boolean,
+                    modifier: Modifier = Modifier,
+                    holdHint: (() -> String)? = null,
+                    onClick: () -> Unit,
+                    onLongClick: (() -> Unit)? = null,
+                    content: @Composable () -> Unit
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = modifier
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Box(
+                            modifier = Modifier
+                                .size(tileSize)
+                                .clip(tileShape)
+                                .background(if (isActive) activeBg else inactiveBg)
+                                .border(1.dp, if (isActive) activeBorder else inactiveBorder, tileShape)
+                                .then(
+                                    if (holdHint != null && onLongClick == null) {
+                                        Modifier.holdActionHint(hint = holdHint)
+                                    } else Modifier
+                                )
+                                .then(
+                                    if (onLongClick != null) {
+                                        Modifier.combinedClickable(
+                                            onClick = onClick,
+                                            onLongClick = onLongClick
+                                        )
+                                    } else {
+                                        Modifier.clickable(onClick = onClick)
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                Icons.Rounded.Speed,
-                                contentDescription = null,
-                                tint = if (playbackSpeed != 1.0f) c.accentBlue else (if (c.isDark) Color.White.copy(0.7f) else Color(0xFF475569)),
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                "${playbackSpeed}x",
-                                color = if (playbackSpeed != 1.0f) c.accentBlue else (if (c.isDark) Color.White.copy(0.85f) else Color(0xFF0F172A)),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            content()
                         }
+                        Spacer(Modifier.height(5.dp))
+                        Text(
+                            text = label,
+                            color = if (isActive) (if (c.isDark) Color.White else Color(0xFF1E293B)) else labelColor,
+                            fontSize = 11.sp,
+                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    Spacer(Modifier.height(4.dp))
-                    Text("Speed", color = if (c.isDark) Color.White.copy(0.5f) else Color(0xFF64748B), fontSize = 10.sp)
                 }
 
-                // 2. Sound Mode Button (Single-tap cycles through 4 sound profiles: Balanced, Bass Punch, Vocal Boost, 3D Spatial)
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    var showSoundModes by remember { mutableStateOf(false) }
-                    Box {
-                        IconButton(onClick = { showSoundModes = true }) {
-                            Icon(soundMode.icon, contentDescription = "Sound mode: ${soundMode.displayName}",
-                                tint = c.accentBlue, modifier = Modifier.size(22.dp))
-                        }
-                        DropdownMenu(expanded = showSoundModes, onDismissRequest = { showSoundModes = false }) {
-                            MusicSoundMode.entries.forEach { mode ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Column(Modifier.widthIn(max = 240.dp)) {
-                                            Text(mode.displayName, fontWeight = FontWeight.SemiBold)
-                                            Text(mode.description, fontSize = 11.sp)
-                                        }
-                                    },
-                                    leadingIcon = { Icon(mode.icon, contentDescription = null) },
-                                    trailingIcon = {
-                                        if (mode == soundMode) Icon(Icons.Rounded.Check, contentDescription = "Selected")
-                                    },
-                                    onClick = { onSelectSoundMode(mode); showSoundModes = false }
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        soundMode.shortName,
-                        color = c.accentBlue,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
+                GlassActionTile(
+                    label = "Shuffle",
+                    isActive = isShuffle,
+                    modifier = Modifier.weight(1f),
+                    holdHint = { if (isShuffle) "Shuffle is ON · Tap to disable" else "Shuffle queue order" },
+                    onClick = onToggleShuffle
+                ) {
+                    Icon(
+                        Icons.Rounded.Shuffle,
+                        contentDescription = "Shuffle",
+                        tint = if (isShuffle) c.accentBlue else (if (c.isDark) Color.White.copy(0.88f) else Color(0xFF334155)),
+                        modifier = Modifier.size(21.dp)
                     )
                 }
 
-                // 3. Sleep Timer Button
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    IconButton(onClick = onOpenSleepTimer) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                Icons.Rounded.Bedtime,
-                                contentDescription = "Sleep Timer",
-                                tint = if (sleepTimerSecondsRemaining > 0) c.accentBlue else (if (c.isDark) Color.White.copy(0.7f) else Color(0xFF475569))
+                val eqActive = soundMode != MusicSoundMode.ORIGINAL
+                var showSoundModeMenu by remember { mutableStateOf(false) }
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
+                    GlassActionTile(
+                        label = soundMode.shortName,
+                        isActive = eqActive,
+                        onClick = onCycleSoundMode,
+                        onLongClick = { showSoundModeMenu = true }
+                    ) {
+                        Icon(
+                            soundMode.icon,
+                            contentDescription = "Equalizer: ${soundMode.displayName}",
+                            tint = if (eqActive) c.accentBlue else (if (c.isDark) Color.White.copy(0.88f) else Color(0xFF334155)),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showSoundModeMenu,
+                        onDismissRequest = { showSoundModeMenu = false },
+                        containerColor = c.dropdownBg
+                    ) {
+                        MusicSoundMode.entries.forEach { mode ->
+                            val selected = mode == soundMode
+                            DropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text(
+                                            text = mode.displayName,
+                                            color = if (selected) c.accentBlue else c.textPrimary,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                        Text(
+                                            text = mode.description,
+                                            color = c.textSecondary,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        mode.icon,
+                                        contentDescription = null,
+                                        tint = if (selected) c.accentBlue else c.textSecondary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                },
+                                trailingIcon = if (selected) {
+                                    { Icon(Icons.Rounded.Check, contentDescription = null, tint = c.accentBlue, modifier = Modifier.size(17.dp)) }
+                                } else null,
+                                onClick = {
+                                    showSoundModeMenu = false
+                                    onSelectSoundMode(mode)
+                                }
                             )
-                            if (sleepTimerSecondsRemaining > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .align(Alignment.TopEnd)
-                                        .clip(CircleShape)
-                                        .background(c.accentBlue)
-                                )
-                            }
                         }
                     }
-                    Text("Sleep", color = if (c.isDark) Color.White.copy(0.5f) else Color(0xFF64748B), fontSize = 10.sp)
                 }
 
-                // 4. Up Next Queue Button
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    IconButton(onClick = onOpenQueue) {
+                MusicHapticsControl(
+                    onToggleFeedback = onToggleHapticsFeedback,
+                    modifier = Modifier.weight(1f),
+                    tileStyle = true,
+                    tileSize = tileSize,
+                    labelText = "Vibrate",
+                    inactiveBg = inactiveBg,
+                    activeBg = activeBg,
+                    inactiveBorder = inactiveBorder,
+                    activeBorder = activeBorder,
+                    labelColor = labelColor
+                )
+
+                val sleepActive = sleepTimerSecondsRemaining > 0
+                GlassActionTile(
+                    label = "Sleep",
+                    isActive = sleepActive,
+                    modifier = Modifier.weight(1f),
+                    holdHint = {
+                        if (sleepActive) "Sleep Timer active · Tap to adjust" else "Set music sleep timer"
+                    },
+                    onClick = onOpenSleepTimer
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            Icons.AutoMirrored.Rounded.QueueMusic,
-                            contentDescription = "Queue",
-                            tint = if (c.isDark) Color.White.copy(0.85f) else Color(0xFF334155)
+                            Icons.Rounded.Bedtime,
+                            contentDescription = "Sleep Timer",
+                            tint = if (sleepActive) c.accentBlue else (if (c.isDark) Color.White.copy(0.88f) else Color(0xFF334155)),
+                            modifier = Modifier.size(20.dp)
                         )
-                    }
-                    Text("Queue", color = if (c.isDark) Color.White.copy(0.5f) else Color(0xFF64748B), fontSize = 10.sp)
-                }
-
-                // 5. Share Track File Button (Shares actual audio file)
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    IconButton(onClick = {
-                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "audio/*"
-                            putExtra(Intent.EXTRA_STREAM, song.uri)
-                            putExtra(Intent.EXTRA_TEXT, "${song.title} - ${song.artist}")
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        if (sleepActive) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = 3.dp, y = (-2).dp)
+                                    .clip(CircleShape)
+                                    .background(c.accentBlue)
+                            )
                         }
-                        context.startActivity(Intent.createChooser(sendIntent, "Share Music File"))
-                    }) {
-                        Icon(
-                            Icons.Rounded.Share,
-                            contentDescription = "Share",
-                            tint = if (c.isDark) Color.White.copy(0.75f) else Color(0xFF475569)
-                        )
                     }
-                    Text("Share", color = if (c.isDark) Color.White.copy(0.5f) else Color(0xFF64748B), fontSize = 10.sp)
+                }
+
+                val repeatActive = repeatMode != Player.REPEAT_MODE_OFF
+                GlassActionTile(
+                    label = when (repeatMode) {
+                        Player.REPEAT_MODE_ONE -> "Repeat 1"
+                        Player.REPEAT_MODE_ALL -> "Repeat All"
+                        else -> "Repeat"
+                    },
+                    isActive = repeatActive,
+                    modifier = Modifier.weight(1f),
+                    holdHint = {
+                        when (repeatMode) {
+                            Player.REPEAT_MODE_ONE -> "Repeating current song · Tap for Repeat All"
+                            Player.REPEAT_MODE_ALL -> "Repeating all songs · Tap to turn off"
+                            else -> "Repeat is OFF · Tap to repeat this song"
+                        }
+                    },
+                    onClick = onToggleRepeat
+                ) {
+                    Icon(
+                        if (repeatMode == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                        contentDescription = "Repeat",
+                        tint = if (repeatActive) c.accentBlue else (if (c.isDark) Color.White.copy(0.88f) else Color(0xFF334155)),
+                        modifier = Modifier.size(21.dp)
+                    )
                 }
             }
 
@@ -5376,81 +6274,49 @@ fun FullScreenMusicPlayer(
             )
         }
 
-        // ─── Volume Gesture Bar (Right) ─────────────────────────────────────
-        AnimatedVisibility(
-            visible = showVolumeBar,
-            enter = fadeIn(tween(160)) + slideInHorizontally(initialOffsetX = { it }),
-            exit = fadeOut(tween(220)) + slideOutHorizontally(targetOffsetX = { it }),
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .offset(y = (-10).dp)
-                .padding(end = 6.dp)
-        ) {
-            val volumeIcon = when {
-                volumePct <= 0.001f -> Icons.AutoMirrored.Rounded.VolumeOff
-                volumePct < 0.35f -> Icons.AutoMirrored.Rounded.VolumeMute
-                volumePct < 0.70f -> Icons.AutoMirrored.Rounded.VolumeDown
-                else -> Icons.AutoMirrored.Rounded.VolumeUp
-            }
-            MusicVerticalGestureBar(
-                icon = volumeIcon,
-                percentage = volumePct,
-                accentColor = c.accentBlue,
-                onValueChange = {
-                    val newRatio = it.coerceIn(0f, 1f)
-                    volumePct = newRatio
-                    val newVol = (newRatio * maxVolume).roundToInt().coerceIn(0, maxVolume)
-                    if (newVol != audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)) {
-                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newVol, 0)
-                    }
-                    showVolumeBar = true
-                    volumeTouchTrigger = System.currentTimeMillis()
-                }
-            )
-        }
-
         // ─── Instant In-App HUD Feedback Pill ──────────────────────────────
         AnimatedVisibility(
-            visible = hudFeedback != null,
-            enter = fadeIn(tween(90)) + scaleIn(initialScale = 0.88f, animationSpec = spring(stiffness = Spring.StiffnessMedium, dampingRatio = Spring.DampingRatioMediumBouncy)),
+            visible = hudFeedback != null && com.example.ymediaplayer.player.AudioOutputController.highVolumeWarningNonce.longValue <= 0L,
+            enter = fadeIn(tween(90)) + scaleIn(
+                initialScale = 0.88f,
+                animationSpec = spring(stiffness = Spring.StiffnessMedium, dampingRatio = Spring.DampingRatioMediumBouncy)
+            ),
             exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.92f, animationSpec = tween(140)),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(top = 64.dp, start = 24.dp, end = 24.dp)
+                .padding(top = 56.dp, start = 24.dp, end = 24.dp)
         ) {
             hudFeedback?.let { msg ->
                 Surface(
                     shape = RoundedCornerShape(26.dp),
-                    color = Color(0xEE141622),
-                    border = BorderStroke(1.2.dp, msg.accentColor.copy(alpha = 0.75f)),
-                    shadowElevation = 12.dp
+                    color = if (c.isDark) Color(0xEE141622) else Color(0xF5FFFFFF),
+                    border = BorderStroke(1.1.dp, msg.accentColor.copy(alpha = 0.6f)),
+                    shadowElevation = 14.dp
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(msg.accentColor.copy(alpha = 0.22f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(msg.icon, contentDescription = null, tint = msg.accentColor, modifier = Modifier.size(20.dp))
-                        }
-                        Spacer(Modifier.width(12.dp))
+                        Icon(
+                            imageVector = msg.icon,
+                            contentDescription = null,
+                            tint = msg.accentColor,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
                         Column {
                             Text(
                                 text = msg.title,
-                                color = Color.White,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold
+                                color = if (c.isDark) Color.White else Color(0xFF0F172A),
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
                             )
                             if (msg.subtitle.isNotBlank()) {
                                 Text(
                                     text = msg.subtitle,
-                                    color = Color.White.copy(alpha = 0.75f),
+                                    color = if (c.isDark) Color.White.copy(alpha = 0.72f) else Color(0xFF64748B),
                                     fontSize = 11.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -5464,35 +6330,20 @@ fun FullScreenMusicPlayer(
     }
 }
 
-// ─────────────────────────────────────────────────────────────────
-// MUSIC VERTICAL GESTURE BAR COMPONENT (Modern Sleek Edge Capsule Pill)
-// ─────────────────────────────────────────────────────────────────
 @Composable
-private fun MusicVerticalGestureBar(
-    icon: ImageVector,
+private fun rememberGestureSliderHapticUpdater(
     percentage: Float,
-    accentColor: Color,
-    onValueChange: (Float) -> Unit,
-    modifier: Modifier = Modifier
-) {
+    onValueChange: (Float) -> Unit
+): State<(Float) -> Boolean> {
     val view = androidx.compose.ui.platform.LocalView.current
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
     val clampedPct = percentage.coerceIn(0f, 1f)
-    val animatedPct by animateFloatAsState(
-        targetValue = clampedPct,
-        animationSpec = spring(
-            stiffness = Spring.StiffnessHigh,
-            dampingRatio = Spring.DampingRatioNoBouncy
-        ),
-        label = "smoothMusicGesturePct"
-    )
-
-    var isPressed by remember { mutableStateOf(false) }
-
     var lastHapticMilestone by remember { mutableIntStateOf(((clampedPct * 100f) / 5f).roundToInt().coerceIn(0, 20)) }
-    val updateValueWithHaptic: (Float) -> Unit = { newVal ->
+    return rememberUpdatedState { newVal: Float ->
         val cl = newVal.coerceIn(0f, 1f)
         val milestone = ((cl * 100f) / 5f).roundToInt().coerceIn(0, 20)
-        if (milestone != lastHapticMilestone) {
+        val hapticFired = milestone != lastHapticMilestone
+        if (hapticFired) {
             lastHapticMilestone = milestone
             if (milestone == 0) {
                 view.performHaptic(HapticType.LIGHT)
@@ -5502,113 +6353,357 @@ private fun MusicVerticalGestureBar(
                 view.performLevelHaptic((milestone / 20f).coerceIn(0.05f, 1.0f))
             }
         }
-        onValueChange(cl)
+        latestOnValueChange(cl)
+        hapticFired
     }
+}
 
-    val pillWidth = 22.dp
-    val pillHeight = 140.dp
-    val cornerRadius = 11.dp
+// ─────────────────────────────────────────────────────────────────
+// MUSIC HORIZONTAL VOLUME BAR (Top Bar, Non-Dark Surface-Matched)
+// ─────────────────────────────────────────────────────────────────
+@Composable
+private fun MusicHorizontalVolumeBar(
+    icon: ImageVector,
+    percentage: Float,
+    isVisible: Boolean,
+    accentColor: Color,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    onDragStateChange: (Boolean) -> Unit = {}
+) {
+    val c = LocalAppColors.current
+    val secondaryColor = c.accentGreen
+    val view = androidx.compose.ui.platform.LocalView.current
+    val clampedPct = percentage.coerceIn(0f, 1f)
+    var isPressed by remember { mutableStateOf(false) }
+    val idleAnimatedPct by animateFloatAsState(
+        targetValue = clampedPct,
+        animationSpec = spring(
+            stiffness = Spring.StiffnessMediumLow,
+            dampingRatio = Spring.DampingRatioNoBouncy
+        ),
+        label = "smoothMusicHorizontalVolumePct"
+    )
+    val animatedPct = if (isPressed) clampedPct else idleAnimatedPct
+    val barAlpha by animateFloatAsState(
+        targetValue = if (isVisible || isPressed) 1f else 0f,
+        animationSpec = tween(durationMillis = if (isVisible || isPressed) 160 else 260),
+        label = "musicHorizontalVolumeAlpha"
+    )
 
-    // Compact touch target (36.dp wide, 150.dp tall) hugging the screen edge
+    val latestOnDragStateChange by rememberUpdatedState(onDragStateChange)
+    val latestUpdateValue by rememberGestureSliderHapticUpdater(clampedPct, onValueChange)
+
+    val cornerRadius = 18.dp
+    // Neutral surface without dark slate fill so it seamlessly matches the player/card theme canvas
+    val cardSurfaceColor = if (c.isDark) Color.White.copy(alpha = 0.09f) else Color.White.copy(alpha = 0.82f)
+    val cardBorderColor = if (c.isDark) Color.White.copy(alpha = 0.16f) else Color(0xFFCBD5E1)
+    val contentTint = if (c.isDark) Color.White.copy(alpha = 0.92f) else Color(0xFF1E293B)
+    val inactiveTrackColor = if (c.isDark) Color.White.copy(alpha = 0.24f) else Color(0xFFCBD5E1)
+
+    // Keep touch region active even when bar fades out after 2s so sliding there wakes it immediately.
     Box(
         modifier = modifier
-            .width(36.dp)
-            .height(150.dp)
-            .pointerInput(clampedPct) {
+            .height(38.dp)
+            .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    val downY = down.position.y
-                    val barHeight = size.height.toFloat().coerceAtLeast(1f)
+                    down.consume()
+                    val totalW = size.width.toFloat().coerceAtLeast(1f)
+                    val trackLeft = 42.dp.toPx()
+                    val trackRight = (totalW - 14.dp.toPx()).coerceAtLeast(trackLeft + 1f)
+                    val trackSpan = (trackRight - trackLeft).coerceAtLeast(1f)
+
+                    fun pctForX(x: Float): Float =
+                        ((x - trackLeft) / trackSpan).coerceIn(0f, 1f)
+
+                    val downX = down.position.x
                     var hasMoved = false
                     isPressed = true
+                    latestOnDragStateChange(true)
 
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id }
-                        if (change == null || !change.pressed) break
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                            if (change == null || !change.pressed) break
 
-                        val currentY = change.position.y
-                        if (abs(currentY - downY) > 5f) {
-                            hasMoved = true
-                            val targetPct = (1f - (currentY / barHeight)).coerceIn(0f, 1f)
-                            updateValueWithHaptic(targetPct)
-                            change.consume()
+                            val currentX = change.position.x
+                            if (hasMoved || abs(currentX - downX) > 2f) {
+                                hasMoved = true
+                                latestUpdateValue(pctForX(currentX))
+                                change.consume()
+                            }
                         }
-                    }
-                    isPressed = false
 
-                    if (!hasMoved) {
-                        view.performHaptic(HapticType.TICK)
-                        val targetPct = (1f - (downY / barHeight)).coerceIn(0f, 1f)
-                        updateValueWithHaptic(targetPct)
+                        if (!hasMoved) {
+                            if (!latestUpdateValue(pctForX(downX))) {
+                                view.performHaptic(HapticType.TICK)
+                            }
+                        }
+                    } finally {
+                        isPressed = false
+                        latestOnDragStateChange(false)
+                    }
+                }
+            }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = barAlpha }
+                .clip(RoundedCornerShape(cornerRadius))
+                .background(cardSurfaceColor)
+                .border(1.dp, cardBorderColor, RoundedCornerShape(cornerRadius))
+                .padding(start = 14.dp, end = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = "Volume",
+            tint = contentTint,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.width(10.dp))
+        androidx.compose.foundation.Canvas(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+        ) {
+            val trackH = 3.5.dp.toPx()
+            val cy = size.height / 2f
+            val leftX = 4.dp.toPx()
+            val rightX = (size.width - 4.dp.toPx()).coerceAtLeast(leftX + 1f)
+            val span = rightX - leftX
+            val thumbX = leftX + (span * animatedPct)
+
+            drawLine(
+                color = inactiveTrackColor,
+                start = Offset(leftX, cy),
+                end = Offset(rightX, cy),
+                strokeWidth = trackH,
+                cap = StrokeCap.Round
+            )
+
+            if (animatedPct > 0.005f) {
+                drawLine(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(accentColor, secondaryColor),
+                        startX = leftX,
+                        endX = thumbX
+                    ),
+                    start = Offset(leftX, cy),
+                    end = Offset(thumbX, cy),
+                    strokeWidth = trackH,
+                    cap = StrokeCap.Round
+                )
+            }
+
+            val glowR = if (isPressed) 11.dp.toPx() else 9.dp.toPx()
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        accentColor.copy(alpha = 0.72f),
+                        secondaryColor.copy(alpha = 0.28f),
+                        Color.Transparent
+                    ),
+                    center = Offset(thumbX, cy),
+                    radius = glowR
+                ),
+                radius = glowR,
+                center = Offset(thumbX, cy)
+            )
+            drawCircle(
+                color = if (c.isDark) Color.White else accentColor,
+                radius = if (isPressed) 6.dp.toPx() else 5.2.dp.toPx(),
+                center = Offset(thumbX, cy)
+            )
+        }
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────
+// MUSIC VERTICAL GESTURE BAR COMPONENT (Brightness Edge HUD)
+// ─────────────────────────────────────────────────────────────────
+@Composable
+private fun MusicVerticalGestureBar(
+    icon: ImageVector,
+    percentage: Float,
+    accentColor: Color,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    pillHeight: androidx.compose.ui.unit.Dp = 248.dp,
+    onDragStateChange: (Boolean) -> Unit = {}
+) {
+    val c = LocalAppColors.current
+    val secondaryColor = c.accentGreen
+    val view = androidx.compose.ui.platform.LocalView.current
+    val clampedPct = percentage.coerceIn(0f, 1f)
+    var isPressed by remember { mutableStateOf(false) }
+    val idleAnimatedPct by animateFloatAsState(
+        targetValue = clampedPct,
+        animationSpec = spring(
+            stiffness = Spring.StiffnessMediumLow,
+            dampingRatio = Spring.DampingRatioNoBouncy
+        ),
+        label = "smoothMusicGesturePct"
+    )
+    // Track finger 1:1 while sliding; only animate smoothly when external events change value
+    val animatedPct = if (isPressed) clampedPct else idleAnimatedPct
+
+    val latestOnDragStateChange by rememberUpdatedState(onDragStateChange)
+    val latestUpdateValue by rememberGestureSliderHapticUpdater(clampedPct, onValueChange)
+
+    val pillWidth = 34.dp
+    val cornerRadius = 17.dp
+
+    // Track bounds aligned precisely with top icon padding and bottom canvas inset
+    Box(
+        modifier = modifier
+            .width(44.dp)
+            .height(pillHeight)
+            .pointerInput(pillHeight) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    val totalH = size.height.toFloat().coerceAtLeast(1f)
+                    val trackTop = 45.dp.toPx()
+                    val trackBottom = (totalH - 19.dp.toPx()).coerceAtLeast(trackTop + 1f)
+                    val trackSpan = (trackBottom - trackTop).coerceAtLeast(1f)
+
+                    fun pctForY(y: Float): Float =
+                        (1f - ((y - trackTop) / trackSpan)).coerceIn(0f, 1f)
+
+                    val downY = down.position.y
+                    var hasMoved = false
+                    isPressed = true
+                    latestOnDragStateChange(true)
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                            if (change == null || !change.pressed) break
+
+                            val currentY = change.position.y
+                            if (hasMoved || abs(currentY - downY) > 2f) {
+                                hasMoved = true
+                                latestUpdateValue(pctForY(currentY))
+                                change.consume()
+                            }
+                        }
+
+                        if (!hasMoved) {
+                            if (!latestUpdateValue(pctForY(downY))) {
+                                view.performHaptic(HapticType.TICK)
+                            }
+                        }
+                    } finally {
+                        isPressed = false
+                        latestOnDragStateChange(false)
                     }
                 }
             },
         contentAlignment = Alignment.Center
     ) {
-        // Main Modern Frosted Capsule Pill
-        Box(
+        Column(
             modifier = Modifier
                 .width(pillWidth)
                 .height(pillHeight)
                 .shadow(
-                    elevation = if (isPressed) 10.dp else 6.dp,
+                    elevation = if (isPressed) 12.dp else 6.dp,
                     shape = RoundedCornerShape(cornerRadius),
-                    ambientColor = Color.Black.copy(alpha = 0.5f),
-                    spotColor = accentColor.copy(alpha = 0.4f)
+                    ambientColor = Color.Black.copy(alpha = 0.45f),
+                    spotColor = accentColor.copy(alpha = 0.40f)
                 )
                 .clip(RoundedCornerShape(cornerRadius))
-                .background(Color(0xDD0D0F18))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color(0x6627345A),
+                            Color(0x70171D34)
+                        )
+                    )
+                )
                 .border(
                     width = 1.dp,
                     brush = Brush.verticalGradient(
                         listOf(
-                            Color.White.copy(alpha = 0.35f),
-                            accentColor.copy(alpha = 0.40f),
-                            Color.White.copy(alpha = 0.10f)
+                            Color.White.copy(alpha = 0.28f),
+                            Color.White.copy(alpha = 0.12f)
                         )
                     ),
                     shape = RoundedCornerShape(cornerRadius)
                 )
+                .padding(top = 12.dp, bottom = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Fluid Track Fill from Bottom
-            Box(
+            Icon(
+                imageVector = icon,
+                contentDescription = "Volume",
+                tint = Color.White.copy(alpha = 0.94f),
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.height(10.dp))
+            androidx.compose.foundation.Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .fillMaxHeight(animatedPct)
-                    .align(Alignment.BottomCenter)
-                    .clip(RoundedCornerShape(bottomStart = cornerRadius, bottomEnd = cornerRadius))
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                accentColor.copy(alpha = 0.95f),
-                                accentColor
-                            )
-                        )
-                    )
-            )
-
-            // Centered Indicator Icon inside the Capsule
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(vertical = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceBetween
+                    .weight(1f)
             ) {
-                Text(
-                    text = "${(clampedPct * 100).roundToInt()}",
-                    color = Color.White.copy(alpha = 0.92f),
-                    fontSize = 8.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace
+                val trackW = 3.5.dp.toPx()
+                val cx = size.width / 2f
+                val topY = 5.dp.toPx()
+                val bottomY = (size.height - 5.dp.toPx()).coerceAtLeast(topY + 1f)
+                val span = bottomY - topY
+                val thumbY = bottomY - (span * animatedPct)
+
+                // Inactive background track
+                drawLine(
+                    color = Color.White.copy(alpha = 0.28f),
+                    start = Offset(cx, topY),
+                    end = Offset(cx, bottomY),
+                    strokeWidth = trackW,
+                    cap = StrokeCap.Round
                 )
 
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (animatedPct > 0.35f) Color.White else accentColor,
-                    modifier = Modifier.size(13.dp)
+                // Active theme gradient fill
+                if (animatedPct > 0.005f) {
+                    drawLine(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                accentColor,
+                                secondaryColor
+                            ),
+                            startY = thumbY,
+                            endY = bottomY
+                        ),
+                        start = Offset(cx, thumbY),
+                        end = Offset(cx, bottomY),
+                        strokeWidth = trackW,
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                // Glowing white circular thumb matching horizontal progress bar
+                val glowR = if (isPressed) 11.dp.toPx() else 9.dp.toPx()
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            accentColor.copy(alpha = 0.78f),
+                            secondaryColor.copy(alpha = 0.30f),
+                            Color.Transparent
+                        ),
+                        center = Offset(cx, thumbY),
+                        radius = glowR
+                    ),
+                    radius = glowR,
+                    center = Offset(cx, thumbY)
+                )
+                drawCircle(
+                    color = Color.White,
+                    radius = if (isPressed) 6.dp.toPx() else 5.2.dp.toPx(),
+                    center = Offset(cx, thumbY)
                 )
             }
         }
@@ -5626,13 +6721,9 @@ data class VisualStyleOption(
 )
 
 val visualStylesList = listOf(
-    VisualStyleOption("VINYL", "Vinyl Record", "Silky turntable vinyl with smooth inertia & realistic tonearm", Icons.Rounded.Album),
-    VisualStyleOption("CARD", "Frosted Studio Card", "Floating album frame with moving reflections and live spectrum", Icons.Rounded.CropPortrait),
-    VisualStyleOption("SONIC_REACTOR", "Sonic Reactor", "Live radial spectrum with precision rings and an illuminated artwork core", Icons.Rounded.GraphicEq),
-    VisualStyleOption("CASSETTE", "Studio Cassette", "Smoked studio cassette with moving tape reels and a stereo level meter", Icons.Rounded.Audiotrack),
-    VisualStyleOption("CYBER_ORB", "Aurora Orb", "Flowing orbital bands and drifting particles around your artwork", Icons.Rounded.Radio),
-    VisualStyleOption("WAVE", "Aurora Wave", "Live waveform ribbons beneath a floating album frame", Icons.Rounded.Waves),
-    VisualStyleOption("ECLIPSE", "Celestial Eclipse", "Golden solar corona, luminous orbit and drifting celestial particles", Icons.Rounded.Flare),
+    VisualStyleOption("CARD", "Compact Studio Card", "Rounded album artwork with blue-violet glow and clean controls", Icons.Rounded.CropPortrait),
+    VisualStyleOption("SONIC_REACTOR", "Beat Reactive", "Smooth waveform rings and equalizer motion shaped by the song", Icons.Rounded.GraphicEq),
+    VisualStyleOption("VINYL", "DJ Vinyl", "Interactive turntable, tonearm and seamless scratch control", Icons.Rounded.Album),
 )
 
 @Composable
@@ -5657,7 +6748,7 @@ private fun VisualStylePickerDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Player Visual Theme",
+                    text = "Player Design",
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     color = c.textPrimary
@@ -6206,129 +7297,34 @@ private fun SleepTimerDialog(
 }
 
 // ─────────────────────────────────────────────────────────────────
-// SPEED SELECTOR DIALOG
-// ─────────────────────────────────────────────────────────────────
-@Composable
-private fun SpeedSelectorDialog(
-    currentSpeed: Float,
-    onSelectSpeed: (Float) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val c = LocalAppColors.current
-    val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
-
-    Dialog(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(26.dp))
-                .background(c.dropdownBg)
-                .border(1.dp, c.glassBorder, RoundedCornerShape(26.dp))
-                .padding(22.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Speed, contentDescription = null, tint = c.accentBlue)
-                Spacer(Modifier.width(8.dp))
-                Text("Playback Speed", color = c.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-            }
-            Spacer(Modifier.height(14.dp))
-
-            speeds.forEach { speed ->
-                val isSelected = currentSpeed == speed
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (isSelected) c.accentBlue.copy(0.2f) else c.glassBg)
-                        .border(0.5.dp, if (isSelected) c.accentBlue else Color.Transparent, RoundedCornerShape(12.dp))
-                        .clickable { onSelectSpeed(speed) }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "${speed}x ${if (speed == 1.0f) "(Normal)" else ""}",
-                        color = if (isSelected) c.accentBlue else c.textPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                    )
-                    if (isSelected) {
-                        Icon(Icons.Rounded.Check, contentDescription = null, tint = c.accentBlue, modifier = Modifier.size(18.dp))
-                    }
-                }
-            }
-        }
-    }
-}
-
-// ─────────────────────────────────────────────────────────────────
 // SONG INFO DIALOG
 // ─────────────────────────────────────────────────────────────────
 @Composable
 private fun SongInfoDialog(song: MusicItem, onDismiss: () -> Unit) {
-    val c = LocalAppColors.current
     val context = LocalContext.current
-    val playCount = remember { AppPreferences(context).getPlayCount(song.uri.toString()) }
-    Dialog(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(26.dp))
-                .background(c.dropdownBg)
-                .border(1.dp, c.glassBorder, RoundedCornerShape(26.dp))
-                .padding(22.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Info, contentDescription = null, tint = c.accentBlue)
-                Spacer(Modifier.width(8.dp))
-                Text("Track Details", color = c.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-            }
-            Spacer(Modifier.height(16.dp))
-
-            InfoRow("Title", song.title)
-            InfoRow("Artist", song.artist)
-            InfoRow("Album", song.album)
-            InfoRow("Duration", formatTime(song.duration))
-            InfoRow("Total Plays", "$playCount plays")
-            InfoRow("File Size", formatSize(song.size))
-            if (song.path.isNotBlank()) {
-                InfoRow("Path", song.path)
-            } else if (song.relativePath.isNotBlank()) {
-                InfoRow("Folder", song.relativePath)
-            }
-            InfoRow("URI", song.uri.toString())
-
-            Spacer(Modifier.height(18.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(
-                    onClick = {
-                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "audio/*"
-                            putExtra(Intent.EXTRA_STREAM, song.uri)
-                            putExtra(Intent.EXTRA_TEXT, "${song.title} - ${song.artist}")
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        context.startActivity(Intent.createChooser(sendIntent, "Share Music File"))
-                    },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Share")
+    RichSongInfoDialog(
+        song = song,
+        onShare = {
+            val isRemote = song.path.startsWith("https://", ignoreCase = true) ||
+                song.path.startsWith("http://", ignoreCase = true)
+            val sendIntent = if (isRemote) {
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, song.title)
+                    putExtra(Intent.EXTRA_TEXT, "${song.title} - ${song.artist}\n${song.path}")
                 }
-                Button(
-                    onClick = onDismiss,
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = c.accentBlue, contentColor = c.onAccent),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("Close")
+            } else {
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "audio/*"
+                    putExtra(Intent.EXTRA_STREAM, song.uri)
+                    putExtra(Intent.EXTRA_TEXT, "${song.title} - ${song.artist}")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
             }
-        }
-    }
+            context.startActivity(Intent.createChooser(sendIntent, "Share Song"))
+        },
+        onDismiss = onDismiss
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -6336,6 +7332,10 @@ private fun SongInfoDialog(song: MusicItem, onDismiss: () -> Unit) {
 private fun SongActionMenuSheet(
     song: MusicItem,
     isFavorite: Boolean,
+    isOnlineTrack: Boolean = false,
+    downloadState: com.example.ymediaplayer.data.online.SongDownloadState? = null,
+    isDownloaded: Boolean = false,
+    onDownload: () -> Unit = {},
     onPlayNext: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onToggleFavorite: () -> Unit,
@@ -6408,6 +7408,51 @@ private fun SongActionMenuSheet(
 
             HorizontalDivider(color = c.glassBorder, thickness = 0.8.dp)
             Spacer(Modifier.height(8.dp))
+
+            val menuContext = LocalContext.current
+            val isSpeakerForced by remember { com.example.ymediaplayer.player.AudioOutputController.forceSpeakerOutput }
+            val hasEarphones by remember { com.example.ymediaplayer.player.AudioOutputController.earphonesConnected }
+            LaunchedEffect(Unit) {
+                com.example.ymediaplayer.player.AudioOutputController.refreshConnectionState(menuContext)
+            }
+            ActionMenuItem(
+                icon = if (isSpeakerForced) Icons.Rounded.Headphones else Icons.AutoMirrored.Rounded.VolumeUp,
+                tint = c.accentBlue,
+                title = if (isSpeakerForced) "Switch Audio to Earphones" else "Switch Audio to Phone Speaker",
+                subtitle = when {
+                    isSpeakerForced -> "Playing on Phone Speaker · Single tap for Earphones"
+                    hasEarphones -> "Playing on Earphones · Single tap for Phone Speaker"
+                    else -> "Switch media audio between Earphones & Phone Speaker"
+                },
+                onClick = {
+                    val nowSpeaker = MusicService.toggleAudioOutputRoute(menuContext)
+                    Toast.makeText(
+                        menuContext,
+                        if (nowSpeaker) "Switched output to Phone Speaker" else "Switched output to Earphones",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    onDismiss()
+                }
+            )
+
+            if (isOnlineTrack) {
+                val isDlNow = downloadState?.status == com.example.ymediaplayer.data.online.SongDownloadStatus.DOWNLOADING
+                val isDlDone = isDownloaded || downloadState?.status == com.example.ymediaplayer.data.online.SongDownloadStatus.COMPLETED
+                ActionMenuItem(
+                    icon = if (isDlDone) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                    tint = if (isDlDone) c.accentGreen else c.accentBlue,
+                    title = when {
+                        isDlNow -> "Downloading (${(downloadState.progress * 100f).toInt().coerceIn(0, 99)}%)"
+                        isDlDone -> "Downloaded in Offline Music"
+                        else -> "Download Song"
+                    },
+                    subtitle = if (isDlDone) "Saved in Downloads/AllRounderPlayer/Offline Music"
+                        else "Save track to Downloads/AllRounderPlayer/Offline Music",
+                    onClick = {
+                        if (!isDlNow) onDownload()
+                    }
+                )
+            }
 
             ActionMenuItem(
                 icon = Icons.AutoMirrored.Rounded.QueueMusic,
@@ -6718,7 +7763,7 @@ fun BeatVisualizer(
     LaunchedEffect(isPlaying, barCount) {
         var lastNs = 0L
         var idleFrames = 0
-        while (true) {
+        while (isActive) {
             if (!latestPlaying && idleFrames >= 24) break
             withFrameNanos { ns ->
                 val dt = if (lastNs == 0L) 0.016f else ((ns - lastNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
@@ -6800,7 +7845,6 @@ fun BeatVisualizer(
 // ─────────────────────────────────────────────────────────────────
 // MUSIC SEEKBAR
 // ─────────────────────────────────────────────────────────────────
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MusicSeekBar(
     currentPosition: Long,
@@ -6816,37 +7860,40 @@ private fun MusicSeekBar(
 
     var lastSyncPos by remember { mutableFloatStateOf(currentPosition.toFloat()) }
     var lastSyncTime by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
+    val latestOnSeek by rememberUpdatedState(onSeek)
+    val latestIsPlaying by rememberUpdatedState(isPlaying)
 
     LaunchedEffect(currentPosition, isPlaying, pendingSeekPosition) {
         val seekTarget = pendingSeekPosition
         if (seekTarget != null && kotlin.math.abs(currentPosition - seekTarget) > 1_000L) {
-            // Player polling can briefly report its pre-seek position. Keep the
-            // user's target on screen until the player catches up with the seek.
             return@LaunchedEffect
         }
         if (seekTarget != null) pendingSeekPosition = null
         if (!isDragging) {
-            lastSyncPos = currentPosition.toFloat()
-            lastSyncTime = android.os.SystemClock.elapsedRealtime()
-            smoothPosition = currentPosition.toFloat()
+            val drift = kotlin.math.abs(currentPosition - smoothPosition)
+            // Avoid snapping backwards slightly on periodic polling ticks while playing smoothly.
+            if (!isPlaying || drift > 450f || currentPosition < 400L) {
+                lastSyncPos = currentPosition.toFloat()
+                lastSyncTime = android.os.SystemClock.elapsedRealtime()
+                smoothPosition = currentPosition.toFloat()
+            }
         }
     }
 
     LaunchedEffect(pendingSeekPosition) {
         val seekTarget = pendingSeekPosition ?: return@LaunchedEffect
-        delay(4_000L)
+        delay(2_200L)
         if (pendingSeekPosition == seekTarget) {
-            // A non-seekable or failed source must not leave the progress frozen.
             pendingSeekPosition = null
         }
     }
 
-    // 60fps / 120fps buttery smooth frame clock for continuous fluid progress
+    // 60fps / 120fps continuous frame clock for silky smooth progress motion
     LaunchedEffect(isPlaying, duration) {
         if (!isPlaying || duration <= 0) return@LaunchedEffect
         while (isActive) {
             withFrameMillis { _ ->
-                if (!isDragging && pendingSeekPosition == null) {
+                if (!isDragging && pendingSeekPosition == null && latestIsPlaying) {
                     val elapsed = (android.os.SystemClock.elapsedRealtime() - lastSyncTime).coerceAtLeast(0L)
                     val interpolated = (lastSyncPos + elapsed).coerceIn(0f, duration.toFloat().coerceAtLeast(1f))
                     smoothPosition = interpolated
@@ -6856,67 +7903,107 @@ private fun MusicSeekBar(
     }
 
     val c = LocalAppColors.current
+    val maxDur = duration.toFloat().coerceAtLeast(1f)
 
     val currentDisplayValue = when {
-        isDragging -> scrubPosition
-        pendingSeekPosition != null -> pendingSeekPosition!!.toFloat()
-        else -> smoothPosition.coerceIn(0f, duration.toFloat().coerceAtLeast(1f))
+        isDragging -> scrubPosition.coerceIn(0f, maxDur)
+        pendingSeekPosition != null -> pendingSeekPosition!!.toFloat().coerceIn(0f, maxDur)
+        else -> smoothPosition.coerceIn(0f, maxDur)
     }
+    val fraction = (currentDisplayValue / maxDur).coerceIn(0f, 1f)
 
     val view = androidx.compose.ui.platform.LocalView.current
 
     Column(modifier = modifier) {
-        Slider(
-            value = currentDisplayValue,
-            onValueChange = {
-                isDragging = true
-                scrubPosition = it
-            },
-            onValueChangeFinished = {
-                isDragging = false
-                val targetPosition = scrubPosition.toLong()
-                pendingSeekPosition = targetPosition
-                smoothPosition = targetPosition.toFloat()
-                lastSyncPos = targetPosition.toFloat()
-                lastSyncTime = android.os.SystemClock.elapsedRealtime()
-                onSeek(targetPosition)
-                view.performHaptic(HapticType.LIGHT)
-            },
-            valueRange = 0f..duration.toFloat().coerceAtLeast(1f),
+        Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(32.dp),
-            thumb = {
-                Box(
-                    modifier = Modifier
-                        .size(13.dp)
-                        .shadow(if (isDragging) 6.dp else 3.dp, CircleShape, ambientColor = Color.White, spotColor = c.accentBlue)
-                        .clip(CircleShape)
-                        .background(Color.White)
-                        .border(2.dp, c.accentBlue, CircleShape)
-                )
-            },
-            track = { sliderState ->
-                SliderDefaults.Track(
-                    sliderState = sliderState,
-                    modifier = Modifier
-                        .height(3.dp)
-                        .clip(RoundedCornerShape(1.5.dp)),
-                    colors = SliderDefaults.colors(
-                        activeTrackColor = c.accentBlue,
-                        inactiveTrackColor = if (c.isDark) Color.White.copy(alpha = 0.22f) else Color(0xFFE2E8F0)
-                    ),
-                    thumbTrackGapSize = 0.dp,
-                    trackInsideCornerSize = 0.dp,
-                    drawStopIndicator = null
-                )
-            },
-            colors = SliderDefaults.colors(
-                thumbColor = Color.White,
-                activeTrackColor = c.accentBlue,
-                inactiveTrackColor = if (c.isDark) Color.White.copy(alpha = 0.22f) else Color(0xFFE2E8F0)
+                .height(34.dp)
+                .pointerInput(duration) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        val padPx = 8.dp.toPx()
+                        val span = (size.width.toFloat() - padPx * 2f).coerceAtLeast(1f)
+                        fun posForX(x: Float): Float =
+                            (((x - padPx) / span).coerceIn(0f, 1f)) * maxDur
+
+                        isDragging = true
+                        scrubPosition = posForX(down.position.x)
+
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (change == null || !change.pressed) break
+                                scrubPosition = posForX(change.position.x)
+                                change.consume()
+                            }
+                        } finally {
+                            val targetPosition = scrubPosition.toLong().coerceIn(0L, duration.coerceAtLeast(0L))
+                            isDragging = false
+                            pendingSeekPosition = targetPosition
+                            smoothPosition = targetPosition.toFloat()
+                            lastSyncPos = targetPosition.toFloat()
+                            lastSyncTime = android.os.SystemClock.elapsedRealtime()
+                            latestOnSeek(targetPosition)
+                            view.performHaptic(HapticType.LIGHT)
+                        }
+                    }
+                }
+        ) {
+            val padPx = 8.dp.toPx()
+            val startX = padPx
+            val endX = (size.width - padPx).coerceAtLeast(startX + 1f)
+            val cy = size.height / 2f
+            val trackStroke = 3.6.dp.toPx()
+            val thumbX = startX + (endX - startX) * fraction
+
+            // Inactive background track
+            drawLine(
+                color = if (c.isDark) Color.White.copy(alpha = 0.22f) else Color(0xFFE2E8F0),
+                start = Offset(startX, cy),
+                end = Offset(endX, cy),
+                strokeWidth = trackStroke,
+                cap = StrokeCap.Round
             )
-        )
+
+            // Active VIBGYOR theme gradient fill
+            if (fraction > 0.002f) {
+                drawLine(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(c.accentGreen, c.accentBlue),
+                        startX = startX,
+                        endX = thumbX.coerceAtLeast(startX + 1f)
+                    ),
+                    start = Offset(startX, cy),
+                    end = Offset(thumbX, cy),
+                    strokeWidth = trackStroke,
+                    cap = StrokeCap.Round
+                )
+            }
+
+            // Glowing white thumb
+            val glowR = if (isDragging) 11.5.dp.toPx() else 9.dp.toPx()
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        c.accentBlue.copy(alpha = 0.78f),
+                        c.accentGreen.copy(alpha = 0.30f),
+                        Color.Transparent
+                    ),
+                    center = Offset(thumbX, cy),
+                    radius = glowR
+                ),
+                radius = glowR,
+                center = Offset(thumbX, cy)
+            )
+            drawCircle(
+                color = Color.White,
+                radius = if (isDragging) 6.8.dp.toPx() else 5.5.dp.toPx(),
+                center = Offset(thumbX, cy)
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween
@@ -6974,11 +8061,20 @@ fun MusicAlbumArtImage(
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
     iconSize: androidx.compose.ui.unit.Dp = 36.dp,
-    seedText: String = ""
+    seedText: String = "",
+    highQuality: Boolean = false
 ) {
     val context = LocalContext.current
-    val request = remember(context, artUri) {
-        ImageRequest.Builder(context).data(artUri).crossfade(180).build()
+    val request = remember(context, artUri, highQuality) {
+        // Artwork rows are recycled while scrolling. Disabling per-item
+        // crossfades prevents a burst of animation work on the UI thread.
+        ImageRequest.Builder(context)
+            .data(artUri)
+            .apply {
+                if (highQuality) size(coil3.size.Size.ORIGINAL)
+            }
+            .crossfade(false)
+            .build()
     }
     Box(modifier = modifier) {
         FallbackMusicNoteIcon(iconSize = iconSize, seedText = seedText)

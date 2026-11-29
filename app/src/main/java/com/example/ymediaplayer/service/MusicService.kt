@@ -24,8 +24,11 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
-import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import com.example.ymediaplayer.data.online.ChunkedOnlineDataSource
+import com.example.ymediaplayer.data.online.JioSaavnClient
+import com.example.ymediaplayer.data.online.OnlineStreamResolver
+import com.example.ymediaplayer.data.online.YouTubeInnertubeClient
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
@@ -76,8 +79,14 @@ class MusicService : MediaSessionService() {
     private val mainHandler by lazy { Handler(android.os.Looper.getMainLooper()) }
     private var audioRecoveryAttempt = 0
     private var audioRecoveryJob: Job? = null
+    private var routeRecoveryJob: Job? = null
+    private var playbackVerifyJob: Job? = null
     private var artworkJob: Job? = null
     private var lastReadyAtMs = 0L
+    private var routeGeneration = 0L
+    @Volatile private var routeNeedsRebind = false
+    private var knownExternalDeviceIds: Set<Int> = emptySet()
+    private var audioRouteCallback: android.media.AudioDeviceCallback? = null
     private var musicHaptics: VideoHaptics? = null
     private val musicSoundProcessor = MusicSoundProcessor()
     private val hapticPreferences by lazy { getSharedPreferences("ymedia_prefs", Context.MODE_PRIVATE) }
@@ -112,6 +121,7 @@ class MusicService : MediaSessionService() {
         const val ACTION_STOP = "com.example.ymediaplayer.ACTION_STOP"
         private const val ACTION_PLAY_PENDING = "com.example.ymediaplayer.ACTION_PLAY_PENDING"
         private var pendingSong: MusicItem? = null
+        @Volatile private var forceRecordNextPlay: Boolean = false
 
         var currentAudioSessionId: androidx.compose.runtime.MutableState<Int> =
             androidx.compose.runtime.mutableIntStateOf(0)
@@ -150,7 +160,7 @@ class MusicService : MediaSessionService() {
             currentBassBoost.floatValue = prefs.getEqBassBoost()
             currentVirtualizer.floatValue = prefs.getEqVirtualizer()
             currentPresetName.value = prefs.getEqPreset()
-            val namedPresets = MusicSoundMode.entries.map { it.displayName } + listOf("Flat", "Balanced Pure", "3D Spatial")
+            val namedPresets = MusicSoundMode.entries.map { it.displayName } + listOf("Original", "Flat", "Balanced Pure", "3D Spatial")
             if (currentPresetName.value in namedPresets) {
                 val mode = currentSoundMode.value
                 currentEqBands.value = mode.bands
@@ -163,14 +173,15 @@ class MusicService : MediaSessionService() {
         }
 
         fun applySoundMode(context: Context, mode: MusicSoundMode) {
-            val prefs = AppPreferences(context)
             currentSoundMode.value = mode
-            prefs.setMusicSoundMode(mode.id)
             isEqEnabled.value = mode != MusicSoundMode.ORIGINAL
             currentEqBands.value = mode.bands
             currentBassBoost.floatValue = mode.bassBoost
             currentVirtualizer.floatValue = mode.virtualizer
             currentPresetName.value = mode.displayName
+            serviceInstance?.applyCurrentEffects()
+            val prefs = AppPreferences(context)
+            prefs.setMusicSoundMode(mode.id)
             prefs.saveEqSettings(
                 preset = mode.displayName,
                 bands = mode.bands,
@@ -178,7 +189,6 @@ class MusicService : MediaSessionService() {
                 virt = mode.virtualizer,
                 enabled = isEqEnabled.value
             )
-            serviceInstance?.applyCurrentEffects()
         }
 
         fun applyPreset(context: Context, preset: MusicEqPreset) {
@@ -303,6 +313,7 @@ class MusicService : MediaSessionService() {
 
         fun seekToPosition(positionMs: Long) {
             val target = positionMs.coerceAtLeast(0L)
+            com.example.ymediaplayer.player.LiveScratchPcmRing.onSeek(target)
             if (isUsingFallbackEngine.value) {
                 serviceInstance?.seekVlcFallback(target)
                 return
@@ -312,11 +323,35 @@ class MusicService : MediaSessionService() {
 
         fun setPlaybackParameters(speed: Float, pitch: Float = 1f) {
             val safeSpeed = speed.coerceIn(0.25f, 4.0f)
+            com.example.ymediaplayer.player.LiveScratchPcmRing.onPlaybackParameters(safeSpeed)
             if (isUsingFallbackEngine.value) {
                 serviceInstance?.setVlcFallbackRate(safeSpeed)
                 return
             }
             playerInstance?.playbackParameters = PlaybackParameters(safeSpeed, pitch.coerceIn(0.5f, 2.0f))
+        }
+
+        internal val interruptionTracker = com.example.ymediaplayer.player.PlaybackInterruptionTracker(false)
+
+        fun onBypassAudioFocusChanged(bypass: Boolean) {
+            interruptionTracker.onBypassChanged(bypass)
+            if (bypass) {
+                serviceInstance?.abandonMusicAudioFocus()
+            } else if (isMusicPlaying.value) {
+                serviceInstance?.requestMusicAudioFocus()
+            }
+        }
+
+        fun toggleAudioOutputRoute(context: Context): Boolean {
+            val nextSpeaker = !com.example.ymediaplayer.player.AudioOutputController.forceSpeakerOutput.value
+            com.example.ymediaplayer.player.AudioOutputController.forceSpeakerOutput.value = nextSpeaker
+            com.example.ymediaplayer.player.AudioOutputController.applyPreferredOutput(
+                playerInstance,
+                context,
+                nextSpeaker
+            )
+            serviceInstance?.musicHaptics?.refreshRoute()
+            return nextSpeaker
         }
 
         var currentMusicItem: androidx.compose.runtime.MutableState<MusicItem?> =
@@ -383,8 +418,14 @@ class MusicService : MediaSessionService() {
 
         fun setRepeatMode(mode: Int) {
             repeatMode.intValue = mode
-            playerInstance?.repeatMode = mode
+            val player = playerInstance
+            player?.repeatMode = mode
             syncAutoAdvance()
+            if (mode != Player.REPEAT_MODE_OFF && player != null && player.playbackState == Player.STATE_ENDED) {
+                player.seekTo(0L)
+                player.playWhenReady = true
+                player.play()
+            }
         }
 
         fun setShuffleEnabled(enabled: Boolean) {
@@ -424,6 +465,26 @@ class MusicService : MediaSessionService() {
             player.prepare()
             player.playWhenReady = playing
             return true
+        }
+
+        fun enqueueLast(song: MusicItem): Boolean {
+            val player = playerInstance ?: return false
+            if (currentMusicItem.value == null) return false
+            if (currentPlaylist.any { it.uri == song.uri }) return false
+            val updated = currentPlaylist + song
+            currentPlaylist = updated
+            player.addMediaItem(queueMediaItem(song))
+            return true
+        }
+
+        fun appendQueueTracks(tracks: List<MusicItem>): Int {
+            val player = playerInstance ?: return 0
+            val existing = currentPlaylist.mapTo(HashSet()) { it.uri }
+            val fresh = tracks.filter { existing.add(it.uri) }
+            if (fresh.isEmpty()) return 0
+            currentPlaylist = currentPlaylist + fresh
+            player.addMediaItems(fresh.map(::queueMediaItem))
+            return fresh.size
         }
 
         fun setSleepTimer(minutes: Int) = startSleepTimer(minutes.coerceAtLeast(0).toLong() * 60_000L)
@@ -509,6 +570,8 @@ class MusicService : MediaSessionService() {
         }
 
         fun pauseMusic() {
+            interruptionTracker.onUserManualPause()
+            serviceInstance?.cancelInterruptionWatch()
             if (isUsingFallbackEngine.value) {
                 serviceInstance?.pauseVlcFallback()
                 onPauseAction?.invoke()
@@ -527,6 +590,9 @@ class MusicService : MediaSessionService() {
         }
 
         fun stopMusic() {
+            interruptionTracker.onStop()
+            serviceInstance?.cancelInterruptionWatch()
+            serviceInstance?.abandonMusicAudioFocus()
             fadeJob?.cancel()
             serviceInstance?.stopVlcFallback()
             playerInstance?.let {
@@ -557,6 +623,7 @@ class MusicService : MediaSessionService() {
             nowPlayingArtist.value = ""
             nowPlayingArtUri.value = null
             currentMusicItem.value = null
+            com.example.ymediaplayer.player.LiveScratchPcmRing.reset()
             try {
                 serviceInstance?.stopForeground(STOP_FOREGROUND_REMOVE)
                 val nm = serviceInstance?.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -566,6 +633,7 @@ class MusicService : MediaSessionService() {
         }
 
         fun playSong(item: MusicItem) {
+            forceRecordNextPlay = true
             // startService is asynchronous. Keep the latest request until onCreate
             // has built the player, including after a dismissed service is restarted.
             if (playerInstance == null) {
@@ -582,6 +650,9 @@ class MusicService : MediaSessionService() {
                 return
             }
             pendingSong = null
+            interruptionTracker.onUserManualPlay()
+            serviceInstance?.cancelInterruptionWatch()
+            serviceInstance?.requestMusicAudioFocus()
             serviceInstance?.artworkJob?.cancel()
             isMiniPlayerDismissed.value = false
             serviceInstance?.stopVlcFallback()
@@ -606,6 +677,7 @@ class MusicService : MediaSessionService() {
             } catch (_: Exception) {}
 
             currentMusicItem.value = item
+            com.example.ymediaplayer.player.LiveScratchPcmRing.onTrackChanged(item.uri, 0L)
             nowPlayingTitle.value = item.title
             nowPlayingArtist.value = item.artist
             nowPlayingArtUri.value = item.albumArtUri
@@ -627,13 +699,23 @@ class MusicService : MediaSessionService() {
 
             if (currentPlaylist.none { it.uri == item.uri }) currentPlaylist = listOf(item)
             currentSongIndex = currentPlaylist.indexOfFirst { it.uri == item.uri }.coerceAtLeast(0)
+            com.example.ymediaplayer.player.AudioOutputController.refreshConnectionState(context)
+            com.example.ymediaplayer.player.AudioOutputController.applyPreferredOutput(
+                player,
+                context,
+                com.example.ymediaplayer.player.AudioOutputController.forceSpeakerOutput.value
+            )
             player.setMediaItems(currentPlaylist.map { queued ->
                 if (queued.uri == item.uri) mediaItem else queueMediaItem(queued)
             }, currentSongIndex, 0L)
+            serviceInstance?.routeNeedsRebind = false
             player.prepare()
             player.volume = 1f
             player.play()
-            isMusicPlaying.value = true
+            (player as? ExoPlayer)?.let { exo ->
+                serviceInstance?.syncExoPlaybackState(exo)
+                serviceInstance?.schedulePlaybackStartVerify(exo)
+            }
 
             serviceInstance?.updateSessionCustomLayout()
 
@@ -664,9 +746,14 @@ class MusicService : MediaSessionService() {
                 val svc = serviceInstance
                 if (svc != null) {
                     if (isMusicPlaying.value) {
+                        interruptionTracker.onUserManualPause()
+                        svc.cancelInterruptionWatch()
                         svc.pauseVlcFallback()
                     } else {
                         com.example.ymediaplayer.player.VideoPlaybackManager.manualPause()
+                        interruptionTracker.onUserManualPlay()
+                        svc.cancelInterruptionWatch()
+                        svc.requestMusicAudioFocus()
                         svc.playVlcFallback()
                     }
                     return
@@ -675,17 +762,31 @@ class MusicService : MediaSessionService() {
             val player = playerInstance
             if (player != null) {
                 if (player.isPlaying) {
+                    interruptionTracker.onUserManualPause()
+                    serviceInstance?.cancelInterruptionWatch()
+                    serviceInstance?.cancelPlaybackRecoveryJobs()
                     player.pause()
                     player.volume = 1f
                     isMusicPlaying.value = false
                 } else {
-                    com.example.ymediaplayer.player.VideoPlaybackManager.manualPause()
-                    if (player.playbackState == Player.STATE_ENDED) {
-                        player.seekTo(0L)
+                    val svc = serviceInstance
+                    val exo = player as? ExoPlayer
+                    if (svc != null && exo != null) {
+                        svc.resumeOrRecoverPlayback(exo)
+                    } else {
+                        com.example.ymediaplayer.player.VideoPlaybackManager.manualPause()
+                        interruptionTracker.onUserManualPlay()
+                        serviceInstance?.cancelInterruptionWatch()
+                        serviceInstance?.requestMusicAudioFocus()
+                        if (player.playbackState == Player.STATE_ENDED) {
+                            player.seekTo(0L)
+                        } else if (player.playbackState == Player.STATE_IDLE || player.playerError != null) {
+                            player.prepare()
+                        }
+                        player.volume = 1f
+                        player.play()
+                        isMusicPlaying.value = player.isPlaying
                     }
-                    player.volume = 1f
-                    player.play()
-                    isMusicPlaying.value = true
                 }
                 return
             }
@@ -702,7 +803,13 @@ class MusicService : MediaSessionService() {
             val player = playerInstance ?: return
             if (player.hasNextMediaItem()) player.seekToNextMediaItem()
             else if (player.mediaItemCount > 0) player.seekTo(0, 0L)
-            player.play()
+            val svc = serviceInstance
+            val exo = player as? ExoPlayer
+            if (svc != null && exo != null) {
+                svc.resumeOrRecoverPlayback(exo)
+            } else {
+                player.play()
+            }
         }
 
         fun playPrevious() {
@@ -721,7 +828,13 @@ class MusicService : MediaSessionService() {
             if (player.currentPosition > 3000L) player.seekTo(0L)
             else if (player.hasPreviousMediaItem()) player.seekToPreviousMediaItem()
             else if (player.mediaItemCount > 0) player.seekTo(player.mediaItemCount - 1, 0L)
-            player.play()
+            val svc = serviceInstance
+            val exo = player as? ExoPlayer
+            if (svc != null && exo != null) {
+                svc.resumeOrRecoverPlayback(exo)
+            } else {
+                player.play()
+            }
         }
 
     }
@@ -758,10 +871,16 @@ class MusicService : MediaSessionService() {
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean
             ): androidx.media3.exoplayer.audio.AudioSink {
+                val audioTrackBufferSizeProvider = androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider.Builder()
+                    .setMinPcmBufferDurationUs(80_000)
+                    .setMaxPcmBufferDurationUs(160_000)
+                    .setPcmBufferMultiplicationFactor(3)
+                    .build()
                 val sink = androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
                     // Media3's float-output path skips custom processors; keep modes in the PCM16 path.
                     .setEnableFloatOutput(false)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioTrackBufferSizeProvider(audioTrackBufferSizeProvider)
                     .setAudioProcessors(arrayOf(musicSoundProcessor, audioVisualizerProcessor))
                     .build()
                 return HapticAudioSink(sink, requireNotNull(musicHaptics), musicMode = true)
@@ -805,7 +924,7 @@ class MusicService : MediaSessionService() {
 
         val appPreferences = AppPreferences(this)
         isAutoPlayEnabled.value = appPreferences.isAutoPlayNextEnabled()
-        val handleAudioFocus = !appPreferences.isPlayDuringCallsEnabled()
+        interruptionTracker.onBypassChanged(appPreferences.isPlayDuringCallsEnabled())
 
         val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
             .setBufferDurationsMs(
@@ -825,9 +944,9 @@ class MusicService : MediaSessionService() {
             .setAdtsExtractorFlags(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING)
             .setTsExtractorTimestampSearchBytes(8 * 1024 * 1024)
         val mediaSourceFactory = DefaultMediaSourceFactory(
-            DefaultDataSource.Factory(this),
+            ChunkedOnlineDataSource.Factory(this),
             extractorsFactory
-        ).setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(5))
+        ).setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(4))
 
         val player = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
@@ -838,7 +957,7 @@ class MusicService : MediaSessionService() {
                     .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                     .setUsage(C.USAGE_MEDIA)
                     .build(),
-                handleAudioFocus
+                /* handleAudioFocus = */ false
             )
             .setHandleAudioBecomingNoisy(appPreferences.isPauseOnHeadsetDisconnect())
             .build()
@@ -847,10 +966,17 @@ class MusicService : MediaSessionService() {
         player.repeatMode = repeatMode.intValue
         player.shuffleModeEnabled = shuffleEnabled.value
         syncAutoAdvance()
+        com.example.ymediaplayer.player.AudioOutputController.refreshConnectionState(this)
+        if (com.example.ymediaplayer.player.AudioOutputController.forceSpeakerOutput.value) {
+            com.example.ymediaplayer.player.AudioOutputController.applyPreferredOutput(player, this, true)
+        }
+        registerMusicAudioRouteCallback(player)
+        musicHaptics?.refreshRoute()
         var lastRecordedUri: String? = null
         fun recordPlayedItem(item: MediaItem?, repeat: Boolean = false) {
             val uri = item?.localConfiguration?.uri?.toString() ?: return
-            if (repeat || uri != lastRecordedUri) {
+            if (forceRecordNextPlay || repeat || uri != lastRecordedUri) {
+                forceRecordNextPlay = false
                 appPreferences.recordMusicPlayed(uri)
                 appPreferences.incrementPlayCount(uri)
                 lastRecordedUri = uri
@@ -878,10 +1004,27 @@ class MusicService : MediaSessionService() {
                 if (!isUsingFallbackEngine.value) {
                     isMusicPlaying.value = isPlaying
                 }
-                if (isPlaying) recordPlayedItem(player.currentMediaItem)
+                if (isPlaying) {
+                    playbackVerifyJob?.cancel()
+                    playbackVerifyJob = null
+                    recordPlayedItem(player.currentMediaItem)
+                }
                 if (!isPlaying && !isUsingFallbackEngine.value) {
                     AudioReactor.reset()
                 }
+                updateForegroundNotification()
+            }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) {
+                    interruptionTracker.onUserManualPause()
+                    cancelInterruptionWatch()
+                    cancelPlaybackRecoveryJobs()
+                }
+                syncExoPlaybackState(player)
+                updateForegroundNotification()
+            }
+            override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+                syncExoPlaybackState(player)
                 updateForegroundNotification()
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -893,6 +1036,7 @@ class MusicService : MediaSessionService() {
                         playbackState == Player.STATE_IDLE) && !isUsingFallbackEngine.value) {
                     AudioReactor.reset()
                 }
+                syncExoPlaybackState(player)
                 // Media3 advances/repeats the timeline itself. STATE_ENDED with
                 // Repeat Off is the end of the queue, not an implicit Next tap.
                 updateForegroundNotification()
@@ -904,6 +1048,7 @@ class MusicService : MediaSessionService() {
             ) {
                 musicHaptics?.invalidate()
                 AudioReactor.reset()
+                com.example.ymediaplayer.player.LiveScratchPcmRing.onSeek(newPosition.positionMs)
             }
             override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
                 musicHaptics?.refreshTiming()
@@ -923,6 +1068,10 @@ class MusicService : MediaSessionService() {
                     val found = currentPlaylist.find {
                         (mediaId.isNotBlank() && it.id.toString() == mediaId) || it.uri.toString() == uriStr
                     }
+                    com.example.ymediaplayer.player.LiveScratchPcmRing.onTrackChanged(
+                        found?.uri ?: mediaItem.localConfiguration?.uri,
+                        0L
+                    )
                     if (found != null) {
                         currentMusicItem.value = found
                         currentSongIndex = player.currentMediaItemIndex
@@ -939,8 +1088,10 @@ class MusicService : MediaSessionService() {
                 }
                 updateSessionCustomLayout()
                 updateForegroundNotification()
+                maybeExtendOnlineRadioQueue(player)
             }
             override fun onPlayerError(error: PlaybackException) {
+                syncExoPlaybackState(player)
                 handleAudioPlaybackError(player, error)
             }
         })
@@ -1055,20 +1206,26 @@ class MusicService : MediaSessionService() {
         val forwardingPlayer = object : ForwardingPlayer(player) {
             override fun play() {
                 if (isUsingFallbackEngine.value) {
+                    interruptionTracker.onUserManualPlay()
+                    cancelInterruptionWatch()
+                    requestMusicAudioFocus()
                     playVlcFallback()
                     return
                 }
-                player.volume = 1f
-                player.play()
+                resumeOrRecoverPlayback(player)
             }
 
             override fun pause() {
+                interruptionTracker.onUserManualPause()
+                cancelInterruptionWatch()
+                cancelPlaybackRecoveryJobs()
                 if (isUsingFallbackEngine.value) {
                     pauseVlcFallback()
                     return
                 }
                 player.pause()
                 player.volume = 1f
+                syncExoPlaybackState(player)
             }
 
             override fun setPlayWhenReady(playWhenReady: Boolean) {
@@ -1077,9 +1234,14 @@ class MusicService : MediaSessionService() {
                     return
                 }
                 if (playWhenReady) {
-                    player.volume = 1f
+                    resumeOrRecoverPlayback(player)
+                } else {
+                    interruptionTracker.onUserManualPause()
+                    cancelInterruptionWatch()
+                    cancelPlaybackRecoveryJobs()
+                    super.setPlayWhenReady(false)
+                    syncExoPlaybackState(player)
                 }
-                super.setPlayWhenReady(playWhenReady)
             }
 
             override fun seekTo(positionMs: Long) {
@@ -1331,9 +1493,13 @@ class MusicService : MediaSessionService() {
         pauseAllPlayersAndStopSelf()
     }
 
+    private fun isHardwareEqRequired(): Boolean =
+        isEqEnabled.value && currentPresetName.value !in MusicSoundMode.entries.map { it.displayName }
+
     fun attachAudioEffects(audioSessionId: Int) {
         if (audioSessionId <= 0) return
         releaseAudioEffects()
+        if (!isHardwareEqRequired()) return
         try {
             val eq = Equalizer(0, audioSessionId)
             val bass = BassBoost(0, audioSessionId)
@@ -1366,6 +1532,14 @@ class MusicService : MediaSessionService() {
         } else MusicProcessingMode.ORIGINAL
         // Named modes are rendered once in PCM. Retain OEM effects for the manual EQ only.
         val hardwareEqEnabled = eqEnabled && customEq
+        if (!hardwareEqEnabled) {
+            releaseAudioEffects()
+            return
+        }
+        if (equalizer == null && currentAudioSessionId.value > 0) {
+            attachAudioEffects(currentAudioSessionId.value)
+            return
+        }
         val bands = currentEqBands.value
         val bassStrength = currentBassBoost.floatValue
         val virtStrength = currentVirtualizer.floatValue
@@ -1399,11 +1573,350 @@ class MusicService : MediaSessionService() {
         }
     }
 
+    private var musicAudioFocusRequest: android.media.AudioFocusRequest? = null
+    private var interruptionWatchJob: Job? = null
+
+    private val audioFocusListener = android.media.AudioManager.OnAudioFocusChangeListener { focusChange ->
+        val bypass = AppPreferences(this).isPlayDuringCallsEnabled()
+        interruptionTracker.onBypassChanged(bypass)
+        if (bypass) return@OnAudioFocusChangeListener
+
+        val currentlyPlaying = if (isUsingFallbackEngine.value) {
+            isMusicPlaying.value
+        } else {
+            playerInstance?.isPlaying == true
+        }
+        val action = interruptionTracker.onFocusChange(
+            focusChange = focusChange,
+            isCurrentlyPlaying = currentlyPlaying,
+            duckingEnabled = AppPreferences(this).isAudioFocusDuckingEnabled()
+        )
+        action.targetVolume?.let { vol ->
+            if (isUsingFallbackEngine.value) setVlcFallbackVolumeFactor(vol)
+            else playerInstance?.volume = vol
+        }
+        if (action.shouldPause) {
+            if (isUsingFallbackEngine.value) {
+                pauseVlcFallback()
+            } else {
+                playerInstance?.pause()
+                isMusicPlaying.value = false
+            }
+            updateForegroundNotification()
+            startInterruptionWatch()
+        }
+        if (action.shouldResume) {
+            resumeAfterInterruption()
+        }
+    }
+
+    internal fun requestMusicAudioFocus(): Int {
+        val bypass = AppPreferences(this).isPlayDuringCallsEnabled()
+        interruptionTracker.onBypassChanged(bypass)
+        if (bypass) {
+            abandonMusicAudioFocus()
+            return android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        }
+        val am = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+            ?: return android.media.AudioManager.AUDIOFOCUS_REQUEST_FAILED
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val req = musicAudioFocusRequest ?: android.media.AudioFocusRequest.Builder(
+                android.media.AudioManager.AUDIOFOCUS_GAIN
+            )
+                .setAudioAttributes(
+                    android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                .setAcceptsDelayedFocusGain(true)
+                .setWillPauseWhenDucked(false)
+                .setOnAudioFocusChangeListener(audioFocusListener, Handler(mainLooper))
+                .build()
+                .also { musicAudioFocusRequest = it }
+            am.requestAudioFocus(req)
+        } else {
+            @Suppress("DEPRECATION")
+            am.requestAudioFocus(
+                audioFocusListener,
+                android.media.AudioManager.STREAM_MUSIC,
+                android.media.AudioManager.AUDIOFOCUS_GAIN
+            )
+        }
+    }
+
+    internal fun abandonMusicAudioFocus() {
+        val am = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            musicAudioFocusRequest?.let { req -> am.abandonAudioFocusRequest(req) }
+            musicAudioFocusRequest = null
+        } else {
+            @Suppress("DEPRECATION")
+            am.abandonAudioFocus(audioFocusListener)
+        }
+    }
+
+    internal fun cancelInterruptionWatch() {
+        interruptionWatchJob?.cancel()
+        interruptionWatchJob = null
+    }
+
+    private fun startInterruptionWatch() {
+        interruptionWatchJob?.cancel()
+        interruptionWatchJob = serviceScope.launch {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return@launch
+            var quietStreak = 0
+            // Monitor up to 15 minutes until phone call or external media finishes cleanly.
+            for (tick in 0 until 1000) {
+                kotlinx.coroutines.delay(900L)
+                if (!interruptionTracker.shouldMonitorExternalAudioStop()) break
+
+                val inCall = am.mode == android.media.AudioManager.MODE_IN_CALL ||
+                    am.mode == android.media.AudioManager.MODE_IN_COMMUNICATION ||
+                    am.mode == android.media.AudioManager.MODE_RINGTONE
+
+                val otherMediaActive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    am.activePlaybackConfigurations.any { cfg ->
+                        val usage = cfg.audioAttributes.usage
+                        usage == android.media.AudioAttributes.USAGE_MEDIA ||
+                            usage == android.media.AudioAttributes.USAGE_GAME ||
+                            usage == android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION ||
+                            usage == android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING
+                    }
+                } else {
+                    false
+                }
+
+                if (!inCall && !otherMediaActive) {
+                    quietStreak++
+                    if (quietStreak >= 2) {
+                        val focusResult = requestMusicAudioFocus()
+                        if (focusResult == android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED &&
+                            interruptionTracker.shouldMonitorExternalAudioStop()
+                        ) {
+                            interruptionTracker.onUserManualPlay()
+                            resumeAfterInterruption()
+                            break
+                        }
+                    }
+                } else {
+                    quietStreak = 0
+                }
+            }
+        }
+    }
+
+    internal fun syncExoPlaybackState(player: ExoPlayer) {
+        if (player !== playerInstance || isUsingFallbackEngine.value) return
+        val active = player.isPlaying
+        if (isMusicPlaying.value != active) {
+            isMusicPlaying.value = active
+        }
+    }
+
+    internal fun cancelPlaybackRecoveryJobs() {
+        playbackVerifyJob?.cancel()
+        playbackVerifyJob = null
+        routeRecoveryJob?.cancel()
+        routeRecoveryJob = null
+    }
+
+    private fun registerMusicAudioRouteCallback(player: ExoPlayer) {
+        val am = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return
+        unregisterMusicAudioRouteCallback()
+        knownExternalDeviceIds = com.example.ymediaplayer.player.AudioOutputController.getConnectedExternalAudioDeviceIds(this)
+        val callback = object : android.media.AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out android.media.AudioDeviceInfo>?) {
+                handleExternalAudioRouteChange(player)
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out android.media.AudioDeviceInfo>?) {
+                handleExternalAudioRouteChange(player)
+            }
+        }
+        audioRouteCallback = callback
+        try {
+            am.registerAudioDeviceCallback(callback, mainHandler)
+        } catch (_: Exception) {
+            audioRouteCallback = null
+        }
+    }
+
+    private fun unregisterMusicAudioRouteCallback() {
+        val cb = audioRouteCallback ?: return
+        audioRouteCallback = null
+        val am = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return
+        try {
+            am.unregisterAudioDeviceCallback(cb)
+        } catch (_: Exception) {}
+    }
+
+    private fun handleExternalAudioRouteChange(player: ExoPlayer) {
+        if (player !== playerInstance) return
+        val currentIds = com.example.ymediaplayer.player.AudioOutputController.getConnectedExternalAudioDeviceIds(this)
+        val transition = com.example.ymediaplayer.player.AudioRouteRecoveryPolicy.detectExternalDeviceChange(
+            previousIds = knownExternalDeviceIds,
+            currentIds = currentIds
+        )
+        knownExternalDeviceIds = currentIds
+        com.example.ymediaplayer.player.AudioOutputController.refreshConnectionState(this)
+        com.example.ymediaplayer.player.AudioOutputController.applyPreferredOutput(
+            player,
+            this,
+            com.example.ymediaplayer.player.AudioOutputController.forceSpeakerOutput.value
+        )
+        if (isHardwareEqRequired() && currentAudioSessionId.value > 0) {
+            attachAudioEffects(currentAudioSessionId.value)
+        } else {
+            applyCurrentEffects()
+        }
+        musicHaptics?.refreshRoute()
+
+        if (transition == com.example.ymediaplayer.player.AudioRouteTransition.CONNECTED_OR_SWITCHED &&
+            !isUsingFallbackEngine.value
+        ) {
+            routeNeedsRebind = true
+            val gen = ++routeGeneration
+            routeRecoveryJob?.cancel()
+            routeRecoveryJob = serviceScope.launch {
+                kotlinx.coroutines.delay(260L)
+                if (gen != routeGeneration || player !== playerInstance || isUsingFallbackEngine.value) return@launch
+                if (player.mediaItemCount > 0 && (player.playWhenReady || isMusicPlaying.value)) {
+                    rebuildAudioPipelineAtCurrentPosition(player, resumePlay = true)
+                }
+            }
+        } else if (transition == com.example.ymediaplayer.player.AudioRouteTransition.DISCONNECTED_ALL) {
+            routeNeedsRebind = true
+            syncExoPlaybackState(player)
+        }
+    }
+
+    internal fun resumeOrRecoverPlayback(player: ExoPlayer) {
+        if (player !== playerInstance || isUsingFallbackEngine.value) return
+        com.example.ymediaplayer.player.VideoPlaybackManager.manualPause()
+        interruptionTracker.onUserManualPlay()
+        cancelInterruptionWatch()
+        requestMusicAudioFocus()
+        com.example.ymediaplayer.player.AudioOutputController.refreshConnectionState(this)
+        com.example.ymediaplayer.player.AudioOutputController.applyPreferredOutput(
+            player,
+            this,
+            com.example.ymediaplayer.player.AudioOutputController.forceSpeakerOutput.value
+        )
+
+        val shouldRebuild = com.example.ymediaplayer.player.AudioRouteRecoveryPolicy.shouldRebuildStuckPlayback(
+            isPlaying = player.isPlaying,
+            playWhenReady = player.playWhenReady,
+            playbackState = player.playbackState,
+            playbackSuppressionReason = player.playbackSuppressionReason,
+            hasPlayerError = player.playerError != null,
+            hasLoadedMedia = player.mediaItemCount > 0 || currentPlaylist.isNotEmpty(),
+            routeNeedsRebind = routeNeedsRebind
+        )
+        if (shouldRebuild) {
+            rebuildAudioPipelineAtCurrentPosition(player, resumePlay = true)
+            return
+        }
+
+        if (player.playbackState == Player.STATE_ENDED) {
+            player.seekTo(0L)
+        }
+        player.volume = 1f
+        player.play()
+        syncExoPlaybackState(player)
+        schedulePlaybackStartVerify(player)
+    }
+
+    private fun rebuildAudioPipelineAtCurrentPosition(player: ExoPlayer, resumePlay: Boolean) {
+        if (player !== playerInstance || isUsingFallbackEngine.value) return
+        routeNeedsRebind = false
+        playbackVerifyJob?.cancel()
+        val hasItems = player.mediaItemCount > 0
+        val savedList = currentPlaylist
+        if (!hasItems && savedList.isEmpty()) return
+
+        val targetIndex = if (hasItems) {
+            player.currentMediaItemIndex.takeIf { it in 0 until player.mediaItemCount } ?: 0
+        } else {
+            currentSongIndex.coerceIn(0, savedList.lastIndex)
+        }
+        val resumePosMs = if (player.playbackState == Player.STATE_ENDED) 0L else player.currentPosition.coerceAtLeast(0L)
+        val currentUri = player.currentMediaItem?.localConfiguration?.uri ?: currentMusicItem.value?.uri
+
+        com.example.ymediaplayer.player.AudioOutputController.applyPreferredOutput(
+            player,
+            this,
+            com.example.ymediaplayer.player.AudioOutputController.forceSpeakerOutput.value
+        )
+
+        runCatching {
+            player.playWhenReady = false
+            player.stop()
+            if (!hasItems && savedList.isNotEmpty()) {
+                player.setMediaItems(savedList.map(::queueMediaItem), targetIndex, resumePosMs)
+            } else {
+                player.seekTo(targetIndex, resumePosMs)
+            }
+            player.prepare()
+            player.volume = 1f
+            if (resumePlay) {
+                player.play()
+                schedulePlaybackStartVerify(player, retriedAfterRebuild = true)
+            }
+            syncExoPlaybackState(player)
+            updateForegroundNotification()
+        }.onFailure {
+            if (resumePlay && currentUri != null) {
+                startVlcAudioFallback(player, currentUri, resumePosMs)
+            } else {
+                syncExoPlaybackState(player)
+            }
+        }
+    }
+
+    internal fun schedulePlaybackStartVerify(player: ExoPlayer, retriedAfterRebuild: Boolean = false) {
+        playbackVerifyJob?.cancel()
+        playbackVerifyJob = serviceScope.launch {
+            kotlinx.coroutines.delay(650L)
+            if (player !== playerInstance || isUsingFallbackEngine.value) return@launch
+            if (!player.playWhenReady || player.isPlaying) {
+                syncExoPlaybackState(player)
+                return@launch
+            }
+            val uri = player.currentMediaItem?.localConfiguration?.uri
+            val isRemoteStream = uri?.scheme == "http" || uri?.scheme == "https" ||
+                YouTubeInnertubeClient.isYouTubeMusicUri(uri) ||
+                JioSaavnClient.isJioSaavnUri(uri)
+            if (!retriedAfterRebuild && (!isRemoteStream || player.playbackState == Player.STATE_IDLE)) {
+                rebuildAudioPipelineAtCurrentPosition(player, resumePlay = true)
+            } else {
+                syncExoPlaybackState(player)
+                updateForegroundNotification()
+            }
+        }
+    }
+
+    private fun resumeAfterInterruption() {
+        cancelInterruptionWatch()
+        if (isUsingFallbackEngine.value) {
+            setVlcFallbackVolumeFactor(1f)
+            playVlcFallback()
+        } else {
+            val player = playerInstance as? ExoPlayer ?: return
+            resumeOrRecoverPlayback(player)
+        }
+        updateForegroundNotification()
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
         return mediaSession
     }
 
     override fun onDestroy() {
+        cancelInterruptionWatch()
+        cancelPlaybackRecoveryJobs()
+        unregisterMusicAudioRouteCallback()
+        abandonMusicAudioFocus()
         serviceScope.cancel()
         pendingSong = null
         hapticPreferences.unregisterOnSharedPreferenceChangeListener(hapticPreferenceListener)
@@ -1438,6 +1951,30 @@ class MusicService : MediaSessionService() {
         playbackStatusMessage.value = null
     }
 
+    private var lastAutoRadioSeedUri: String? = null
+
+    private fun maybeExtendOnlineRadioQueue(player: ExoPlayer) {
+        if (!isAutoPlayEnabled.value) return
+        if (player.mediaItemCount == 0 || player.currentMediaItemIndex < player.mediaItemCount - 1) return
+        val current = currentMusicItem.value ?: return
+        val uriStr = current.uri.toString()
+        if (uriStr == lastAutoRadioSeedUri) return
+        val isOnline = YouTubeInnertubeClient.isYouTubeMusicUri(current.uri) ||
+            JioSaavnClient.isJioSaavnUri(current.uri)
+        if (!isOnline) return
+        lastAutoRadioSeedUri = uriStr
+        serviceScope.launch {
+            val radioTracks = withContext(Dispatchers.IO) {
+                com.example.ymediaplayer.data.OnlineMusicRepository()
+                    .getSongRadio(current, limit = 10)
+                    .getOrDefault(emptyList())
+            }
+            if (radioTracks.isNotEmpty() && playerInstance === player) {
+                appendQueueTracks(radioTracks)
+            }
+        }
+    }
+
     private fun handleAudioPlaybackError(player: ExoPlayer, error: PlaybackException) {
         if (player !== playerInstance || isUsingFallbackEngine.value) return
         val now = SystemClock.elapsedRealtime()
@@ -1448,6 +1985,35 @@ class MusicService : MediaSessionService() {
         android.util.Log.w("MusicService", "Audio error (attempt=$attempt, code=${error.errorCodeName}): ${error.message}")
 
         val currentUri = player.currentMediaItem?.localConfiguration?.uri ?: currentMusicItem.value?.uri
+        val isVirtualOnlineStream = YouTubeInnertubeClient.isYouTubeMusicUri(currentUri) ||
+            JioSaavnClient.isJioSaavnUri(currentUri)
+        val isHttpStream = currentUri?.scheme == "http" || currentUri?.scheme == "https"
+        if (isVirtualOnlineStream || isHttpStream) {
+            if (attempt == 0 && YouTubeInnertubeClient.isYouTubeMusicUri(currentUri)) {
+                YouTubeInnertubeClient.extractVideoId(currentUri)?.let { videoId ->
+                    OnlineStreamResolver.onYouTubeStreamRefused(videoId, null)
+                }
+                playbackStatusMessage.value = "Refreshing stream source..."
+                audioRecoveryJob?.cancel()
+                audioRecoveryJob = serviceScope.launch {
+                    delay(350L)
+                    if (player !== playerInstance || isUsingFallbackEngine.value) return@launch
+                    runCatching {
+                        player.prepare()
+                        player.volume = 1f
+                        player.playWhenReady = true
+                    }.onFailure {
+                        playbackStatusMessage.value = "Unable to stream this track right now"
+                        isMusicPlaying.value = false
+                    }
+                }
+                return
+            }
+            playbackStatusMessage.value = "Stream unavailable — try another track or source"
+            isMusicPlaying.value = false
+            return
+        }
+
         if (attempt >= 3 ||
             error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
             error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED

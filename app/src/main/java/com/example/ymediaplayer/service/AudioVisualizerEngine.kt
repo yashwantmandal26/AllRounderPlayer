@@ -349,9 +349,18 @@ class AudioVisualizerProcessor : BaseAudioProcessor() {
         val outBuffer = replaceOutputBuffer(count)
         val startPos = inputBuffer.position()
 
-        // Safely peek audio samples in AudioReactor without blocking audio render thread
+        // Safely peek audio samples in AudioReactor and DJ scratch ring without blocking audio render thread
         try {
             AudioReactor.onAudioPcmBuffer(inputBuffer, inputAudioFormat.channelCount, inputAudioFormat.encoding)
+        } catch (_: Throwable) {}
+        try {
+            inputBuffer.position(startPos)
+            com.example.ymediaplayer.player.LiveScratchPcmRing.pushPcm(
+                buffer = inputBuffer,
+                channelCount = inputAudioFormat.channelCount,
+                rate = inputAudioFormat.sampleRate,
+                encoding = inputAudioFormat.encoding
+            )
         } catch (_: Throwable) {}
 
         // Pass through unmodified to audio output sink

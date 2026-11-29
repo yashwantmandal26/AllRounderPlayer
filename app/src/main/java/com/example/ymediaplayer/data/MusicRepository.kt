@@ -45,6 +45,10 @@ internal fun classifyAudioCategory(title: String, path: String, relativePath: St
         .split('/', '\\')
         .filter(String::isNotBlank)
 
+    if (directories.contains("offline music")) {
+        return AudioCategory.SONG
+    }
+
     val recordingDirectories = setOf(
         "recordings", "call recordings", "recorded calls", "call", "calls", "sound_recorder",
         "voice recorder", "voice recordings", "voice notes", "voicenotes", "whatsapp voice notes"
@@ -176,25 +180,96 @@ class MusicRepository(private val context: Context) {
                     id
                 )
 
+                val savedMeta = if (path.isNotBlank()) {
+                    com.example.ymediaplayer.data.online.OnlineMusicDownloader.findMetadataForFile(context, java.io.File(path))
+                } else null
+                val finalTitle = savedMeta?.title?.takeIf { it.isNotBlank() } ?: title
+                val finalArtist = if (artist == "Unknown Artist" && !savedMeta?.artist.isNullOrBlank()) {
+                    savedMeta.artist
+                } else artist
+                val finalAlbum = if (album == "Unknown Album" && !savedMeta?.album.isNullOrBlank()) {
+                    savedMeta.album
+                } else album
+                val finalArtUri = savedMeta?.artworkPath
+                    ?.takeIf { it.isNotBlank() && java.io.File(it).let { f -> f.isFile && f.length() > 0L } }
+                    ?.let { Uri.fromFile(java.io.File(it)) }
+
                 musicList.add(
                     MusicItem(
                         id = id,
                         uri = contentUri,
-                        title = title,
-                        artist = artist,
-                        album = album,
+                        title = finalTitle,
+                        artist = finalArtist,
+                        album = finalAlbum,
                         albumId = albumId,
                         duration = duration,
                         size = size,
                         path = path,
-                        relativePath = relPath
+                        relativePath = relPath,
+                        artworkUri = finalArtUri
                     )
                 )
             }
         }
         } catch (_: SecurityException) {
-            return@withContext emptyList()
+            // Continue so direct AllRounderPlayer/Offline Music folder files still load.
         }
+
+        // Also scan Downloads/AllRounderPlayer/Offline Music directly so newly downloaded songs appear immediately.
+        try {
+            val candidateDirs = com.example.ymediaplayer.data.online.OnlineMusicDownloader.getCandidateOfflineMusicDirs(context)
+            for (dir in candidateDirs) {
+                if (!dir.exists() || !dir.isDirectory) continue
+                dir.walkTopDown().filter { file ->
+                    val ext = file.extension.lowercase()
+                    file.isFile && file.length() > 0L &&
+                        ext in com.example.ymediaplayer.data.online.OnlineMusicDownloader.supportedOfflineExtensions
+                }.forEach { file ->
+                    val canonical = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+                    val alreadyListed = musicList.any { existing ->
+                        existing.path.isNotBlank() && runCatching {
+                            java.io.File(existing.path).canonicalPath.equals(canonical, ignoreCase = true)
+                        }.getOrDefault(existing.path.equals(file.absolutePath, ignoreCase = true))
+                    }
+                    if (!alreadyListed) {
+                        val savedMeta = com.example.ymediaplayer.data.online.OnlineMusicDownloader.findMetadataForFile(context, file)
+                        val durationMs = savedMeta?.durationMs?.takeIf { it > 0L } ?: run {
+                            val retriever = android.media.MediaMetadataRetriever()
+                            try {
+                                retriever.setDataSource(file.absolutePath)
+                                retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                            } catch (_: Exception) {
+                                0L
+                            } finally {
+                                try { retriever.release() } catch (_: Exception) {}
+                            }
+                        }
+                        val title = savedMeta?.title?.takeIf { it.isNotBlank() } ?: file.nameWithoutExtension
+                        val artist = savedMeta?.artist?.takeIf { it.isNotBlank() } ?: "Unknown Artist"
+                        val album = savedMeta?.album?.takeIf { it.isNotBlank() } ?: "Offline Music"
+                        val artUri = savedMeta?.artworkPath
+                            ?.takeIf { it.isNotBlank() && java.io.File(it).let { f -> f.isFile && f.length() > 0L } }
+                            ?.let { Uri.fromFile(java.io.File(it)) }
+                        musicList.add(
+                            MusicItem(
+                                id = canonical.hashCode().toLong(),
+                                uri = Uri.fromFile(file),
+                                title = title,
+                                artist = artist,
+                                album = album,
+                                albumId = canonical.hashCode().toLong(),
+                                duration = durationMs,
+                                size = file.length(),
+                                path = file.absolutePath,
+                                relativePath = "Download/AllRounderPlayer/Offline Music/",
+                                artworkUri = artUri
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
         val deduplicated = deduplicateMusicItems(musicList)
         memoryCachedMusic = deduplicated
         lastFetchTime = now

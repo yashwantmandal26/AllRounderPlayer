@@ -25,12 +25,13 @@ class PreferencesRegressionTest {
         assertEquals("Reset All should restore Dynamic Caption (3)", 3, prefs.getSubtitleDesign())
     }
     @Test fun resetRestoresCallPlaybackDefault() {
-        prefs.setPlayDuringCallsEnabled(false); prefs.resetAllSettingsToDefaults()
-        assertTrue("Reset All should restore play during calls=true", prefs.isPlayDuringCallsEnabled())
+        assertFalse("Fresh preferences should pause & resume on calls/media (bypass=false)", prefs.isPlayDuringCallsEnabled())
+        prefs.setPlayDuringCallsEnabled(true); prefs.resetAllSettingsToDefaults()
+        assertFalse("Reset All should restore bypass play during calls/media=false", prefs.isPlayDuringCallsEnabled())
     }
     @Test fun resetRestoresArtworkDefault() {
-        prefs.setMusicArtworkStyle("CARD"); prefs.resetAllSettingsToDefaults()
-        assertEquals("Reset All should restore artwork=VINYL", "VINYL", prefs.getMusicArtworkStyle())
+        prefs.setMusicArtworkStyle("VINYL"); prefs.resetAllSettingsToDefaults()
+        assertEquals("Reset All should restore artwork=CARD", "CARD", prefs.getMusicArtworkStyle())
     }
     @Test fun settingsSoundChoiceReachesExistingSpeakerProfile() {
         prefs.setVideoRouteSoundMode("speakers", "CINEMA")
@@ -81,6 +82,47 @@ class PreferencesRegressionTest {
         writer.recordMusicPlayed("new-song")
         assertTrue(screenReader.lastProgressUpdate.longValue > revision)
         assertEquals(listOf("new-song"), screenReader.getRecentlyPlayedMusicUris())
+    }
+
+    @Test fun defaultsUsePinkAndCleanLightAndPreserveSavedValuesOnUpdate() {
+        assertEquals("PINK", prefs.getPlayerTheme())
+        assertEquals(
+            com.example.ymediaplayer.theme.ThemeMode.CLEAN_LIGHT,
+            com.example.ymediaplayer.theme.ThemeMode.fromString(null)
+        )
+        assertEquals(
+            com.example.ymediaplayer.ui.PlayerTheme.PINK,
+            com.example.ymediaplayer.ui.PlayerTheme.fromId("")
+        )
+
+        // Simulate upgrading from an older install that saved custom values without newer migration flags
+        storage.edit()
+            .putString("player_theme", "VIOLET")
+            .putString("theme_mode", "OLED_BLACK")
+            .putInt("subtitle_design", 1)
+            .putString("music_artwork_style", "VINYL")
+            .putStringSet("music_favorites", setOf("fav-track-1"))
+            .apply()
+
+        assertEquals("VIOLET", prefs.getPlayerTheme())
+        assertEquals(1, prefs.getSubtitleDesign())
+        assertEquals("VINYL", prefs.getMusicArtworkStyle())
+        assertTrue(prefs.isMusicFavorite("fav-track-1"))
+    }
+
+    @Test fun onlineBadgeSeenOnceAndMusicPlayCountsIncrementLive() {
+        assertFalse(prefs.hasSeenOnlineMusicBadge())
+        prefs.markOnlineMusicBadgeSeen()
+        assertTrue(prefs.hasSeenOnlineMusicBadge())
+
+        val revBefore = prefs.lastProgressUpdate.longValue
+        prefs.incrementPlayCount("ytmusic://track1")
+        prefs.incrementPlayCount("ytmusic://track1")
+        assertEquals(2, prefs.getPlayCount("ytmusic://track1"))
+        assertTrue(prefs.lastProgressUpdate.longValue > revBefore)
+
+        prefs.recordMusicPlayed("ytmusic://track1")
+        assertFalse(prefs.getRecentlyPlayedMusicUris().contains("ytmusic://track1"))
     }
 
 }

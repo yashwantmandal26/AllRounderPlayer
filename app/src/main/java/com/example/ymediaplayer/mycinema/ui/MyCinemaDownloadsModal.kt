@@ -79,27 +79,32 @@ fun MyCinemaDownloadsModal(
     }
     LaunchedEffect(refreshTrigger, downloadsScanKey) {
         val sortedFiles = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            val dir = TorrentEngine.getDownloadDir(context)
+            val dirs = listOfNotNull(
+                TorrentEngine.getDownloadDir(context),
+                TorrentEngine.getLegacyDownloadDir(context)
+            ).distinctBy { it.absolutePath }
             val files = mutableListOf<DownloadedFileItem>()
             val inProgressPaths = activeDownloads.mapNotNull { it.savePath }.toSet()
             val inProgressIds = activeDownloads.map { it.id.lowercase() }.toSet()
-            if (dir.exists() && dir.isDirectory) {
-                dir.walkTopDown().filter { file ->
-                    file.isFile && file.length() > 0 && isVideoFile(file.name) &&
-                    TorrentEngine.getActiveTorrent(file.absolutePath) == null &&
-                    !inProgressPaths.contains(file.absolutePath) &&
-                    !inProgressIds.any { file.name.lowercase().contains(it) }
-                }.forEach { file ->
-                    val sizeStr = formatFileSize(file.length())
-                    val dateStr = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()).format(Date(file.lastModified()))
-                    files.add(
-                        DownloadedFileItem(
-                            file = file,
-                            name = file.nameWithoutExtension,
-                            sizeFormatted = sizeStr,
-                            dateFormatted = dateStr
+            for (dir in dirs) {
+                if (dir.exists() && dir.isDirectory) {
+                    dir.walkTopDown().filter { file ->
+                        file.isFile && file.length() > 0 && isVideoFile(file.name) &&
+                        TorrentEngine.getActiveTorrent(file.absolutePath) == null &&
+                        !inProgressPaths.contains(file.absolutePath) &&
+                        !inProgressIds.any { file.name.lowercase().contains(it) }
+                    }.forEach { file ->
+                        val sizeStr = formatFileSize(file.length())
+                        val dateStr = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()).format(Date(file.lastModified()))
+                        files.add(
+                            DownloadedFileItem(
+                                file = file,
+                                name = file.nameWithoutExtension,
+                                sizeFormatted = sizeStr,
+                                dateFormatted = dateStr
+                            )
                         )
-                    )
+                    }
                 }
             }
             files.sortedByDescending { it.file.lastModified() }

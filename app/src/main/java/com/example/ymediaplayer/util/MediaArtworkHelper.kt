@@ -62,7 +62,23 @@ object MediaArtworkHelper {
             }
         }
 
-        // Strategy 3: Open albumArtUri stream (legacy MediaStore album art or file URI)
+        // Strategy 3: Remote HTTPS artwork URL (for online YouTube Music / JioSaavn / Audius tracks)
+        if (albumArtUri != null && (albumArtUri.scheme == "https" || albumArtUri.scheme == "http")) {
+            try {
+                val conn = java.net.URL(albumArtUri.toString()).openConnection().apply {
+                    connectTimeout = 4000
+                    readTimeout = 4000
+                }
+                conn.getInputStream().use { stream ->
+                    val bmp = BitmapFactory.decodeStream(stream)
+                    if (bmp != null) {
+                        return compressToJpegBytes(bmp)
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+
+        // Strategy 4: Open albumArtUri stream (legacy MediaStore album art or file URI)
         if (albumArtUri != null) {
             try {
                 cr.openInputStream(albumArtUri)?.use { stream ->

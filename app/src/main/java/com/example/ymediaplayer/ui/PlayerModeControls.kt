@@ -47,8 +47,12 @@ internal fun TextOnlyPlayerFeedback(title: String, detail: String? = null, modif
 
 @Composable
 internal fun PlayerModeButton(label: String, value: String, icon: ImageVector, accent: Color, onClick: () -> Unit) {
-    Surface(shape = RoundedCornerShape(14.dp), color = Color(0xD91B1C24),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.5f))) {
+    Surface(
+        modifier = Modifier.holdActionHint(forceDarkSurface = true) { "$label · Current: $value" },
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xD91B1C24),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.5f))
+    ) {
         Column(
             Modifier.widthIn(min = 58.dp).heightIn(min = 56.dp)
                 .semantics { contentDescription = "$label: $value. Choose mode" }

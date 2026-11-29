@@ -29,7 +29,7 @@ enum class ThemeMode(val displayName: String) {
                 "CLEAN_LIGHT", "SOLID_WHITE", "MILK_WHITE", "LESS_WHITE", "LIGHT" -> CLEAN_LIGHT
                 "DARK" -> OLED_BLACK
                 "SYSTEM" -> SLATE_GREY
-                else -> OLED_BLACK
+                else -> CLEAN_LIGHT
             }
         }
     }
@@ -43,24 +43,15 @@ class ThemeController(context: Context) {
     private val prefs = context.applicationContext
         .getSharedPreferences("ymedia_prefs", Context.MODE_PRIVATE)
 
-    init {
-        if (!prefs.contains("default_theme_v2_applied")) {
-            prefs.edit()
-                .putString(KEY, ThemeMode.OLED_BLACK.name)
-                .putString("player_theme", "ORANGE")
-                .putBoolean("default_theme_v2_applied", true)
-                .apply()
-        }
-    }
-
     var mode by mutableStateOf(
-        ThemeMode.fromString(prefs.getString(KEY, ThemeMode.OLED_BLACK.name))
+        ThemeMode.fromString(prefs.getString(KEY, ThemeMode.CLEAN_LIGHT.name))
     )
         private set
 
     var colorTheme by mutableStateOf(
         com.example.ymediaplayer.ui.PlayerTheme.fromId(
-            prefs.getString("player_theme", "ORANGE") ?: "ORANGE"
+            prefs.getString("player_theme", com.example.ymediaplayer.ui.PlayerTheme.PINK.id)
+                ?: com.example.ymediaplayer.ui.PlayerTheme.PINK.id
         )
     )
         private set

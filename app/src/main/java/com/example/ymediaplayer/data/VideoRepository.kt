@@ -257,41 +257,47 @@ class VideoRepository(private val context: Context) {
             return@withContext emptyList()
         }
 
-        // Also scan local MYCinema downloads folder
+        // Also scan local MYCinema downloads folders
         try {
-            val moviesDir = context.getExternalFilesDir(android.os.Environment.DIRECTORY_MOVIES)
-            val cinemaDir = if (moviesDir != null) java.io.File(moviesDir, "MYCinema") else null
-            if (cinemaDir != null && cinemaDir.exists() && cinemaDir.isDirectory) {
-                cinemaDir.walkTopDown().filter { file ->
-                    val ext = file.extension.lowercase()
-                    file.isFile && file.length() > 0 && ext in SUPPORTED_VIDEO_EXTENSIONS
-                }.forEach { file ->
-                    val fileUri = android.net.Uri.fromFile(file)
-                    if (videos.none { it.uri.path == file.absolutePath || it.uri == fileUri }) {
-                        val duration = try {
-                            val retriever = android.media.MediaMetadataRetriever()
-                            try {
-                                retriever.setDataSource(file.absolutePath)
-                                val dStr = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
-                                dStr?.toLongOrNull() ?: 0L
-                            } finally {
-                                try { retriever.release() } catch (_: Exception) {}
-                            }
-                        } catch (_: Exception) { 0L }
+            val candidateDirs = listOfNotNull(
+                context.getExternalFilesDir(android.os.Environment.DIRECTORY_MOVIES)?.let { java.io.File(it, "MYCinema") },
+                com.example.ymediaplayer.mycinema.service.TorrentEngine.getDownloadDir(context),
+                com.example.ymediaplayer.mycinema.service.TorrentEngine.getLegacyDownloadDir(context)
+            ).distinctBy { it.absolutePath }
+            for (cinemaDir in candidateDirs) {
+                if (cinemaDir.exists() && cinemaDir.isDirectory) {
+                    cinemaDir.walkTopDown().filter { file ->
+                        val ext = file.extension.lowercase()
+                        file.isFile && file.length() > 0 && ext in SUPPORTED_VIDEO_EXTENSIONS &&
+                            !file.name.endsWith(".part", ignoreCase = true)
+                    }.forEach { file ->
+                        val fileUri = android.net.Uri.fromFile(file)
+                        if (videos.none { it.uri.path == file.absolutePath || it.uri == fileUri }) {
+                            val duration = try {
+                                val retriever = android.media.MediaMetadataRetriever()
+                                try {
+                                    retriever.setDataSource(file.absolutePath)
+                                    val dStr = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+                                    dStr?.toLongOrNull() ?: 0L
+                                } finally {
+                                    try { retriever.release() } catch (_: Exception) {}
+                                }
+                            } catch (_: Exception) { 0L }
 
-                        videos.add(
-                            VideoItem(
-                                id = file.absolutePath.hashCode().toLong(),
-                                uri = fileUri,
-                                title = file.nameWithoutExtension,
-                                duration = duration,
-                                size = file.length(),
-                                bucketId = "mycinema",
-                                bucketName = "MYCinema",
-                                relativePath = "Movies/MYCinema/",
-                                dateAdded = file.lastModified() / 1000L
+                            videos.add(
+                                VideoItem(
+                                    id = file.absolutePath.hashCode().toLong(),
+                                    uri = fileUri,
+                                    title = file.nameWithoutExtension,
+                                    duration = duration,
+                                    size = file.length(),
+                                    bucketId = "mycinema",
+                                    bucketName = "MYCinema",
+                                    relativePath = "Download/AllRounderPlayer/MyCinema/",
+                                    dateAdded = file.lastModified() / 1000L
+                                )
                             )
-                        )
+                        }
                     }
                 }
             }
