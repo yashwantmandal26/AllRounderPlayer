@@ -1873,11 +1873,15 @@ fun VideoPlayerScreen(
     var torrentSeekBufferingTarget by remember { mutableStateOf<Long?>(null) }
     var torrentSeekJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var resumeAfterTorrentSeek by remember { mutableStateOf(false) }
+    var pendingForwardSeekTarget by remember { mutableStateOf<Long?>(null) }
+    var pendingForwardSeekAtMs by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(currentUrl) {
         torrentSeekJob?.cancel()
         torrentSeekBufferingTarget = null
         resumeAfterTorrentSeek = false
+        pendingForwardSeekTarget = null
+        pendingForwardSeekAtMs = 0L
     }
 
     // ─── Helper Functions ─────────────────────────────────────────────────────
@@ -1918,6 +1922,29 @@ fun VideoPlayerScreen(
         if (isActivelyDownloading && hash != null && maxDur > 0L) {
             val frac = (target.toDouble() / maxDur.toDouble()).coerceIn(0.0, 1.0)
             if (!com.example.ymediaplayer.mycinema.service.TorrentEngine.isPieceAvailable(hash, frac)) {
+                val current = activePositionMs()
+                val isForwardSeek = target > current + 1_500L
+                if (isForwardSeek) {
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    val repeatedTarget = pendingForwardSeekTarget?.let { previous ->
+                        kotlin.math.abs(previous - target) <= 5_000L && now - pendingForwardSeekAtMs <= 5_000L
+                    } == true
+                    if (!repeatedTarget) {
+                        pendingForwardSeekTarget = target
+                        pendingForwardSeekAtMs = now
+                        Toast.makeText(
+                            context,
+                            "This part is not downloaded yet. Tap the progress bar again to start buffering.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        return
+                    }
+                    pendingForwardSeekTarget = null
+                    pendingForwardSeekAtMs = 0L
+                } else {
+                    pendingForwardSeekTarget = null
+                    pendingForwardSeekAtMs = 0L
+                }
                 val sourceUrl = currentUrl
                 val shouldResume = if (torrentSeekJob?.isActive == true) resumeAfterTorrentSeek else exoPlayer.playWhenReady
                 exoPlayer.pause()
@@ -1947,6 +1974,8 @@ fun VideoPlayerScreen(
         }
         torrentSeekJob?.cancel()
         torrentSeekBufferingTarget = null
+        pendingForwardSeekTarget = null
+        pendingForwardSeekAtMs = 0L
         exoPlayer.seekTo(target)
         currentPosition = target
         resumeAfterTorrentSeek = false

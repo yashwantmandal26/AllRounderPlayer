@@ -1095,8 +1095,12 @@ object TorrentEngine {
         val (firstPiece, lastPiece) = range
 
         val required = getRequiredBufferBytes(hash)
-        // Pieces needed to satisfy initial buffer (only 2 to 4 pieces, e.g. ~3MB-4MB for instant start)
-        val piecesNeeded = maxOf(2, minOf(4, Math.ceil(required.toDouble() / pieceLength).toInt()))
+        // A single large piece can already contain enough data to start playback.
+        // Requiring two pieces made torrents with 16 MB+ pieces wait well past the
+        // configured 8 MB startup threshold even though the head was playable.
+        val piecesNeeded = Math.ceil(required.toDouble() / pieceLength)
+            .toInt()
+            .coerceIn(1, 4)
         val requiredHeadLimit = minOf(lastPiece + 1, firstPiece + piecesNeeded)
 
         // ALL initial contiguous head pieces must be verified and downloaded!
@@ -1109,14 +1113,14 @@ object TorrentEngine {
             }
         }
 
-        val done = getDownloadedBytes(hash)
-        val minHeadBytes = (requiredHeadLimit - firstPiece).toLong() * pieceLength
-        if (done < minOf(required, minHeadBytes)) {
-            android.util.Log.d("TorrentEngine", "isStreamBufferReady: buffer not ready yet ($done / $required)")
+        val contiguousHeadBytes = getAvailableDownloadedBytesFrom(hash, 0L)
+        val requiredHeadBytes = minOf(required, (requiredHeadLimit - firstPiece).toLong() * pieceLength)
+        if (contiguousHeadBytes < requiredHeadBytes) {
+            android.util.Log.d("TorrentEngine", "isStreamBufferReady: buffer not ready yet ($contiguousHeadBytes / $requiredHeadBytes contiguous)")
             return false
         }
 
-        android.util.Log.i("TorrentEngine", "isStreamBufferReady: READY! path=$path, done=$done, pieces=$firstPiece..<$requiredHeadLimit verified")
+        android.util.Log.i("TorrentEngine", "isStreamBufferReady: READY! path=$path, head=$contiguousHeadBytes bytes, pieces=$firstPiece..<$requiredHeadLimit verified")
         return true
     }
 

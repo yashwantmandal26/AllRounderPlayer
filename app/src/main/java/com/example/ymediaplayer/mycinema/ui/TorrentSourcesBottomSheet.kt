@@ -208,6 +208,10 @@ fun TorrentSourcesBottomSheet(
         sortTorrentSources(filtered, selectedSortOption)
     }
 
+    val sourceRanks = remember(filteredSources) {
+        filteredSources.take(3).mapIndexed { index, source -> source.magnet to (index + 1) }.toMap()
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = c.cardBgElevated,
@@ -628,6 +632,7 @@ fun TorrentSourcesBottomSheet(
                         }
                         TorrentSourceCard(
                             source = source,
+                            rank = sourceRanks[source.magnet],
                             onStreamClick = {
                                 if (TorrentEpisodeParser.isPackSource(source)) {
                                     packSourceForEpisodePicker = source
@@ -741,6 +746,7 @@ private fun QualityFilterPill(
 @Composable
 private fun TorrentSourceCard(
     source: TorrentSource,
+    rank: Int?,
     onStreamClick: () -> Unit,
     onPackClick: () -> Unit,
     onDownloadClick: () -> Unit,
@@ -781,6 +787,30 @@ private fun TorrentSourceCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                rank?.let { position ->
+                    val rankColor = when (position) {
+                        1 -> Color(0xFFFFC107)
+                        2 -> Color(0xFFB0BEC5)
+                        else -> Color(0xFFCD7F32)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(rankColor.copy(alpha = 0.18f))
+                            .border(1.dp, rankColor.copy(alpha = 0.7f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = position.toString(),
+                            color = rankColor,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                    Spacer(Modifier.width(7.dp))
+                }
+
                 // Quality badge
                 Box(
                     modifier = Modifier
