@@ -53,11 +53,16 @@ private data class SaavnSongItem(
     val title: String = "",
     val image: String = "",
     val perma_url: String = "",
+    @SerialName("play_count") val playCount: JsonPrimitive? = null,
     @SerialName("explicit_content") val explicitContent: String = "",
     @SerialName("more_info") val moreInfo: SaavnMoreInfo = SaavnMoreInfo()
 ) {
-    val isExplicit: Boolean
-        get() = explicitContent == "1" || explicitContent.equals("true", ignoreCase = true)
+    val plays: Long
+        get() = playCount?.contentOrNull
+            ?.replace(",", "")
+            ?.trim()
+            ?.toLongOrNull()
+            ?: 0L
 }
 
 @Serializable
@@ -113,10 +118,21 @@ object JioSaavnClient {
             "p" to "1",
             "n" to limit.coerceIn(1, 50).toString()
         )
+        parseSearchResultsSortedByViews(payload)
+    }
+
+    internal fun parseSearchResultsSortedByViews(payload: String): List<MusicItem> {
         val parsed = json.decodeFromString<SaavnSearchResponse>(payload)
-        parsed.results
-            .sortedByDescending { it.isExplicit }
+        return parsed.results
+            .sortedByDescending { it.plays }
             .mapNotNull(::toMusicItem)
+    }
+
+    internal fun sortIdsByPlayCountFromSearchJson(payload: String): List<String> {
+        val parsed = json.decodeFromString<SaavnSearchResponse>(payload)
+        return parsed.results
+            .sortedByDescending { it.plays }
+            .map { it.id }
     }
 
     suspend fun getDiscoveryTracks(

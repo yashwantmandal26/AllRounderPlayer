@@ -764,18 +764,39 @@ fun FolderListScreen(
     var activeProgrammaticNavToken by remember { mutableLongStateOf(0L) }
     var isPillSliding by remember { mutableStateOf(false) }
     var pillDragProgress by remember { mutableFloatStateOf(initialTabIndex.toFloat()) }
+    var rememberedTopBarPadding by remember { mutableStateOf(0.dp) }
+    var fullPlayerOverlay by remember { mutableStateOf<(@Composable () -> Unit)?>(null) }
+    val homeMusicParallaxFraction by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (musicPlayerExpanded) -0.22f else 0f,
+        animationSpec = androidx.compose.animation.core.tween(
+            durationMillis = 300,
+            easing = androidx.compose.animation.core.FastOutSlowInEasing
+        ),
+        label = "homeMusicParallax"
+    )
 
     // ─── Main Layout ────────────────────────────────────────────────────────
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .background(c.baseBackground)
             .onGloballyPositioned {
                 homeBackdropPosition = it.positionInRoot()
                 homePremiumBackdrop.position = it.positionOnScreen()
             }
     ) {
         CompositionLocalProvider(LocalPremiumBackdrop provides homePremiumBackdrop) {
-        val captureHomeBackdrop = !musicPlayerExpanded && !isCinemaDetailOpen && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+        val captureHomeBackdrop = !isCinemaDetailOpen && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val fraction = homeMusicParallaxFraction
+                    if (kotlin.math.abs(fraction) > 0.0005f) {
+                        translationX = size.width * fraction
+                    }
+                }
+        ) {
         Box(
             Modifier
                 .fillMaxSize()
@@ -786,14 +807,14 @@ fun FolderListScreen(
             containerColor = Color.Transparent,
             snackbarHost = {
                 SnackbarHost(libraryFeedback,
-                    modifier = Modifier.padding(bottom = if (!musicPlayerExpanded && !isCinemaDetailOpen) homeBottomPadding else 0.dp)
+                    modifier = Modifier.padding(bottom = if (!isCinemaDetailOpen) homeBottomPadding else 0.dp)
                 ) { data ->
                     Snackbar(data, containerColor = c.cardBgElevated, contentColor = c.textPrimary,
                         actionColor = c.accentBlue)
                 }
             },
             topBar = {
-                if (!musicPlayerExpanded && !isCinemaDetailOpen) {
+                if (!isCinemaDetailOpen) {
                     if (inSelectionMode) {
                         MultiSelectTopBar(
                             selectedCount = selectedVideoIds.size,
@@ -896,7 +917,11 @@ fun FolderListScreen(
                                         Text("Cancel", color = c.accentBlue, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                                     }
                                 } else {
+                                    val currentVersionName = remember(context) { UpdateManager.getCurrentVersionName(context) }
                                     val detectedUpdate = UpdateManager.availableUpdate.value
+                                    val pendingUpdateVersion = detectedUpdate
+                                        ?.takeIf { UpdateManager.isNewer(it.versionName, currentVersionName) }
+                                        ?.versionName
                                     LibraryHeader(
                                         title = currentTab,
                                         summary = when {
@@ -922,11 +947,15 @@ fun FolderListScreen(
                                             }
                                             else -> null
                                         },
-                                        actionCount = 4,
-                                        updateVersion = detectedUpdate?.versionName,
+                                        actionCount = (if (currentTab == "MYCinema") 4 else 3) + if (pendingUpdateVersion != null) 1 else 0,
+                                        updateVersion = pendingUpdateVersion,
                                         onUpdateClick = {
                                             view.performHaptic(HapticType.LIGHT)
                                             UpdateManager.openUpdateDialog()
+                                        },
+                                        onUpdateLongClick = {
+                                            view.performHaptic(HapticType.MEDIUM)
+                                            onOpenSettings("update_history")
                                         }
                                     ) {
                                         // 1. Color Theme Palette button
@@ -1116,6 +1145,10 @@ fun FolderListScreen(
             },
             modifier = modifier
         ) { paddingValues ->
+            val currentTopPadding = paddingValues.calculateTopPadding()
+            if (currentTopPadding > 0.dp && currentTopPadding != rememberedTopBarPadding) {
+                rememberedTopBarPadding = currentTopPadding
+            }
             // Scrub pager smoothly 1:1 while the user drags across the bottom switcher pill.
             LaunchedEffect(isPillSliding) {
                 if (!isPillSliding) return@LaunchedEffect
@@ -1186,7 +1219,7 @@ fun FolderListScreen(
                     .fillMaxSize()
                     .smoothFrameRate(LocalObservedRefreshRate.current),
                 userScrollEnabled = canSwipePages,
-                beyondViewportPageCount = 0,
+                beyondViewportPageCount = 1,
                 key = { page -> mainTabs[page] },
                 flingBehavior = fastFlingBehavior
             ) { page ->
@@ -2045,10 +2078,10 @@ fun FolderListScreen(
                                 .homeTabPageEffect(pagerState = pagerState, page = page, tab = "Music")
                         ) {
                             MusicScreen(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(top = if (musicPlayerExpanded) 0.dp else paddingValues.calculateTopPadding()),
+                                modifier = Modifier.fillMaxSize(),
+                                topContentPadding = if (rememberedTopBarPadding > 0.dp) rememberedTopBarPadding else paddingValues.calculateTopPadding(),
                                 onFullScreenChanged = { musicPlayerExpanded = it },
+                                onBindFullPlayerOverlay = { fullPlayerOverlay = it },
                                 hasMediaPermission = hasAudioPermission,
                                 onRequestPermission = onRequestPermissions,
                                 showFloatingMiniPlayer = false,
@@ -2067,7 +2100,17 @@ fun FolderListScreen(
         }
 
         // Floating Nav Pill + Animated Music Playing Indicator in Video Mode
-        if (!musicPlayerExpanded && !isCinemaDetailOpen) {
+        androidx.compose.animation.AnimatedVisibility(
+            visible = !isCinemaDetailOpen,
+            enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(200)) +
+                androidx.compose.animation.slideInVertically(
+                    animationSpec = androidx.compose.animation.core.tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+                ) { it / 2 },
+            exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomCenter)
+        ) {
             val density = LocalDensity.current
             val defaultNavPillHeightPx = with(density) { 54.dp.roundToPx() }
             var navPillHeightPx by remember(defaultNavPillHeightPx) { mutableIntStateOf(defaultNavPillHeightPx) }
@@ -2080,7 +2123,6 @@ fun FolderListScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .align(Alignment.BottomCenter)
                     .onSizeChanged { homeFooterHeightPx = it.height }
             ) {
                 HomeNavigationBackdrop(
@@ -2130,7 +2172,10 @@ fun FolderListScreen(
                 }
             }
         }
-        }
+        } // end homeMusicParallax Box
+
+        fullPlayerOverlay?.invoke()
+        } // end CompositionLocalProvider
 
         // Video Context Bottom Sheet
         videoActionTarget?.let { video ->

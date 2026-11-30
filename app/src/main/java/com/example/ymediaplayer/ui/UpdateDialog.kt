@@ -190,6 +190,15 @@ fun UpdateHistoryDialog(onDismiss: () -> Unit, onInstallRelease: (ReleaseInfo) -
     val loading = UpdateManager.isLoadingHistory.value
     val error = UpdateManager.historyError.value
     val current = UpdateManager.getCurrentVersionName(context)
+    val pendingAvailable = UpdateManager.availableUpdate.value
+        ?.takeIf { UpdateManager.isNewer(it.versionName, current) }
+    val displayHistory = remember(history, pendingAvailable) {
+        when {
+            history.isNotEmpty() -> history
+            pendingAvailable != null -> listOf(pendingAvailable)
+            else -> emptyList()
+        }
+    }
     LaunchedEffect(Unit) { if (history.isEmpty()) UpdateManager.fetchReleaseHistory(context) }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.padding(16.dp).widthIn(max = 520.dp).fillMaxWidth().fillMaxHeight(0.85f),
@@ -205,13 +214,13 @@ fun UpdateHistoryDialog(onDismiss: () -> Unit, onInstallRelease: (ReleaseInfo) -
                     IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, "Close history", tint = c.textSecondary) }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 16.dp), color = c.glassBorder)
-                if (loading && history.isEmpty()) {
+                if (loading && displayHistory.isEmpty()) {
                     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally) {
                         CircularProgressIndicator(color = c.accentBlue)
                         Text("Loading releases…", color = c.textSecondary, modifier = Modifier.padding(top = 16.dp))
                     }
-                } else if (history.isEmpty()) {
+                } else if (displayHistory.isEmpty()) {
                     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(Icons.Rounded.History, null, tint = c.textSecondary, modifier = Modifier.size(40.dp))
@@ -225,7 +234,7 @@ fun UpdateHistoryDialog(onDismiss: () -> Unit, onInstallRelease: (ReleaseInfo) -
                     }
                 } else {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        itemsIndexed(history, key = { _, release -> release.tagName }) { index, release ->
+                        itemsIndexed(displayHistory, key = { _, release -> release.tagName }) { index, release ->
                             ReleaseHistoryCard(release, current, initiallyExpanded = index == 0,
                                 onInstall = { onDismiss(); onInstallRelease(release) })
                         }

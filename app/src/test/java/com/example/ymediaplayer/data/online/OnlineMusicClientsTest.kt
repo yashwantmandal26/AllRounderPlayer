@@ -171,4 +171,39 @@ class OnlineMusicClientsTest {
         assertFalse(removed)
         assertEquals(0, favAfterRemove.size)
     }
+
+    @Test
+    fun `YouTube Music view count parser and search sorting place most viewed track first`() {
+        assertEquals(1_500_000_000L, YouTubeInnertubeClient.parseViewCount("1.5B views"))
+        assertEquals(240_000_000L, YouTubeInnertubeClient.parseViewCount("240M plays"))
+        assertEquals(850_000L, YouTubeInnertubeClient.parseViewCount("850K views"))
+        assertEquals(12_345L, YouTubeInnertubeClient.parseViewCount("12,345 plays"))
+        assertEquals(0L, YouTubeInnertubeClient.parseViewCount("Navin Tripathi"))
+
+        val low = com.example.ymediaplayer.data.MusicItem(1L, mockUri("ytmusic", "a"), "Low Views", "Artist", "YT", 0L, 1000L, 0L, "p1")
+        val top = com.example.ymediaplayer.data.MusicItem(2L, mockUri("ytmusic", "b"), "Top Views", "Artist", "YT", 0L, 1000L, 0L, "p2")
+        val mid = com.example.ymediaplayer.data.MusicItem(3L, mockUri("ytmusic", "c"), "Mid Views", "Artist", "YT", 0L, 1000L, 0L, "p3")
+
+        val sorted = YouTubeInnertubeClient.sortSongsByViews(
+            listOf(
+                low to YouTubeInnertubeClient.parseViewCount("450K plays"),
+                top to YouTubeInnertubeClient.parseViewCount("320M views"),
+                mid to YouTubeInnertubeClient.parseViewCount("18M plays")
+            ),
+            limit = 10
+        )
+        assertEquals(listOf("Top Views", "Mid Views", "Low Views"), sorted.map { it.title })
+
+        val saavnPayload = """
+            {
+              "results": [
+                {"id": "1", "title": "Less Plays", "play_count": "15000", "more_info": {"album": "A", "duration": "200"}},
+                {"id": "2", "title": "Most Plays", "play_count": "95000000", "more_info": {"album": "B", "duration": "210"}},
+                {"id": "3", "title": "Mid Plays", "play_count": 4200000, "more_info": {"album": "C", "duration": "190"}}
+              ]
+            }
+        """.trimIndent()
+        val saavnSortedIds = JioSaavnClient.sortIdsByPlayCountFromSearchJson(saavnPayload)
+        assertEquals(listOf("2", "3", "1"), saavnSortedIds)
+    }
 }

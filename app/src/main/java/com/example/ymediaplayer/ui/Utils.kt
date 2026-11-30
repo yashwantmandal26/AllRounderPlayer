@@ -2,6 +2,7 @@ package com.example.ymediaplayer.ui
 
 import kotlin.math.pow
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -15,6 +16,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.LaunchedEffect
@@ -883,5 +886,70 @@ fun AnimatedPlayPauseIcon(
             )
         }
     }
+}
+
+/**
+ * Builds a continuous parallax horizontal slide [ContentTransform] for opaque full-screen transitions.
+ */
+internal fun continuousSlideTransition(
+    forward: Boolean,
+    slideOutToLeft: Boolean = false,
+    durationMs: Int = 300
+): ContentTransform {
+    val easing = FastOutSlowInEasing
+    return if (forward) {
+        slideInHorizontally(
+            initialOffsetX = { fullWidth -> fullWidth },
+            animationSpec = tween(durationMillis = durationMs, easing = easing)
+        ).togetherWith(
+            slideOutHorizontally(
+                targetOffsetX = { fullWidth -> -(fullWidth * 0.28f).toInt() },
+                animationSpec = tween(durationMillis = durationMs, easing = easing)
+            ) + fadeOut(
+                animationSpec = tween(durationMillis = (durationMs * 0.9f).toInt(), easing = easing),
+                targetAlpha = 0.88f
+            )
+        )
+    } else {
+        val exitDir = if (slideOutToLeft) -1 else 1
+        ContentTransform(
+            targetContentEnter = slideInHorizontally(
+                initialOffsetX = { fullWidth -> -exitDir * (fullWidth * 0.28f).toInt() },
+                animationSpec = tween(durationMillis = durationMs, easing = easing)
+            ) + fadeIn(
+                animationSpec = tween(durationMillis = (durationMs * 0.9f).toInt(), easing = easing),
+                initialAlpha = 0.88f
+            ),
+            initialContentExit = slideOutHorizontally(
+                targetOffsetX = { fullWidth -> exitDir * fullWidth },
+                animationSpec = tween(durationMillis = durationMs, easing = easing)
+            ),
+            targetContentZIndex = -1f
+        )
+    }
+}
+
+/**
+ * Builds a horizontal slide + fade [ContentTransform] for transparent sub-views sharing a backdrop.
+ */
+internal fun continuousOverlaySlideTransition(
+    forward: Boolean,
+    durationMs: Int = 260
+): ContentTransform {
+    val easing = FastOutSlowInEasing
+    val dir = if (forward) 1 else -1
+    return (slideInHorizontally(
+        initialOffsetX = { fullWidth -> dir * (fullWidth * 0.42f).toInt() },
+        animationSpec = tween(durationMillis = durationMs, easing = easing)
+    ) + fadeIn(
+        animationSpec = tween(durationMillis = durationMs, easing = easing)
+    )).togetherWith(
+        slideOutHorizontally(
+            targetOffsetX = { fullWidth -> -dir * (fullWidth * 0.28f).toInt() },
+            animationSpec = tween(durationMillis = durationMs, easing = easing)
+        ) + fadeOut(
+            animationSpec = tween(durationMillis = (durationMs * 0.78f).toInt(), easing = easing)
+        )
+    )
 }
 

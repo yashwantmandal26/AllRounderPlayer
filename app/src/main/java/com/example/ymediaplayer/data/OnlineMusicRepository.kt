@@ -18,33 +18,61 @@ import kotlinx.coroutines.withContext
  */
 class OnlineMusicRepository {
 
+    private companion object {
+        val discoveryCache = java.util.concurrent.ConcurrentHashMap<String, List<MusicItem>>()
+        val searchSongsCache = java.util.concurrent.ConcurrentHashMap<String, List<MusicItem>>()
+        val searchCollectionsCache = java.util.concurrent.ConcurrentHashMap<String, List<OnlineCollection>>()
+    }
+
     suspend fun getDiscoveryTracks(
         source: OnlineMusicSource,
         vibe: OnlineVibeFilter,
         language: OnlineLanguage,
         window: OnlineChartWindow,
-        limit: Int = 35
+        limit: Int = 35,
+        forceRefresh: Boolean = false
     ): Result<List<MusicItem>> = withContext(Dispatchers.IO) {
+        val cacheKey = "${source.id}|${vibe.id}|${language.id}|${window.id}|$limit"
+        if (!forceRefresh) {
+            discoveryCache[cacheKey]?.let { cached ->
+                if (cached.isNotEmpty()) return@withContext Result.success(cached)
+            }
+        }
         runCatching {
-            when (source) {
+            val tracks = when (source) {
                 OnlineMusicSource.YOUTUBE_MUSIC ->
                     YouTubeInnertubeClient.getDiscoveryTracks(vibe, language, window, limit)
                 OnlineMusicSource.JIOSAAVN ->
                     JioSaavnClient.getDiscoveryTracks(vibe, language, window, limit)
             }
+            if (tracks.isNotEmpty()) {
+                discoveryCache[cacheKey] = tracks
+            }
+            tracks
         }
     }
 
     suspend fun searchSongs(
         source: OnlineMusicSource,
         query: String,
-        limit: Int = 35
+        limit: Int = 35,
+        forceRefresh: Boolean = false
     ): Result<List<MusicItem>> = withContext(Dispatchers.IO) {
+        val cacheKey = "${source.id}|${query.trim().lowercase()}|$limit"
+        if (!forceRefresh) {
+            searchSongsCache[cacheKey]?.let { cached ->
+                if (cached.isNotEmpty()) return@withContext Result.success(cached)
+            }
+        }
         runCatching {
-            when (source) {
+            val tracks = when (source) {
                 OnlineMusicSource.YOUTUBE_MUSIC -> YouTubeInnertubeClient.searchSongs(query, limit)
                 OnlineMusicSource.JIOSAAVN -> JioSaavnClient.searchTracks(query, limit)
             }
+            if (tracks.isNotEmpty()) {
+                searchSongsCache[cacheKey] = tracks
+            }
+            tracks
         }
     }
 
@@ -52,13 +80,24 @@ class OnlineMusicRepository {
         source: OnlineMusicSource,
         query: String,
         tab: OnlineSearchTab,
-        limit: Int = 25
+        limit: Int = 25,
+        forceRefresh: Boolean = false
     ): Result<List<OnlineCollection>> = withContext(Dispatchers.IO) {
+        val cacheKey = "${source.id}|${query.trim().lowercase()}|${tab.id}|$limit"
+        if (!forceRefresh) {
+            searchCollectionsCache[cacheKey]?.let { cached ->
+                if (cached.isNotEmpty()) return@withContext Result.success(cached)
+            }
+        }
         runCatching {
-            when (source) {
+            val cols = when (source) {
                 OnlineMusicSource.YOUTUBE_MUSIC -> YouTubeInnertubeClient.searchCollections(query, tab, limit)
                 OnlineMusicSource.JIOSAAVN -> JioSaavnClient.searchCollections(query, tab, limit)
             }
+            if (cols.isNotEmpty()) {
+                searchCollectionsCache[cacheKey] = cols
+            }
+            cols
         }
     }
 

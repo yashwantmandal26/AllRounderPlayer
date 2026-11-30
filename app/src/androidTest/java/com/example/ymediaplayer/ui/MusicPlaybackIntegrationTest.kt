@@ -202,6 +202,7 @@ class MusicPlaybackIntegrationTest {
 
     @Test fun uiPlaybackShouldAddGeneratedTrackToRecentlyPlayed() {
         playFixtureThroughSearchUi()
+        rule.onNodeWithContentDescription("Back").performClick()
         rule.onNodeWithContentDescription("Clear").performClick()
         rule.onNode(hasText("Recent (", substring = true)).performTouchInput { click() }
         rule.onNodeWithText("Recently Played").assertExists()
@@ -276,6 +277,7 @@ class MusicPlaybackIntegrationTest {
 
     @Test fun playNextOnCurrentSongThenOpeningQueueDoesNotCrash() {
         playFixtureThroughSearchUi()
+        rule.onNodeWithContentDescription("Back").performClick()
         val queueBefore = rule.runOnIdle { MusicService.currentPlaylist.map { it.uri } }
         rule.onNodeWithContentDescription("Options").performClick()
         rule.onNodeWithText("Play Next").performClick()
@@ -391,9 +393,11 @@ class MusicPlaybackIntegrationTest {
     }
 
     private fun openFullPlayer() {
-        rule.runOnIdle { MainActivity.openMusicTrigger.value = true }
-        rule.waitUntil(timeoutMillis = 10_000) {
-            rule.onAllNodesWithContentDescription("Repeat").fetchSemanticsNodes().isNotEmpty()
+        if (rule.onAllNodesWithContentDescription("Repeat").fetchSemanticsNodes().isEmpty()) {
+            rule.runOnIdle { MainActivity.openMusicTrigger.value = true }
+            rule.waitUntil(timeoutMillis = 10_000) {
+                rule.onAllNodesWithContentDescription("Repeat").fetchSemanticsNodes().isNotEmpty()
+            }
         }
         rule.onNodeWithContentDescription("Repeat").assertIsDisplayed()
     }

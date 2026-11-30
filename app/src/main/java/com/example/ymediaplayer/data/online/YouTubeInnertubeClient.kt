@@ -107,17 +107,23 @@ object YouTubeInnertubeClient {
                 put("query", cleanQuery)
                 put("params", SEARCH_SONGS_PARAMS)
             }
-            parseSongItems(response)
+            parseSongItemsWithViews(response)
         }.getOrDefault(emptyList())
 
         val results = if (filtered.isNotEmpty()) {
             filtered
         } else {
             val unfiltered = postMusic("search") { put("query", cleanQuery) }
-            parseSongItems(unfiltered)
+            parseSongItemsWithViews(unfiltered)
         }
-        results.take(limit)
+        sortSongsByViews(results, limit)
     }
+
+    internal fun sortSongsByViews(itemsWithViews: List<Pair<MusicItem, Long>>, limit: Int): List<MusicItem> =
+        itemsWithViews
+            .sortedByDescending { it.second }
+            .map { it.first }
+            .take(limit)
 
     suspend fun searchCollections(
         query: String,
@@ -397,32 +403,35 @@ object YouTubeInnertubeClient {
         return upgradeArtworkUrl(thumbs.best())
     }
 
-    private fun parseSongItems(root: JsonObject): List<MusicItem> {
+    private fun parseSongItems(root: JsonObject): List<MusicItem> =
+        parseSongItemsWithViews(root).map { it.first }
+
+    private fun parseSongItemsWithViews(root: JsonObject): List<Pair<MusicItem, Long>> {
         val seenVideoIds = HashSet<String>()
-        val items = mutableListOf<MusicItem>()
+        val items = mutableListOf<Pair<MusicItem, Long>>()
 
         collectRenderers(root, "musicCardShelfRenderer").forEach { card ->
-            parseCardShelfSong(card)?.let { song ->
-                if (seenVideoIds.add(song.path)) items.add(song)
+            parseCardShelfSongWithViews(card)?.let { pair ->
+                if (seenVideoIds.add(pair.first.path)) items.add(pair)
             }
         }
 
         collectRenderers(root, "musicResponsiveListItemRenderer").forEach { row ->
-            parseResponsiveRow(row)?.let { song ->
-                if (seenVideoIds.add(song.path)) items.add(song)
+            parseResponsiveRowWithViews(row)?.let { pair ->
+                if (seenVideoIds.add(pair.first.path)) items.add(pair)
             }
         }
 
         collectRenderers(root, "musicTwoRowItemRenderer").forEach { card ->
-            parseTwoRowSong(card)?.let { song ->
-                if (seenVideoIds.add(song.path)) items.add(song)
+            parseTwoRowSongWithViews(card)?.let { pair ->
+                if (seenVideoIds.add(pair.first.path)) items.add(pair)
             }
         }
 
         return items
     }
 
-    private fun parseCardShelfSong(card: JsonObject): MusicItem? {
+    private fun parseCardShelfSongWithViews(card: JsonObject): Pair<MusicItem, Long>? {
         val videoId = card.o("onTap").o("watchEndpoint").s("videoId") ?: return null
         val title = card.o("title").runs()
         if (title.isBlank()) return null
@@ -435,7 +444,8 @@ object YouTubeInnertubeClient {
         val artwork = upgradeArtworkUrl(
             card.o("thumbnail").o("musicThumbnailRenderer").o("thumbnail").a("thumbnails").best()
         )
-        return toMusicItem(videoId, title, artist, "YouTube Music", durationMs, artwork)
+        val views = parseViewCountFromParts(parts)
+        return toMusicItem(videoId, title, artist, "YouTube Music", durationMs, artwork) to views
     }
 
     private fun parseResponsiveRow(
@@ -443,7 +453,14 @@ object YouTubeInnertubeClient {
         fallbackArtist: String? = null,
         fallbackAlbum: String? = null,
         fallbackArtwork: String? = null
-    ): MusicItem? {
+    ): MusicItem? = parseResponsiveRowWithViews(renderer, fallbackArtist, fallbackAlbum, fallbackArtwork)?.first
+
+    private fun parseResponsiveRowWithViews(
+        renderer: JsonObject,
+        fallbackArtist: String? = null,
+        fallbackAlbum: String? = null,
+        fallbackArtwork: String? = null
+    ): Pair<MusicItem, Long>? {
         val videoId = renderer.o("playlistItemData").s("videoId")
             ?: renderer.o("overlay")
                 .o("musicItemThumbnailOverlayRenderer").o("content")
@@ -491,10 +508,14 @@ object YouTubeInnertubeClient {
         val artwork = upgradeArtworkUrl(
             renderer.o("thumbnail").o("musicThumbnailRenderer").o("thumbnail").a("thumbnails").best()
         ) ?: fallbackArtwork
-        return toMusicItem(videoId, title, artist, album, durationMs, artwork)
+        val views = parseViewCountFromParts(parts)
+        return toMusicItem(videoId, title, artist, album, durationMs, artwork) to views
     }
 
-    private fun parseTwoRowSong(renderer: JsonObject): MusicItem? {
+    private fun parseTwoRowSong(renderer: JsonObject): MusicItem? =
+        parseTwoRowSongWithViews(renderer)?.first
+
+    private fun parseTwoRowSongWithViews(renderer: JsonObject): Pair<MusicItem, Long>? {
         val videoId = renderer.o("navigationEndpoint").o("watchEndpoint").s("videoId")
             ?: renderer.o("thumbnailOverlay")
                 .o("musicItemThumbnailOverlayRenderer").o("content")
@@ -510,7 +531,8 @@ object YouTubeInnertubeClient {
         val artwork = upgradeArtworkUrl(
             renderer.o("thumbnailRenderer").o("musicThumbnailRenderer").o("thumbnail").a("thumbnails").best()
         )
-        return toMusicItem(videoId, title, artist, "YouTube Music", 0L, artwork)
+        val views = parseViewCountFromParts(parts)
+        return toMusicItem(videoId, title, artist, "YouTube Music", 0L, artwork) to views
     }
 
     private fun toMusicItem(
@@ -592,8 +614,27 @@ object YouTubeInnertubeClient {
             w * h
         }?.s("url") ?: this?.lastOrNull().s("url")
 
+    private fun parseViewCountFromParts(parts: List<String>): Long =
+        parts.maxOfOrNull(::parseViewCount) ?: 0L
+
+    internal fun parseViewCount(segment: String): Long {
+        val match = VIEW_COUNT_REGEX.find(segment.trim()) ?: return 0L
+        val rawNum = match.groupValues[1].replace(",", "").toDoubleOrNull() ?: return 0L
+        val multiplier = when (match.groupValues[2].uppercase(Locale.ROOT)) {
+            "K" -> 1_000.0
+            "M" -> 1_000_000.0
+            "B" -> 1_000_000_000.0
+            else -> 1.0
+        }
+        return (rawNum * multiplier).toLong().coerceAtLeast(0L)
+    }
+
     private val DURATION_REGEX = Regex("""^\d{1,2}(:\d{2}){1,2}$""")
     private val TYPE_WORDS = setOf("song", "video", "album", "single", "ep", "artist", "playlist", "episode")
+    private val VIEW_COUNT_REGEX = Regex(
+        """^([\d.,]+)\s*([KMB])?\s+(plays|views)\b.*""",
+        RegexOption.IGNORE_CASE
+    )
     private val TALLY_REGEX = Regex(
         """^[\d.,]+\s*[KMB]?\s+(plays|views|likes|songs|tracks|subscribers)\b.*""",
         RegexOption.IGNORE_CASE

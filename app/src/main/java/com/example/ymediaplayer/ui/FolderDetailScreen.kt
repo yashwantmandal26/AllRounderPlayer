@@ -262,15 +262,14 @@ fun FolderDetailScreen(
         if (isSearching) searchFocusRequester.requestFocus()
     }
 
-    // Back handling: clear search, exit selection, or go back
-    BackHandler(enabled = true) {
+    // Back handling: clear selection or search; normal back delegates to NavDisplay predictive slide
+    BackHandler(enabled = inSelectionMode || isSearching) {
         when {
             inSelectionMode -> selectedVideoIds = emptySet()
             isSearching -> {
                 isSearching = false
                 searchQuery = ""
             }
-            else -> onBack()
         }
     }
 

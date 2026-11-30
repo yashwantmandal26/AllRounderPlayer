@@ -191,18 +191,21 @@ class UpdateUiTest {
         }
     }
 
-    @Test fun updateBannerCannotCollapseLibraryTitleWithLargeText() {
+    @Test fun updateIconSitsNextToThemeAndSupportsTapAndHold() {
         var updates = 0
+        var historyOpens = 0
         rule.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(LocalAppColors provides SlateGreyAppColors,
                 LocalDensity provides Density(density.density, 1.5f)) {
                 MaterialTheme {
                     Box(Modifier.width(360.dp).height(360.dp).background(SlateGreyAppColors.baseBackground)) {
-                        LibraryHeader("Video", "290 videos · 15.2 GB", 4, "1.7.1", { updates++ },
+                        LibraryHeader("Video", "290 videos · 15.2 GB", 4, "1.7.1",
+                            onUpdateClick = { updates++ },
+                            onUpdateLongClick = { historyOpens++ },
                             modifier = Modifier.padding(16.dp)) {
-                            listOf(Icons.Rounded.Palette, Icons.Rounded.LightMode, Icons.Rounded.Search, Icons.Rounded.Settings).forEach {
-                                IconButton(onClick = {}, modifier = Modifier.size(48.dp)) { Icon(it, null, tint = SlateGreyAppColors.textPrimary) }
+                            listOf(Icons.Rounded.Palette, Icons.Rounded.LightMode, Icons.Rounded.Settings).forEach {
+                                IconButton(onClick = {}, modifier = Modifier.size(40.dp)) { Icon(it, null, tint = SlateGreyAppColors.textPrimary) }
                             }
                         }
                     }
@@ -218,10 +221,12 @@ class UpdateUiTest {
         assertTrue(title.width > 100f)
         assertTrue("Actions must sit beside or below the title without overlapping it",
             actions.left >= title.right || actions.top >= title.bottom)
-        assertTrue(update.top >= actions.bottom)
+        assertTrue(update.left >= actions.left && update.right <= actions.right)
+        rule.onNodeWithText("Update now").assertIsDisplayed()
         saveScreenshot("update-header-large-text.png")
         rule.onNodeWithTag("library_update_notice").performClick()
-        assertEquals(1, updates)
+        rule.onNodeWithTag("library_update_notice").performTouchInput { longClick() }
+        rule.runOnIdle { assertEquals(1, updates); assertEquals(1, historyOpens) }
     }
 
     private fun saveScreenshot(name: String) {

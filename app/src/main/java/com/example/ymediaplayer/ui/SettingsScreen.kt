@@ -77,7 +77,12 @@ fun SettingsScreen(
     // ─── Dialog States ────────────────────────────────────────────────────────
     var activeDialog by remember { mutableStateOf<SettingsDialogType?>(null) }
     var showResetAllConfirm by remember { mutableStateOf(false) }
-    var showUpdateHistoryDialog by remember { mutableStateOf(false) }
+    var showUpdateHistoryDialog by remember { mutableStateOf(initialCategory.equals("update_history", ignoreCase = true)) }
+    LaunchedEffect(initialCategory) {
+        if (initialCategory.equals("update_history", ignoreCase = true)) {
+            showUpdateHistoryDialog = true
+        }
+    }
     var showClearHistoryConfirm by remember { mutableStateOf(false) }
     var showClearBookmarksConfirm by remember { mutableStateOf(false) }
 
@@ -128,7 +133,7 @@ fun SettingsScreen(
     // ─── Search & Category Navigation States ──────────────────────────────────
     val initialSettingsCat = remember(initialCategory) {
         when (initialCategory?.lowercase()) {
-            "advance", "advanced", "music", "haptics", "storage", "subtitles" -> SettingsCategory.ADVANCE
+            "advance", "advanced", "music", "haptics", "storage", "subtitles", "update_history", "updates" -> SettingsCategory.ADVANCE
             else -> SettingsCategory.BASIC
         }
     }
