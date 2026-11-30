@@ -27,16 +27,29 @@ data class MusicItem(
     val path: String = "",
     val relativePath: String = "",
     /** Optional remote artwork used by online catalog tracks. */
-    val artworkUri: Uri? = null
+    val artworkUri: Uri? = null,
+    val dateAdded: Long = 0L
 ) {
     val albumArtUri: Uri
         get() = artworkUri ?: ContentUris.withAppendedId(
             Uri.parse("content://media/external/audio/albumart"), albumId
         )
 
-    val audioCategory: AudioCategory
-        get() = classifyAudioCategory(title, path, relativePath, duration)
+    val audioCategory: AudioCategory by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        classifyAudioCategory(title, path, relativePath, duration)
+    }
 }
+
+private val RECORDING_DIRECTORIES = setOf(
+    "recordings", "call recordings", "recorded calls", "call", "calls", "sound_recorder",
+    "voice recorder", "voice recordings", "voice notes", "voicenotes", "whatsapp voice notes"
+)
+private val RINGTONE_DIRECTORIES = setOf("ringtones", "notifications", "alarms")
+private val WHATSAPP_VOICE_REGEX = Regex("^(aud|ptt)-\\d{8}-wa\\d+.*")
+private val CALL_RECORDING_REGEX = Regex("^call[_ @-]*\\+?[0-9][0-9 ()-]{4,}.*")
+private val EXPLICIT_TONE_REGEX = Regex(".*\\b(ringtone|notification|alarm|alert)\\b.*")
+private val GENERIC_TRACK_REGEX = Regex("^track\\s*\\d*$", RegexOption.IGNORE_CASE)
+private val GENERIC_AUDIO_REGEX = Regex("^audio\\s*\\d*$", RegexOption.IGNORE_CASE)
 
 internal fun classifyAudioCategory(title: String, path: String, relativePath: String, duration: Long): AudioCategory {
     val lowerTitle = title.trim().lowercase()
@@ -49,25 +62,20 @@ internal fun classifyAudioCategory(title: String, path: String, relativePath: St
         return AudioCategory.SONG
     }
 
-    val recordingDirectories = setOf(
-        "recordings", "call recordings", "recorded calls", "call", "calls", "sound_recorder",
-        "voice recorder", "voice recordings", "voice notes", "voicenotes", "whatsapp voice notes"
-    )
-    val isKnownRecordingDirectory = directories.any { it in recordingDirectories }
-    val isWhatsAppVoiceNote = lowerTitle.matches(Regex("^(aud|ptt)-\\d{8}-wa\\d+.*"))
+    val isKnownRecordingDirectory = directories.any { it in RECORDING_DIRECTORIES }
+    val isWhatsAppVoiceNote = lowerTitle.matches(WHATSAPP_VOICE_REGEX)
     val isCallRecordingName = lowerTitle.contains("call recording") ||
-        lowerTitle.matches(Regex("^call[_ @-]*\\+?[0-9][0-9 ()-]{4,}.*"))
+        lowerTitle.matches(CALL_RECORDING_REGEX)
 
     if (isKnownRecordingDirectory || isWhatsAppVoiceNote || isCallRecordingName) {
         return AudioCategory.RECORDING
     }
 
-    val ringtoneDirectories = setOf("ringtones", "notifications", "alarms")
-    val isRingtoneDirectory = directories.any { it in ringtoneDirectories }
+    val isRingtoneDirectory = directories.any { it in RINGTONE_DIRECTORIES }
     val isRingtoneName = lowerTitle.contains("ringtone") || lowerTitle.contains("notification") ||
         lowerTitle.contains("alarm tone") || lowerTitle.contains("alert tone")
     val isExplicitToneName = duration in 1_000L..45_000L &&
-        lowerTitle.matches(Regex(".*\\b(ringtone|notification|alarm|alert)\\b.*"))
+        lowerTitle.matches(EXPLICIT_TONE_REGEX)
 
     return if (isRingtoneDirectory || isRingtoneName || isExplicitToneName) {
         AudioCategory.RINGTONE
@@ -112,14 +120,16 @@ class MusicRepository(private val context: Context) {
             MediaStore.Audio.Media.ALBUM_ID,
             MediaStore.Audio.Media.DURATION,
             MediaStore.Audio.Media.SIZE,
-            MediaStore.Audio.Media.DATA
+            MediaStore.Audio.Media.DATA,
+            MediaStore.Audio.Media.DATE_ADDED,
+            MediaStore.Audio.Media.DATE_MODIFIED
         ).apply {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 add(MediaStore.Audio.Media.RELATIVE_PATH)
             }
         }.toTypedArray()
 
-        val sortOrder = "${MediaStore.Audio.Media.TITLE} ASC"
+        val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC, ${MediaStore.Audio.Media.DATE_MODIFIED} DESC"
         // High-performance indexed selection: also include partially corrupted / un-indexed audio files (duration=0) with valid file size
         val selection = "(${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.MIME_TYPE} LIKE 'audio/%') AND (${MediaStore.Audio.Media.DURATION} >= 1000 OR (${MediaStore.Audio.Media.DURATION} = 0 AND ${MediaStore.Audio.Media.SIZE} >= 16384))"
 
@@ -140,6 +150,8 @@ class MusicRepository(private val context: Context) {
             val durationColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
             val sizeColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
             val pathColumn = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+            val dateAddedColumn = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
+            val dateModColumn = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
             val relPathColumn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH) else -1
 
             while (cursor.moveToNext()) {
@@ -162,6 +174,9 @@ class MusicRepository(private val context: Context) {
                 val duration = cursor.getLong(durationColumn)
                 val size = cursor.getLong(sizeColumn)
                 val path = if (pathColumn >= 0) cursor.getString(pathColumn).orEmpty() else ""
+                val dateAddedRaw = if (dateAddedColumn >= 0) cursor.getLong(dateAddedColumn) else 0L
+                val dateModRaw = if (dateModColumn >= 0) cursor.getLong(dateModColumn) else 0L
+                val dateAddedSec = maxOf(dateAddedRaw, dateModRaw)
                 val relPath = if (relPathColumn >= 0) cursor.getString(relPathColumn).orEmpty() else ""
 
                 // Ignore corrupt or 0-byte audio entries
@@ -181,18 +196,20 @@ class MusicRepository(private val context: Context) {
                 )
 
                 val savedMeta = if (path.isNotBlank()) {
-                    com.example.ymediaplayer.data.online.OnlineMusicDownloader.findMetadataForFile(context, java.io.File(path))
+                    com.example.ymediaplayer.data.online.OnlineMusicDownloader.findMetadataForFile(context, java.io.File(path), contentUri.toString())
                 } else null
                 val finalTitle = savedMeta?.title?.takeIf { it.isNotBlank() } ?: title
-                val finalArtist = if (artist == "Unknown Artist" && !savedMeta?.artist.isNullOrBlank()) {
+                val finalArtist = if ((artist == "Unknown Artist" || artist.isBlank()) && !savedMeta?.artist.isNullOrBlank()) {
                     savedMeta.artist
                 } else artist
-                val finalAlbum = if (album == "Unknown Album" && !savedMeta?.album.isNullOrBlank()) {
+                val finalAlbum = if ((album == "Unknown Album" || album.isBlank()) && !savedMeta?.album.isNullOrBlank()) {
                     savedMeta.album
                 } else album
+                val finalDuration = if (duration > 0L) duration else (savedMeta?.durationMs ?: 0L)
                 val finalArtUri = savedMeta?.artworkPath
                     ?.takeIf { it.isNotBlank() && java.io.File(it).let { f -> f.isFile && f.length() > 0L } }
                     ?.let { Uri.fromFile(java.io.File(it)) }
+                val finalDateAdded = maxOf(dateAddedSec, savedMeta?.addedAtEpochSec ?: 0L)
 
                 musicList.add(
                     MusicItem(
@@ -202,11 +219,12 @@ class MusicRepository(private val context: Context) {
                         artist = finalArtist,
                         album = finalAlbum,
                         albumId = albumId,
-                        duration = duration,
+                        duration = finalDuration,
                         size = size,
                         path = path,
                         relativePath = relPath,
-                        artworkUri = finalArtUri
+                        artworkUri = finalArtUri,
+                        dateAdded = finalDateAdded
                     )
                 )
             }
@@ -216,6 +234,17 @@ class MusicRepository(private val context: Context) {
         }
 
         // Also scan Downloads/AllRounderPlayer/Offline Music directly so newly downloaded songs appear immediately.
+        val existingCanonicalPaths = HashSet<String>(musicList.size * 2)
+        val existingAbsPaths = HashSet<String>(musicList.size * 2)
+        val existingContentUris = HashSet<String>(musicList.size * 2)
+        for (existing in musicList) {
+            existingContentUris.add(existing.uri.toString())
+            if (existing.path.isNotBlank()) {
+                existingAbsPaths.add(existing.path.lowercase())
+                runCatching { java.io.File(existing.path).canonicalPath.lowercase() }
+                    .getOrNull()?.let { existingCanonicalPaths.add(it) }
+            }
+        }
         try {
             val candidateDirs = com.example.ymediaplayer.data.online.OnlineMusicDownloader.getCandidateOfflineMusicDirs(context)
             for (dir in candidateDirs) {
@@ -225,13 +254,13 @@ class MusicRepository(private val context: Context) {
                     file.isFile && file.length() > 0L &&
                         ext in com.example.ymediaplayer.data.online.OnlineMusicDownloader.supportedOfflineExtensions
                 }.forEach { file ->
+                    val absLower = file.absolutePath.lowercase()
                     val canonical = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
-                    val alreadyListed = musicList.any { existing ->
-                        existing.path.isNotBlank() && runCatching {
-                            java.io.File(existing.path).canonicalPath.equals(canonical, ignoreCase = true)
-                        }.getOrDefault(existing.path.equals(file.absolutePath, ignoreCase = true))
-                    }
+                    val canonicalLower = canonical.lowercase()
+                    val alreadyListed = absLower in existingAbsPaths || canonicalLower in existingCanonicalPaths
                     if (!alreadyListed) {
+                        existingAbsPaths.add(absLower)
+                        existingCanonicalPaths.add(canonicalLower)
                         val savedMeta = com.example.ymediaplayer.data.online.OnlineMusicDownloader.findMetadataForFile(context, file)
                         val durationMs = savedMeta?.durationMs?.takeIf { it > 0L } ?: run {
                             val retriever = android.media.MediaMetadataRetriever()
@@ -246,10 +275,11 @@ class MusicRepository(private val context: Context) {
                         }
                         val title = savedMeta?.title?.takeIf { it.isNotBlank() } ?: file.nameWithoutExtension
                         val artist = savedMeta?.artist?.takeIf { it.isNotBlank() } ?: "Unknown Artist"
-                        val album = savedMeta?.album?.takeIf { it.isNotBlank() } ?: "Offline Music"
+                        val album = savedMeta?.album?.takeIf { it.isNotBlank() } ?: "AllRounder Offline Music"
                         val artUri = savedMeta?.artworkPath
                             ?.takeIf { it.isNotBlank() && java.io.File(it).let { f -> f.isFile && f.length() > 0L } }
                             ?.let { Uri.fromFile(java.io.File(it)) }
+                        val itemDateSec = maxOf(savedMeta?.addedAtEpochSec ?: 0L, (file.lastModified() / 1000L).coerceAtLeast(0L))
                         musicList.add(
                             MusicItem(
                                 id = canonical.hashCode().toLong(),
@@ -262,11 +292,63 @@ class MusicRepository(private val context: Context) {
                                 size = file.length(),
                                 path = file.absolutePath,
                                 relativePath = "Download/AllRounderPlayer/Offline Music/",
-                                artworkUri = artUri
+                                artworkUri = artUri,
+                                dateAdded = itemDateSec
                             )
                         )
                     }
                 }
+            }
+        } catch (_: Exception) {}
+
+        // Also include downloaded records stored via MediaStore.Downloads before MediaStore.Audio indexes them
+        try {
+            val savedRecords = com.example.ymediaplayer.data.online.OnlineMusicDownloader.getAllDownloadedMetadata(context)
+            for (meta in savedRecords) {
+                val pathLower = meta.filePath.lowercase()
+                val canonicalLower = meta.filePath.takeIf { it.isNotBlank() }
+                    ?.let { runCatching { java.io.File(it).canonicalPath.lowercase() }.getOrNull() }
+                val alreadyExists = (meta.contentUri.isNotBlank() && meta.contentUri in existingContentUris) ||
+                    (pathLower.isNotBlank() && pathLower in existingAbsPaths) ||
+                    (canonicalLower != null && canonicalLower in existingCanonicalPaths)
+                if (alreadyExists) continue
+
+                val readableFile = meta.filePath.takeIf { it.isNotBlank() }?.let { java.io.File(it) }?.takeIf { it.isFile && it.length() > 0L }
+                val playableUri: Uri = when {
+                    meta.contentUri.isNotBlank() && runCatching {
+                        context.contentResolver.openAssetFileDescriptor(Uri.parse(meta.contentUri), "r")?.use { true } == true
+                    }.getOrDefault(false) -> Uri.parse(meta.contentUri)
+                    readableFile != null -> Uri.fromFile(readableFile)
+                    else -> continue
+                }
+
+                if (pathLower.isNotBlank()) existingAbsPaths.add(pathLower)
+                if (canonicalLower != null) existingCanonicalPaths.add(canonicalLower)
+                existingContentUris.add(playableUri.toString())
+
+                val artUri = meta.artworkPath
+                    .takeIf { it.isNotBlank() && java.io.File(it).let { f -> f.isFile && f.length() > 0L } }
+                    ?.let { Uri.fromFile(java.io.File(it)) }
+                val fallbackDateSec = maxOf(
+                    meta.addedAtEpochSec,
+                    readableFile?.let { (it.lastModified() / 1000L).coerceAtLeast(0L) } ?: 0L
+                )
+                musicList.add(
+                    MusicItem(
+                        id = (meta.contentUri.ifBlank { meta.filePath.ifBlank { meta.sourceUri } }).hashCode().toLong(),
+                        uri = playableUri,
+                        title = meta.title.ifBlank { meta.fileName.substringBeforeLast('.') },
+                        artist = meta.artist.ifBlank { "Unknown Artist" },
+                        album = meta.album.ifBlank { "AllRounder Offline Music" },
+                        albumId = meta.sourceUri.hashCode().toLong(),
+                        duration = meta.durationMs,
+                        size = readableFile?.length() ?: meta.sizeBytes,
+                        path = meta.filePath,
+                        relativePath = "Download/AllRounderPlayer/Offline Music/",
+                        artworkUri = artUri,
+                        dateAdded = fallbackDateSec
+                    )
+                )
             }
         } catch (_: Exception) {}
 
@@ -286,8 +368,10 @@ fun deduplicateMusicItems(items: List<MusicItem>): List<MusicItem> {
     if (items.size <= 1) return items
 
     val result = ArrayList<MusicItem>(items.size)
-    val seenIds = HashSet<Long>()
-    val seenPaths = HashSet<String>()
+    val seenIds = HashSet<Long>(items.size * 2)
+    val seenPaths = HashSet<String>(items.size * 2)
+    val byKnownTitle = HashMap<String, MutableList<Int>>(items.size)
+    val byGenericFilename = HashMap<String, MutableList<Int>>()
 
     for (item in items) {
         if (!seenIds.add(item.id)) continue
@@ -309,29 +393,43 @@ fun deduplicateMusicItems(items: List<MusicItem>): List<MusicItem> {
         val isGenericTitle = normTitle.isBlank() ||
             normTitle == "unknown track" ||
             normTitle == "unknown" ||
-            normTitle.matches(Regex("^track\\s*\\d*$", RegexOption.IGNORE_CASE)) ||
-            normTitle.matches(Regex("^audio\\s*\\d*$", RegexOption.IGNORE_CASE))
+            normTitle.matches(GENERIC_TRACK_REGEX) ||
+            normTitle.matches(GENERIC_AUDIO_REGEX)
 
-        val existingIndex = result.indexOfFirst { existing ->
-            val exTitle = existing.title.trim().lowercase()
-            val exArtist = existing.artist.trim().lowercase()
-            val exDurationSec = existing.duration / 1000L
-
-            if (!isGenericTitle && normArtist != "unknown artist" && exArtist != "unknown artist") {
-                // Known title and known artist: match title and artist with duration within 2 seconds
-                exTitle == normTitle && exArtist == normArtist && kotlin.math.abs(exDurationSec - durationSec) <= 2
-            } else if (!isGenericTitle) {
-                // Known title with unknown artist: match title and (same file size or duration within 1 sec)
-                exTitle == normTitle && (
-                    (item.size > 0 && item.size == existing.size) ||
-                    (durationSec > 0 && kotlin.math.abs(exDurationSec - durationSec) <= 1)
-                )
-            } else {
-                // Generic title: match exact filename and size and duration
-                val itemFile = item.path.substringAfterLast('/', "").lowercase()
-                val exFile = existing.path.substringAfterLast('/', "").lowercase()
-                itemFile.isNotBlank() && itemFile == exFile && item.size > 0 && item.size == existing.size &&
-                    kotlin.math.abs(exDurationSec - durationSec) <= 1
+        var existingIndex = -1
+        if (!isGenericTitle) {
+            val candidates = byKnownTitle[normTitle]
+            if (candidates != null) {
+                for (cIdx in candidates) {
+                    val existing = result[cIdx]
+                    val exArtist = existing.artist.trim().lowercase()
+                    val exDurationSec = existing.duration / 1000L
+                    val matches = if (normArtist != "unknown artist" && exArtist != "unknown artist") {
+                        exArtist == normArtist && kotlin.math.abs(exDurationSec - durationSec) <= 2
+                    } else {
+                        (item.size > 0 && item.size == existing.size) ||
+                            (durationSec > 0 && kotlin.math.abs(exDurationSec - durationSec) <= 1)
+                    }
+                    if (matches) {
+                        existingIndex = cIdx
+                        break
+                    }
+                }
+            }
+        } else {
+            val itemFile = item.path.substringAfterLast('/', "").lowercase()
+            if (itemFile.isNotBlank() && item.size > 0) {
+                val candidates = byGenericFilename[itemFile]
+                if (candidates != null) {
+                    for (cIdx in candidates) {
+                        val existing = result[cIdx]
+                        val exDurationSec = existing.duration / 1000L
+                        if (item.size == existing.size && kotlin.math.abs(exDurationSec - durationSec) <= 1) {
+                            existingIndex = cIdx
+                            break
+                        }
+                    }
+                }
             }
         }
 
@@ -341,7 +439,16 @@ fun deduplicateMusicItems(items: List<MusicItem>): List<MusicItem> {
                 result[existingIndex] = item
             }
         } else {
+            val newIdx = result.size
             result.add(item)
+            if (!isGenericTitle) {
+                byKnownTitle.getOrPut(normTitle) { ArrayList(2) }.add(newIdx)
+            } else {
+                val itemFile = item.path.substringAfterLast('/', "").lowercase()
+                if (itemFile.isNotBlank() && item.size > 0) {
+                    byGenericFilename.getOrPut(itemFile) { ArrayList(2) }.add(newIdx)
+                }
+            }
         }
     }
     return result

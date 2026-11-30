@@ -1,6 +1,9 @@
 package com.example.ymediaplayer.ui
 
 import kotlin.math.pow
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -8,6 +11,15 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,13 +35,15 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -158,7 +172,11 @@ fun Modifier.bounceClick(
 ): Modifier = composed {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.LaunchedEffect(isPressed) {
+        if (isPressed) view.performHaptic(HapticType.TICK)
+    }
+
     val scale by animateFloatAsState(
         targetValue = if (isPressed) scaleDown else 1f,
         animationSpec = spring(
@@ -182,7 +200,7 @@ fun Modifier.bounceClick(
         }
         .combinedClickable(
             interactionSource = interactionSource,
-            indication = null,
+            indication = androidx.compose.foundation.LocalIndication.current,
             onClick = onClick,
             onLongClick = onLongClick
         )
@@ -252,24 +270,30 @@ fun Modifier.liquidGlassShimmer(
         label = "shimmerProgress"
     )
 
-    this.drawWithContent {
-        drawContent()
-        val width = size.width
-        val shimmerOffset = width * progress
-        drawRect(
-            brush = Brush.linearGradient(
-                colors = listOf(
-                    Color.Transparent,
-                    Color.White.copy(alpha = 0.12f),
-                    Color.White.copy(alpha = 0.25f),
-                    Color.White.copy(alpha = 0.12f),
-                    Color.Transparent
-                ),
-                start = Offset(shimmerOffset - 120f, 0f),
-                end = Offset(shimmerOffset + 120f, size.height)
+    this.drawWithCache {
+        val shimmerBrush = Brush.linearGradient(
+            colors = listOf(
+                Color.Transparent,
+                Color.White.copy(alpha = 0.12f),
+                Color.White.copy(alpha = 0.25f),
+                Color.White.copy(alpha = 0.12f),
+                Color.Transparent
             ),
-            blendMode = BlendMode.Screen
+            start = Offset(-120f, 0f),
+            end = Offset(120f, size.height)
         )
+        onDrawWithContent {
+            drawContent()
+            val shimmerOffset = size.width * progress
+            translate(left = shimmerOffset) {
+                drawRect(
+                    brush = shimmerBrush,
+                    topLeft = Offset(-120f, 0f),
+                    size = androidx.compose.ui.geometry.Size(240f, size.height),
+                    blendMode = BlendMode.Screen
+                )
+            }
+        }
     }
 }
 
@@ -748,5 +772,116 @@ fun AppSlider(
             inactiveTrackColor = accentColor.copy(alpha = 0.22f)
         )
     )
+}
+
+/**
+ * Returns a short, snappy spring scale pulse (`1f -> 0.90f -> 1f`) whenever [triggerKey] changes
+ * after initial composition, giving Play/Pause buttons tactile feedback without idle motion.
+ */
+@Composable
+fun rememberPlayPauseBounceScale(triggerKey: Any?): Float {
+    var mounted by remember { mutableStateOf(false) }
+    val scale = remember { Animatable(1f) }
+    LaunchedEffect(triggerKey) {
+        if (!mounted) {
+            mounted = true
+            return@LaunchedEffect
+        }
+        scale.snapTo(0.88f)
+        scale.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(dampingRatio = 0.48f, stiffness = 620f)
+        )
+    }
+    return scale.value
+}
+
+/**
+ * Renders a Play/Pause/Replay icon with a crisp scale-morph transition and a short expanding
+ * pulse ring whenever [icon] changes after mount.
+ */
+@Composable
+fun AnimatedPlayPauseIcon(
+    icon: ImageVector,
+    contentDescription: String?,
+    tint: Color,
+    iconSize: Dp,
+    ringColor: Color = tint,
+    showRingBurst: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    var mounted by remember { mutableStateOf(false) }
+    val burst = remember { Animatable(0f) }
+    val bounce = remember { Animatable(1f) }
+
+    LaunchedEffect(icon) {
+        if (!mounted) {
+            mounted = true
+            return@LaunchedEffect
+        }
+        launch {
+            bounce.snapTo(0.84f)
+            bounce.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(dampingRatio = 0.45f, stiffness = 650f)
+            )
+        }
+        if (showRingBurst) {
+            launch {
+                burst.snapTo(0f)
+                burst.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
+                )
+                burst.snapTo(0f)
+            }
+        }
+    }
+
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center
+    ) {
+        if (showRingBurst && burst.value > 0.01f) {
+            Canvas(modifier = Modifier.size(iconSize * 1.9f)) {
+                val p = burst.value.coerceIn(0f, 1f)
+                val radius = (size.minDimension * 0.28f) + (size.minDimension * 0.24f * p)
+                val alpha = ((1f - p) * 0.60f).coerceIn(0f, 1f)
+                drawCircle(
+                    color = ringColor.copy(alpha = alpha),
+                    radius = radius,
+                    style = Stroke(width = (2.6.dp.toPx() * (1f - 0.55f * p)).coerceAtLeast(1f))
+                )
+            }
+        }
+        AnimatedContent(
+            targetState = icon,
+            transitionSpec = {
+                (fadeIn(tween(130)) + scaleIn(
+                    initialScale = 0.56f,
+                    animationSpec = spring(dampingRatio = 0.58f, stiffness = 600f)
+                )).togetherWith(
+                    fadeOut(tween(90)) + scaleOut(
+                        targetScale = 0.56f,
+                        animationSpec = tween(90)
+                    )
+                )
+            },
+            label = "playPauseIconMorph"
+        ) { targetIcon ->
+            Icon(
+                imageVector = targetIcon,
+                contentDescription = contentDescription,
+                tint = tint,
+                modifier = Modifier
+                    .size(iconSize)
+                    .graphicsLayer {
+                        val s = bounce.value
+                        scaleX = s
+                        scaleY = s
+                    }
+            )
+        }
+    }
 }
 

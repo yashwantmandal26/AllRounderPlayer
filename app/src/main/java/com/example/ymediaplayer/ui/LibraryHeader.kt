@@ -48,6 +48,8 @@ internal fun LibraryHeader(
 ) {
     val c = LocalAppColors.current
     val fontScale = LocalDensity.current.fontScale
+    val adaptive = rememberAdaptiveLayout()
+    val actionSpacing = if (adaptive.isCompactNarrow) 2.dp else 4.dp
 
     Column(modifier = modifier.fillMaxWidth()) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -65,7 +67,7 @@ internal fun LibraryHeader(
                         Row(
                             modifier = Modifier.testTag("library_header_actions")
                                 .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(actionSpacing),
                             verticalAlignment = Alignment.CenterVertically,
                             content = actions
                         )
@@ -77,10 +79,10 @@ internal fun LibraryHeader(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     LibraryTitle(title, summary, Modifier.weight(1f))
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(if (adaptive.isCompactNarrow) 6.dp else 8.dp))
                     Row(
                         modifier = Modifier.testTag("library_header_actions"),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(actionSpacing),
                         verticalAlignment = Alignment.CenterVertically,
                         content = actions
                     )
@@ -146,11 +148,16 @@ internal fun LibraryHeader(
 @Composable
 private fun LibraryTitle(title: String, summary: String?, modifier: Modifier = Modifier) {
     val c = LocalAppColors.current
+    val adaptive = rememberAdaptiveLayout()
     Column(modifier = modifier) {
         Text(
             title,
             modifier = Modifier.fillMaxWidth().testTag("library_header_title").semantics { heading() },
-            fontSize = 28.sp,
+            fontSize = when {
+                adaptive.isCompactNarrow -> 24.sp
+                adaptive.isTablet -> 30.sp
+                else -> 28.sp
+            },
             fontWeight = FontWeight.Bold,
             color = c.textPrimary,
             maxLines = 1,

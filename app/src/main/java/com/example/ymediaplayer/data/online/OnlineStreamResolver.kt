@@ -31,6 +31,9 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -85,10 +88,16 @@ object OnlineStreamResolver {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
+    private var appContext: Context? = null
+
+    @Volatile
     private var prefs: SharedPreferences? = null
 
     @Volatile
     private var playerDir: File? = null
+
+    @Volatile
+    private var prewarmStarted = false
 
     @Volatile
     private var newPipeReady = false
@@ -173,21 +182,57 @@ object OnlineStreamResolver {
     private val excludedClients = ConcurrentHashMap<String, ConcurrentHashMap<String, Long>>()
     private val extractionGate = Mutex()
 
-    fun init(context: Context) {
-        if (prefs != null) return
-        val app = context.applicationContext
-        prefs = app.getSharedPreferences("innertubex_player_config", Context.MODE_PRIVATE)
-        playerDir = File(app.filesDir, "innertubex_players").apply { mkdirs() }
-        scope.launch {
-            runCatching {
-                cipherService.setPreprocessedPlayerCache(::readPlayer, ::writePlayer)
-                innerTube.visitorData = YouTubeInnertubeClient.ensureVisitorData()
-                innerTube.locale = YouTubeLocale(gl = "IN", hl = "en")
-                extractor.prewarm()
-            }.onFailure {
-                if (it !is CancellationException) {
-                    Log.w(TAG, "InnerTubeX prewarm skipped: ${it.message}")
+    @Volatile
+    private var playerCacheConfigured = false
+
+    /** Stores Application context without performing startup disk I/O or network prewarming. */
+    fun initDeferred(context: Context) {
+        if (appContext == null) {
+            appContext = context.applicationContext
+        }
+    }
+
+    private fun ensurePrefsAndDir(): Boolean {
+        val ctx = appContext ?: return false
+        if (prefs == null) {
+            synchronized(this) {
+                if (prefs == null) {
+                    prefs = ctx.getSharedPreferences("innertubex_player_config", Context.MODE_PRIVATE)
+                    playerDir = File(ctx.filesDir, "innertubex_players").apply { mkdirs() }
                 }
+            }
+        }
+        return true
+    }
+
+    private suspend fun ensureInitialized(triggerPrewarm: Boolean = false) {
+        if (!ensurePrefsAndDir()) return
+        if (!playerCacheConfigured) {
+            cipherService.setPreprocessedPlayerCache(::readPlayer, ::writePlayer)
+            playerCacheConfigured = true
+        }
+        if (triggerPrewarm && !prewarmStarted) {
+            prewarmStarted = true
+            scope.launch {
+                runCatching {
+                    innerTube.visitorData = YouTubeInnertubeClient.ensureVisitorData()
+                    innerTube.locale = YouTubeLocale(gl = "IN", hl = "en")
+                    extractor.prewarm()
+                }.onFailure {
+                    if (it !is CancellationException) {
+                        Log.w(TAG, "InnerTubeX prewarm skipped: ${it.message}")
+                    }
+                }
+            }
+        }
+    }
+
+    fun init(context: Context) {
+        initDeferred(context)
+        ensurePrefsAndDir()
+        if (!playerCacheConfigured) {
+            scope.launch {
+                runCatching { ensureInitialized(triggerPrewarm = false) }
             }
         }
     }
@@ -223,6 +268,7 @@ object OnlineStreamResolver {
     }
 
     suspend fun resolveYouTube(videoId: String, forceRefresh: Boolean = false): ResolvedOnlineStream {
+        withContext(Dispatchers.IO) { ensureInitialized(triggerPrewarm = false) }
         ensureNewPipe()
         if (!forceRefresh) {
             ytCache[videoId]?.takeIf {
@@ -283,7 +329,8 @@ object OnlineStreamResolver {
             try {
                 return deferred.await()
             } catch (e: CancellationException) {
-                if (isOwner) throw e
+                if (isOwner || !currentCoroutineContext().isActive) throw e
+                currentCoroutineContext().ensureActive()
             }
         }
     }

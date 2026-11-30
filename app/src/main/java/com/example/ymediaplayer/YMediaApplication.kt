@@ -1,13 +1,18 @@
 package com.example.ymediaplayer
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import coil3.disk.DiskCache
+import coil3.imageLoader
 import coil3.memory.MemoryCache
 import coil3.video.VideoFrameDecoder
 import com.example.ymediaplayer.util.MediaStoreVideoFetcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import okio.Path.Companion.toPath
 
@@ -18,21 +23,41 @@ class YMediaApplication : Application(), SingletonImageLoader.Factory {
             private set
     }
 
+    private val appStartupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onCreate() {
         super.onCreate()
         instance = this
-        com.example.ymediaplayer.data.online.OnlineStreamResolver.init(this)
-
-        // Warm up video thumbnails in background immediately on app start
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-            try {
-                val repo = com.example.ymediaplayer.data.VideoRepository(this@YMediaApplication)
-                val cached = repo.getCachedFoldersSync()
-                if (cached != null) {
-                    val uris = cached.flatMap { it.videos }.map { it.uri }
-                    com.example.ymediaplayer.util.MediaStoreVideoFetcher.warmUpThumbnails(this@YMediaApplication, uris)
+        com.example.ymediaplayer.data.online.OnlineStreamResolver.initDeferred(this)
+        // Pre-warm Coil ImageLoader, SharedPreferences & disk caches off Main Thread in parallel with Activity creation
+        appStartupScope.launch {
+            runCatching { imageLoader }
+            val prefs = getSharedPreferences("ymedia_prefs", MODE_PRIVATE)
+            val startTab = prefs.getString("default_start_tab", "Video")
+            when (startTab) {
+                "MYCinema" -> {
+                    com.example.ymediaplayer.mycinema.data.MyCinemaRepository.preloadDiskCache()
+                    com.example.ymediaplayer.data.VideoRepository(this@YMediaApplication).getCachedFolders()
                 }
-            } catch (_: Throwable) {}
+                "Music" -> {
+                    com.example.ymediaplayer.data.VideoRepository(this@YMediaApplication).getCachedFolders()
+                    val audioGranted = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                        androidx.core.content.ContextCompat.checkSelfPermission(
+                            this@YMediaApplication, android.Manifest.permission.READ_MEDIA_AUDIO
+                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    } else {
+                        androidx.core.content.ContextCompat.checkSelfPermission(
+                            this@YMediaApplication, android.Manifest.permission.READ_EXTERNAL_STORAGE
+                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    }
+                    if (audioGranted) {
+                        runCatching { com.example.ymediaplayer.data.MusicRepository(this@YMediaApplication).getMusicFiles() }
+                    }
+                }
+                else -> {
+                    com.example.ymediaplayer.data.VideoRepository(this@YMediaApplication).getCachedFolders()
+                }
+            }
         }
     }
 
@@ -44,16 +69,30 @@ class YMediaApplication : Application(), SingletonImageLoader.Factory {
             }
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(context, 0.35)
+                    .maxSizePercent(context, 0.18)
                     .strongReferencesEnabled(true)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(context.filesDir.resolve("coil_disk_cache").absolutePath.toPath())
-                    .maxSizeBytes(250L * 1024 * 1024)
+                    .maxSizeBytes(150L * 1024 * 1024)
                     .build()
             }
             .build()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+        ) {
+            runCatching { imageLoader.memoryCache?.clear() }
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        runCatching { imageLoader.memoryCache?.clear() }
     }
 }

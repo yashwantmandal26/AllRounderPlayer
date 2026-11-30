@@ -54,15 +54,17 @@ internal fun HomeNavigationBackdrop(
     val supportsBlur = source != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val density = LocalDensity.current
     val blurPasses = remember(density, supportsBlur) {
-        if (supportsBlur) listOf(
-            Triple(6.dp, 0f, 0.30f),
-            Triple(18.dp, 0.20f, 0.70f),
-            Triple(40.dp, 0.50f, 1f)
-        ).map { (radius, start, end) ->
-            val pixels = with(density) { radius.toPx() }
-            Triple(android.graphics.RenderEffect.createBlurEffect(
-                pixels, pixels, android.graphics.Shader.TileMode.CLAMP
-            ).asComposeRenderEffect(), start, end)
+        if (supportsBlur) {
+            val pixels = with(density) { 24.dp.toPx() }
+            listOf(
+                Triple(
+                    android.graphics.RenderEffect.createBlurEffect(
+                        pixels, pixels, android.graphics.Shader.TileMode.CLAMP
+                    ).asComposeRenderEffect(),
+                    0f,
+                    0.85f
+                )
+            )
         } else emptyList()
     }
     Box(modifier.clipToBounds().onGloballyPositioned { position = it.positionInRoot() }
@@ -105,14 +107,19 @@ internal fun HomeNavigationBackdrop(
             }
         }
         Box(
-            Modifier.matchParentSize().background(
-                Brush.verticalGradient(
-                    0f to Color.Transparent,
-                    0.25f to tint.copy(alpha = if (supportsBlur) 0.12f else 0.45f),
-                    0.65f to tint.copy(alpha = if (supportsBlur) 0.30f else 0.84f),
-                    1f to tint.copy(alpha = if (supportsBlur) 0.48f else 0.96f)
-                )
-            )
+            Modifier
+                .matchParentSize()
+                .drawWithCache {
+                    val scrim = Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        0.25f to tint.copy(alpha = if (supportsBlur) 0.12f else 0.45f),
+                        0.65f to tint.copy(alpha = if (supportsBlur) 0.30f else 0.84f),
+                        1f to tint.copy(alpha = if (supportsBlur) 0.48f else 0.96f)
+                    )
+                    onDrawBehind {
+                        drawRect(scrim)
+                    }
+                }
         )
     }
 }

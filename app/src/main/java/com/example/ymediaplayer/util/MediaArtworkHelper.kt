@@ -19,28 +19,73 @@ import java.io.ByteArrayOutputStream
  */
 object MediaArtworkHelper {
 
-    private const val MAX_ARTWORK_DIMENSION = 512
-    private const val JPEG_QUALITY = 85
+    private const val MAX_ARTWORK_DIMENSION = 720
+    private const val JPEG_QUALITY = 92
+
+    private fun calculateInSampleSize(rawWidth: Int, rawHeight: Int, maxDim: Int): Int {
+        var inSampleSize = 1
+        while (rawWidth / inSampleSize > maxDim * 2 || rawHeight / inSampleSize > maxDim * 2) {
+            inSampleSize *= 2
+        }
+        return inSampleSize
+    }
+
+    private fun decodeSampledBytes(bytes: ByteArray, maxDim: Int = MAX_ARTWORK_DIMENSION): Bitmap? {
+        if (bytes.isEmpty()) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
+
+    private fun decodeSampledFile(path: String, maxDim: Int = MAX_ARTWORK_DIMENSION): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+        }
+        return BitmapFactory.decodeFile(path, opts)
+    }
+
+    private fun decodeSampledStream(stream: java.io.InputStream, maxDim: Int = MAX_ARTWORK_DIMENSION): Bitmap? {
+        val bytes = stream.readBytes()
+        return decodeSampledBytes(bytes, maxDim)
+    }
 
     /**
-     * Resolves artwork for audio playback.
+     * Resolves artwork bytes for audio playback.
      * Tries:
      * 1. MediaStore thumbnail via [ContentResolver.loadThumbnail] on API 29+ using [songUri]
      * 2. Embedded ID3 APIC picture via [MediaMetadataRetriever] from [songUri]
-     * 3. Legacy [albumArtUri] stream decode (for Android 9 and below or cached files)
+     * 3. Remote HTTPS artwork URL or Legacy [albumArtUri] stream decode
      */
     fun getAudioArtworkBytes(
         context: Context,
         songUri: Uri?,
         albumArtUri: Uri? = null
     ): ByteArray? {
+        val bmp = getAudioArtworkBitmap(context, songUri, albumArtUri) ?: return null
+        return compressToJpegBytes(bmp)
+    }
+
+    /**
+     * Resolves and returns a bounded Bitmap directly for audio playback without an extra
+     * JPEG encode/decode round-trip.
+     */
+    fun getAudioArtworkBitmap(
+        context: Context,
+        songUri: Uri?,
+        albumArtUri: Uri? = null
+    ): Bitmap? {
         val cr = context.contentResolver
 
         // Strategy 1: Android 10+ ContentResolver.loadThumbnail from the audio track Uri
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && songUri != null) {
             try {
-                val thumb = cr.loadThumbnail(songUri, Size(MAX_ARTWORK_DIMENSION, MAX_ARTWORK_DIMENSION), null)
-                return compressToJpegBytes(thumb)
+                cr.loadThumbnail(songUri, Size(MAX_ARTWORK_DIMENSION, MAX_ARTWORK_DIMENSION), null)
+                    ?.let { return it }
             } catch (_: Throwable) {}
         }
 
@@ -48,14 +93,11 @@ object MediaArtworkHelper {
         if (songUri != null) {
             val mmr = MediaMetadataRetriever()
             try {
-                    mmr.setDataSource(context, songUri)
-                    val rawBytes = mmr.embeddedPicture
-                    if (rawBytes != null && rawBytes.isNotEmpty()) {
-                        val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
-                        if (bmp != null) {
-                            return compressToJpegBytes(bmp)
-                        }
-                    }
+                mmr.setDataSource(context, songUri)
+                val rawBytes = mmr.embeddedPicture
+                if (rawBytes != null && rawBytes.isNotEmpty()) {
+                    decodeSampledBytes(rawBytes)?.let { return it }
+                }
             } catch (_: Throwable) {
             } finally {
                 try { mmr.release() } catch (_: Exception) {}
@@ -70,10 +112,7 @@ object MediaArtworkHelper {
                     readTimeout = 4000
                 }
                 conn.getInputStream().use { stream ->
-                    val bmp = BitmapFactory.decodeStream(stream)
-                    if (bmp != null) {
-                        return compressToJpegBytes(bmp)
-                    }
+                    decodeSampledStream(stream)?.let { return it }
                 }
             } catch (_: Throwable) {}
         }
@@ -82,31 +121,12 @@ object MediaArtworkHelper {
         if (albumArtUri != null) {
             try {
                 cr.openInputStream(albumArtUri)?.use { stream ->
-                    val bmp = BitmapFactory.decodeStream(stream)
-                    if (bmp != null) {
-                        return compressToJpegBytes(bmp)
-                    }
+                    decodeSampledStream(stream)?.let { return it }
                 }
             } catch (_: Throwable) {}
         }
 
         return null
-    }
-
-    /**
-     * Resolves and returns a Bitmap for audio playback (e.g. for notification largeIcon).
-     */
-    fun getAudioArtworkBitmap(
-        context: Context,
-        songUri: Uri?,
-        albumArtUri: Uri? = null
-    ): Bitmap? {
-        val bytes = getAudioArtworkBytes(context, songUri, albumArtUri) ?: return null
-        return try {
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        } catch (_: Throwable) {
-            null
-        }
     }
 
     /**
@@ -137,16 +157,13 @@ object MediaArtworkHelper {
                     conn.connectTimeout = 3000
                     conn.readTimeout = 3000
                     conn.getInputStream().use { stream ->
-                        val bmp = BitmapFactory.decodeStream(stream)
-                        if (bmp != null) return bmp
+                        decodeSampledStream(stream)?.let { return it }
                     }
                 } else if (posterUrl.startsWith("/")) {
-                    val bmp = BitmapFactory.decodeFile(posterUrl)
-                    if (bmp != null) return bmp
+                    decodeSampledFile(posterUrl)?.let { return it }
                 } else {
                     context.contentResolver.openInputStream(Uri.parse(posterUrl))?.use { stream ->
-                        val bmp = BitmapFactory.decodeStream(stream)
-                        if (bmp != null) return bmp
+                        decodeSampledStream(stream)?.let { return it }
                     }
                 }
             } catch (_: Throwable) {}

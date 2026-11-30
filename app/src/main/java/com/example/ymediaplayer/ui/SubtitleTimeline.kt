@@ -26,8 +26,46 @@ internal object SubtitleTimeline {
         else (p[0] * 60 + p[1]) * 1000 + p[2]
     } catch (_: NumberFormatException) { null }
 
+    private val prefixMaxEndCache = java.util.WeakHashMap<List<SubtitleLine>, LongArray>()
+
+    private fun prefixMaxEndFor(lines: List<SubtitleLine>): LongArray {
+        synchronized(prefixMaxEndCache) {
+            prefixMaxEndCache[lines]?.let { return it }
+            val arr = LongArray(lines.size)
+            var maxEnd = Long.MIN_VALUE
+            for (i in lines.indices) {
+                val end = lines[i].endMs
+                if (end > maxEnd) maxEnd = end
+                arr[i] = maxEnd
+            }
+            prefixMaxEndCache[lines] = arr
+            return arr
+        }
+    }
+
     fun active(lines: List<SubtitleLine>, positionMs: Long, delayMs: Long): List<SubtitleLine> {
+        if (lines.isEmpty()) return emptyList()
         val time = positionMs - delayMs
-        return lines.filter { time >= it.startMs && time < it.endMs }
+        // Binary search upper bound: first index where startMs > time
+        var lo = 0
+        var hi = lines.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (lines[mid].startMs <= time) lo = mid + 1 else hi = mid
+        }
+        val upper = lo
+        if (upper <= 0) return emptyList()
+
+        val prefixMaxEnd = prefixMaxEndFor(lines)
+        var matches: MutableList<SubtitleLine>? = null
+        for (i in upper - 1 downTo 0) {
+            if (prefixMaxEnd[i] <= time) break
+            val cue = lines[i]
+            if (cue.endMs > time) {
+                if (matches == null) matches = ArrayList(2)
+                matches.add(cue)
+            }
+        }
+        return matches?.asReversed() ?: emptyList()
     }
 }

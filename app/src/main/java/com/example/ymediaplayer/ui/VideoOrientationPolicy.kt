@@ -75,4 +75,9 @@ object VideoOrientationPolicy {
         manualOverride == ManualOrientation.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
         else -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
     }
+
+    /** Resolves orientation for browsing screens (`MainActivity`): Portrait by default unless user enables app landscape mode. */
+    fun resolveAppScreenOrientation(allowLandscape: Boolean): Int =
+        if (allowLandscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR
+        else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
 }

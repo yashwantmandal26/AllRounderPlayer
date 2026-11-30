@@ -26,6 +26,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalView
@@ -59,10 +60,12 @@ fun MusicMiniPlayerPill(
 ) {
     val c = LocalAppColors.current
     val view = LocalView.current
+    val adaptive = rememberAdaptiveLayout()
     val pillShape = RoundedCornerShape(26.dp)
 
     Box(
         modifier = modifier
+            .widthIn(max = adaptive.miniPlayerMaxWidth)
             .fillMaxWidth()
             .then(
                 if (c.isMatte) Modifier
@@ -91,12 +94,12 @@ fun MusicMiniPlayerPill(
                 view.performHaptic(HapticType.LIGHT)
                 onClick()
             })
-            .padding(horizontal = 12.dp, vertical = 7.dp)
+            .padding(horizontal = if (adaptive.isCompactNarrow) 10.dp else 12.dp, vertical = 7.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (adaptive.isCompactNarrow) 6.dp else 8.dp)
         ) {
             // ─── Album Art Box ──────────────────────────────────────────
             val hasArt = remember(artUri) {
@@ -182,38 +185,39 @@ fun MusicMiniPlayerPill(
                 contentAlignment = Alignment.BottomCenter
             ) {
                 if (isPlaying) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        verticalAlignment = Alignment.Bottom,
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        val infiniteTransition = rememberInfiniteTransition(label = "nowPlayingBars")
-                        val bar1 by infiniteTransition.animateFloat(
-                            initialValue = 0.28f,
-                            targetValue = 0.92f,
-                            animationSpec = infiniteRepeatable(tween(520, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-                            label = "b1"
-                        )
-                        val bar2 by infiniteTransition.animateFloat(
-                            initialValue = 0.58f,
-                            targetValue = 0.22f,
-                            animationSpec = infiniteRepeatable(tween(640, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-                            label = "b2"
-                        )
-                        val bar3 by infiniteTransition.animateFloat(
-                            initialValue = 0.24f,
-                            targetValue = 0.86f,
-                            animationSpec = infiniteRepeatable(tween(460, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-                            label = "b3"
-                        )
-
-                        listOf(bar1, bar2, bar3).forEach { factor ->
-                            Box(
-                                modifier = Modifier
-                                    .width(2.2.dp)
-                                    .fillMaxHeight(factor)
-                                    .clip(RoundedCornerShape(1.dp))
-                                    .background(c.accentBlue)
+                    val infiniteTransition = rememberInfiniteTransition(label = "nowPlayingBars")
+                    val bar1 = infiniteTransition.animateFloat(
+                        initialValue = 0.28f,
+                        targetValue = 0.92f,
+                        animationSpec = infiniteRepeatable(tween(520, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                        label = "b1"
+                    )
+                    val bar2 = infiniteTransition.animateFloat(
+                        initialValue = 0.58f,
+                        targetValue = 0.22f,
+                        animationSpec = infiniteRepeatable(tween(640, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                        label = "b2"
+                    )
+                    val bar3 = infiniteTransition.animateFloat(
+                        initialValue = 0.24f,
+                        targetValue = 0.86f,
+                        animationSpec = infiniteRepeatable(tween(460, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                        label = "b3"
+                    )
+                    val barColor = c.accentBlue
+                    androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                        val barW = 2.2.dp.toPx()
+                        val gap = 2.dp.toPx()
+                        val corner = androidx.compose.ui.geometry.CornerRadius(1.dp.toPx(), 1.dp.toPx())
+                        val factors = floatArrayOf(bar1.value, bar2.value, bar3.value)
+                        val startX = ((size.width - (barW * 3 + gap * 2)) / 2f).coerceAtLeast(0f)
+                        for (i in 0 until 3) {
+                            val h = (size.height * factors[i]).coerceAtLeast(barW)
+                            drawRoundRect(
+                                color = barColor,
+                                topLeft = androidx.compose.ui.geometry.Offset(startX + i * (barW + gap), size.height - h),
+                                size = androidx.compose.ui.geometry.Size(barW, h),
+                                cornerRadius = corner
                             )
                         }
                     }
@@ -239,9 +243,14 @@ fun MusicMiniPlayerPill(
             }
 
             // ─── Circular Play / Pause Button ───────────────────────────
+            val pillPlayBounce = rememberPlayPauseBounceScale(isPlaying)
             Box(
                 modifier = Modifier
                     .size(36.dp)
+                    .graphicsLayer {
+                        scaleX = pillPlayBounce
+                        scaleY = pillPlayBounce
+                    }
                     .holdActionHint { if (isPlaying) "Pause current song" else "Play current song" }
                     .shadow(
                         elevation = if (c.isMatte) 0.dp else 6.dp,
@@ -257,11 +266,12 @@ fun MusicMiniPlayerPill(
                     },
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                AnimatedPlayPauseIcon(
+                    icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                     contentDescription = if (isPlaying) "Pause" else "Play",
                     tint = c.onAccent,
-                    modifier = Modifier.size(20.dp)
+                    iconSize = 20.dp,
+                    ringColor = c.onAccent
                 )
             }
 

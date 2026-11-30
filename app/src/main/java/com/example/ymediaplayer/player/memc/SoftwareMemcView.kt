@@ -38,6 +38,13 @@ class SoftwareMemcView(context: Context) : GLSurfaceView(context) {
         override fun onVideoSizeChanged(videoSize: VideoSize) {
             memcRenderer.setVideoSize(videoSize.width, videoSize.height)
         }
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            val targetMode = if (isPlaying) RENDERMODE_CONTINUOUSLY else RENDERMODE_WHEN_DIRTY
+            if (renderMode != targetMode) {
+                renderMode = targetMode
+                requestRender()
+            }
+        }
     }
 
     var mode: MemcMode = MemcMode.MEDIUM
@@ -86,6 +93,7 @@ class SoftwareMemcView(context: Context) : GLSurfaceView(context) {
 
     override fun onDetachedFromWindow() {
         detachPlayer()
+        queueEvent { memcRenderer.releaseResources() }
         super.onDetachedFromWindow()
     }
 
@@ -114,6 +122,19 @@ class SoftwareMemcView(context: Context) : GLSurfaceView(context) {
         private var capturedFrames = 0
         private var copyProgram = 0
         private var memcProgram = 0
+        private var uCopyTransform = -1
+        private var uCopyFrame = -1
+        private var uMemcTransform = -1
+        private var uMemcPrev = -1
+        private var uMemcCurr = -1
+        private var uMemcPhase = -1
+        private var uMemcRadius = -1
+        private var uMemcTexel = -1
+        private var uMemcUvScale = -1
+        private var aCopyPos = -1
+        private var aCopyTex = -1
+        private var aMemcPos = -1
+        private var aMemcTex = -1
         private var lastSourceTimestampNs = 0L
         private var sourceIntervalNs = 41_666_667L
         private var frameArrivalNs = 0L
@@ -124,6 +145,36 @@ class SoftwareMemcView(context: Context) : GLSurfaceView(context) {
                 put(floatArrayOf(-1f, -1f, 0f, 0f, 1f, -1f, 1f, 0f, -1f, 1f, 0f, 1f, 1f, 1f, 1f, 1f))
                 position(0)
             }
+
+        fun releaseResources() {
+            runCatching { outputSurface?.release() }
+            outputSurface = null
+            runCatching { surfaceTexture?.release() }
+            surfaceTexture = null
+            if (frameTextures[0] != 0 || frameTextures[1] != 0) {
+                GLES30.glDeleteTextures(2, frameTextures, 0)
+                frameTextures[0] = 0
+                frameTextures[1] = 0
+            }
+            if (oesTexture != 0) {
+                val ids = intArrayOf(oesTexture)
+                GLES30.glDeleteTextures(1, ids, 0)
+                oesTexture = 0
+            }
+            if (framebuffer != 0) {
+                val ids = intArrayOf(framebuffer)
+                GLES30.glDeleteFramebuffers(1, ids, 0)
+                framebuffer = 0
+            }
+            if (copyProgram != 0) {
+                GLES30.glDeleteProgram(copyProgram)
+                copyProgram = 0
+            }
+            if (memcProgram != 0) {
+                GLES30.glDeleteProgram(memcProgram)
+                memcProgram = 0
+            }
+        }
 
         fun setVideoSize(width: Int, height: Int) {
             if (width <= 0 || height <= 0) return
@@ -141,6 +192,21 @@ class SoftwareMemcView(context: Context) : GLSurfaceView(context) {
             runCatching {
                 copyProgram = createProgram(VERTEX_SHADER, COPY_FRAGMENT_SHADER)
                 memcProgram = createProgram(VERTEX_SHADER, MEMC_FRAGMENT_SHADER)
+                aCopyPos = GLES30.glGetAttribLocation(copyProgram, "aPosition")
+                aCopyTex = GLES30.glGetAttribLocation(copyProgram, "aTexCoord")
+                uCopyTransform = GLES30.glGetUniformLocation(copyProgram, "uTransform")
+                uCopyFrame = GLES30.glGetUniformLocation(copyProgram, "uFrame")
+
+                aMemcPos = GLES30.glGetAttribLocation(memcProgram, "aPosition")
+                aMemcTex = GLES30.glGetAttribLocation(memcProgram, "aTexCoord")
+                uMemcTransform = GLES30.glGetUniformLocation(memcProgram, "uTransform")
+                uMemcPrev = GLES30.glGetUniformLocation(memcProgram, "uPrevious")
+                uMemcCurr = GLES30.glGetUniformLocation(memcProgram, "uCurrent")
+                uMemcPhase = GLES30.glGetUniformLocation(memcProgram, "uPhase")
+                uMemcRadius = GLES30.glGetUniformLocation(memcProgram, "uRadius")
+                uMemcTexel = GLES30.glGetUniformLocation(memcProgram, "uTexel")
+                uMemcUvScale = GLES30.glGetUniformLocation(memcProgram, "uUvScale")
+
                 oesTexture = createExternalTexture()
                 surfaceTexture = SurfaceTexture(oesTexture).also {
                     it.setDefaultBufferSize(sourceWidth, sourceHeight)
@@ -201,13 +267,11 @@ class SoftwareMemcView(context: Context) : GLSurfaceView(context) {
             )
             GLES30.glViewport(0, 0, targetWidth, targetHeight)
             GLES30.glUseProgram(copyProgram)
-            bindGeometry(copyProgram)
-            GLES30.glUniformMatrix4fv(
-                GLES30.glGetUniformLocation(copyProgram, "uTransform"), 1, false, transform, 0
-            )
+            bindGeometry(aCopyPos, aCopyTex)
+            GLES30.glUniformMatrix4fv(uCopyTransform, 1, false, transform, 0)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexture)
-            GLES30.glUniform1i(GLES30.glGetUniformLocation(copyProgram, "uFrame"), 0)
+            GLES30.glUniform1i(uCopyFrame, 0)
             GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
             capturedFrames = (capturedFrames + 1).coerceAtMost(2)
             if (capturedFrames == 1) {
@@ -233,28 +297,22 @@ class SoftwareMemcView(context: Context) : GLSurfaceView(context) {
             }
 
             GLES30.glUseProgram(memcProgram)
-            bindGeometry(memcProgram)
-            GLES30.glUniformMatrix4fv(
-                GLES30.glGetUniformLocation(memcProgram, "uTransform"), 1, false, IDENTITY, 0
-            )
+            bindGeometry(aMemcPos, aMemcTex)
+            GLES30.glUniformMatrix4fv(uMemcTransform, 1, false, IDENTITY, 0)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, frameTextures[previousIndex])
-            GLES30.glUniform1i(GLES30.glGetUniformLocation(memcProgram, "uPrevious"), 0)
+            GLES30.glUniform1i(uMemcPrev, 0)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, frameTextures[currentIndex])
-            GLES30.glUniform1i(GLES30.glGetUniformLocation(memcProgram, "uCurrent"), 1)
-            GLES30.glUniform1f(GLES30.glGetUniformLocation(memcProgram, "uPhase"), phase)
-            GLES30.glUniform1f(GLES30.glGetUniformLocation(memcProgram, "uRadius"), radius)
-            GLES30.glUniform2f(
-                GLES30.glGetUniformLocation(memcProgram, "uTexel"),
-                1f / targetWidth.toFloat(),
-                1f / targetHeight.toFloat()
-            )
+            GLES30.glUniform1i(uMemcCurr, 1)
+            GLES30.glUniform1f(uMemcPhase, phase)
+            GLES30.glUniform1f(uMemcRadius, radius)
+            GLES30.glUniform2f(uMemcTexel, 1f / targetWidth.toFloat(), 1f / targetHeight.toFloat())
             val videoAspect = sourceWidth.toFloat() / sourceHeight.toFloat()
             val outputAspect = viewportWidth.toFloat() / viewportHeight.toFloat()
             val scaleX = if (outputAspect > videoAspect) outputAspect / videoAspect else 1f
             val scaleY = if (outputAspect < videoAspect) videoAspect / outputAspect else 1f
-            GLES30.glUniform2f(GLES30.glGetUniformLocation(memcProgram, "uUvScale"), scaleX, scaleY)
+            GLES30.glUniform2f(uMemcUvScale, scaleX, scaleY)
             GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
         }
 
@@ -286,9 +344,8 @@ class SoftwareMemcView(context: Context) : GLSurfaceView(context) {
             capturedFrames = 0
         }
 
-        private fun bindGeometry(program: Int) {
-            val position = GLES30.glGetAttribLocation(program, "aPosition")
-            val texCoord = GLES30.glGetAttribLocation(program, "aTexCoord")
+        private fun bindGeometry(position: Int, texCoord: Int) {
+            if (position < 0 || texCoord < 0) return
             vertices.position(0)
             GLES30.glEnableVertexAttribArray(position)
             GLES30.glVertexAttribPointer(position, 2, GLES30.GL_FLOAT, false, 16, vertices)
@@ -398,6 +455,7 @@ class SoftwareMemcView(context: Context) : GLSurfaceView(context) {
                 float bestError = differenceAt(uv, bestMotion);
                 for (int y = -1; y <= 1; y++) {
                     for (int x = -1; x <= 1; x++) {
+                        if (x == 0 && y == 0) continue;
                         vec2 candidate = vec2(float(x), float(y)) * uTexel * uRadius;
                         float error = differenceAt(uv, candidate);
                         if (error < bestError) {

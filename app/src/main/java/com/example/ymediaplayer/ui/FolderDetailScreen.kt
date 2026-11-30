@@ -71,6 +71,7 @@ fun FolderDetailScreen(
     val c = LocalAppColors.current
     val context = LocalContext.current
     val view = androidx.compose.ui.platform.LocalView.current
+    val adaptive = rememberAdaptiveLayout()
     val repository = remember { VideoRepository(context) }
     val appPreferences = remember { AppPreferences(context) }
     val fileManager = remember { FileManager(context) }
@@ -114,8 +115,12 @@ fun FolderDetailScreen(
     var favorites by remember { mutableStateOf(appPreferences.getFavorites()) }
 
     val toggleFavorite: (String) -> Unit = { uri ->
+        val becomingFavorite = !favorites.contains(uri)
         appPreferences.toggleFavorite(uri)
         favorites = appPreferences.getFavorites()
+        if (becomingFavorite) {
+            AppHeartFeedback.trigger()
+        }
     }
 
     // Android 11+ Recycle Bin Permission Launcher
@@ -131,7 +136,7 @@ fun FolderDetailScreen(
             renameVideoTarget = null
             refreshTrigger++
         },
-        onFailure = { pendingDeletedUris = emptyList(); android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show() },
+        onFailure = { pendingDeletedUris = emptyList(); AppToast.showLong(context, it) },
         onCancelled = { pendingDeletedUris = emptyList() }
     )
     val requestVideoDeletion: (List<VideoItem>) -> Unit = { videos ->
@@ -144,13 +149,18 @@ fun FolderDetailScreen(
         }
     }
 
-    // Refresh automatically whenever screen resumes (e.g. returning from video player)
+    // Refresh automatically on resume only when MediaStore or cache actually changed
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
+        var pausedOnce = false
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                VideoRepository.invalidateCache()
-                refreshTrigger++
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                pausedOnce = true
+            } else if (event == Lifecycle.Event.ON_RESUME && pausedOnce) {
+                if (VideoRepository.getMemoryCachedFolders() == null || VideoRepository.hasMediaStoreChanged(context)) {
+                    VideoRepository.invalidateCache()
+                    refreshTrigger++
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -264,15 +274,6 @@ fun FolderDetailScreen(
         }
     }
 
-    // Background animation
-    val infiniteTransition = rememberInfiniteTransition(label = "bg")
-    val gradientOffset = infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1000f,
-        animationSpec = infiniteRepeatable(tween(20000, easing = LinearEasing), RepeatMode.Reverse),
-        label = "bg_offset"
-    )
-
     // Processed and sorted videos
     val rawVideos = folder?.videos ?: emptyList()
     val displayVideos = remember(rawVideos, searchQuery, sortOrder) {
@@ -294,45 +295,26 @@ fun FolderDetailScreen(
         // Dynamic Ambient Background (Draw-phase only to prevent 60fps recomposition)
         val glowVersion = appPreferences.lastProgressUpdate.longValue
         val glowStrength = remember(glowVersion) { appPreferences.getAmbientGlowStrength() }
-        val coreAlpha = when {
-        c.isMatte && c.isDark -> 0f
-            c.isDark && c.baseBackground == Color(0xFF000000) -> 0.45f * glowStrength
-            c.isDark -> 0.38f * glowStrength
-            else -> 0.28f * glowStrength
-        }.coerceIn(0f, 0.95f)
-        val midAlpha = (coreAlpha * 0.42f).coerceIn(0f, 0.55f)
-        val edgeAlpha = (coreAlpha * 0.12f).coerceIn(0f, 0.20f)
-        val secAlpha = (coreAlpha * 0.25f).coerceIn(0f, 0.30f)
+        val glowSpread = remember(glowVersion) { appPreferences.getAmbientGlowSpread() }
+        val glowSaturation = remember(glowVersion) { appPreferences.getAmbientGlowSaturation() }
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(c.baseBackground)
                 .drawBehind {
-                    if (c.isDark && coreAlpha > 0.01f) {
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    c.accentBlue.copy(alpha = coreAlpha),
-                                    c.accentBlue.copy(alpha = midAlpha),
-                                    c.accentBlue.copy(alpha = edgeAlpha),
-                                    Color.Transparent
-                                ),
-                                center = Offset(size.width * 0.5f, size.height * 0.25f),
-                                radius = size.width * 0.92f
-                            )
-                        )
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    c.accentGreen.copy(alpha = secAlpha),
-                                    Color.Transparent
-                                ),
-                                center = Offset(size.width * 0.88f, size.height * 0.75f),
-                                radius = size.width * 0.75f
-                            )
-                        )
-                    }
+                    drawAmbientBackdropGlow(
+                        isDark = c.isDark,
+                        isMatte = c.isMatte,
+                        baseBackground = c.baseBackground,
+                        accentPrimary = c.accentBlue,
+                        accentSecondary = c.accentGreen,
+                        glowStrength = glowStrength * 0.75f,
+                        glowSpread = glowSpread,
+                        glowSaturation = glowSaturation,
+                        secondaryCenterXFraction = 0.88f,
+                        secondaryCenterYFraction = 0.75f
+                    )
                 }
         )
 
@@ -402,13 +384,15 @@ fun FolderDetailScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(if (c.isMatte) c.baseBackground else c.topBarScrim)
+                            .background(if (c.isMatte) c.baseBackground else c.topBarScrim),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Row(
                             modifier = Modifier
+                                .widthIn(max = adaptive.contentMaxWidth)
                                 .fillMaxWidth()
                                 .statusBarsPadding()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                .padding(horizontal = adaptive.horizontalGutter, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             // Back Button
@@ -498,26 +482,34 @@ fun FolderDetailScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         folderName,
-                                        fontSize = 20.sp,
+                                        fontSize = if (adaptive.isCompactNarrow) 18.sp else 20.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = c.textPrimary,
                                         maxLines = 1,
+                                        softWrap = false,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
                                         if (folderId == "continue_watching") "${rawVideos.size} in progress · Tap to resume"
                                         else "${rawVideos.size} videos · ${formatSize(totalFolderSize)}",
                                         fontSize = 11.5.sp,
-                                        color = c.textSecondary
+                                        color = c.textSecondary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
 
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(if (adaptive.isCompactNarrow) 2.dp else 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    val actionBtnSize = if (adaptive.isCompactNarrow) 34.dp else 38.dp
                                     // Search Icon
                                     IconButton(
                                         onClick = { isSearching = true },
                                         modifier = Modifier
-                                            .size(38.dp)
+                                            .size(actionBtnSize)
                                             .holdActionHint { "Search videos in $folderName" }
                                     ) {
                                         Icon(Icons.Filled.Search, contentDescription = "Search", tint = c.textPrimary, modifier = Modifier.size(21.dp))
@@ -537,7 +529,7 @@ fun FolderDetailScreen(
                                         IconButton(
                                             onClick = { showSortMenu = true },
                                             modifier = Modifier
-                                                .size(38.dp)
+                                                .size(actionBtnSize)
                                                 .holdActionHint { "Sort videos (${sortOrder.displayName})" }
                                         ) {
                                             Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort", tint = c.textPrimary, modifier = Modifier.size(21.dp))
@@ -658,76 +650,85 @@ fun FolderDetailScreen(
                     }
                 }
             } else {
-                AnimatedContent(
-                    targetState = currentViewType,
-                    transitionSpec = {
-                        (fadeIn(animationSpec = tween(220, easing = FastOutSlowInEasing)) +
-                         scaleIn(initialScale = 0.97f, animationSpec = tween(220, easing = FastOutSlowInEasing)))
-                        .togetherWith(
-                            fadeOut(animationSpec = tween(160)) +
-                            scaleOut(targetScale = 1.02f, animationSpec = tween(160))
-                        )
-                    },
-                    label = "ViewTypeTransition",
-                    modifier = Modifier.fillMaxSize()
-                ) { vt ->
-                    MediaFilesView(
-                        videos = displayVideos,
-                        viewType = vt,
-                        inSelectionMode = inSelectionMode,
-                        selectedVideoIds = selectedVideoIds,
-                        favorites = favorites,
-                        listState = if (searchQuery.isNotBlank()) detailSearchListState else detailListState,
-                        gridState = if (searchQuery.isNotBlank()) detailSearchGridState else detailGridState,
-                        onVideoClick = { video ->
-                            com.example.ymediaplayer.player.VideoPlaybackManager.activePlaylistQueue = displayVideos
-                            onVideoClick(video.uri.toString())
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = paddingValues.calculateTopPadding()),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    AnimatedContent(
+                        targetState = currentViewType,
+                        transitionSpec = {
+                            (fadeIn(animationSpec = tween(220, easing = FastOutSlowInEasing)) +
+                             scaleIn(initialScale = 0.97f, animationSpec = tween(220, easing = FastOutSlowInEasing)))
+                            .togetherWith(
+                                fadeOut(animationSpec = tween(160)) +
+                                scaleOut(targetScale = 1.02f, animationSpec = tween(160))
+                            )
                         },
-                        onVideoLongPress = { video ->
-                            view.performHaptic(HapticType.MEDIUM)
-                            if (!inSelectionMode) {
-                                videoActionTarget = video
-                            } else {
+                        label = "ViewTypeTransition",
+                        modifier = Modifier
+                            .widthIn(max = adaptive.contentMaxWidth)
+                            .fillMaxSize()
+                    ) { vt ->
+                        MediaFilesView(
+                            videos = displayVideos,
+                            viewType = vt,
+                            inSelectionMode = inSelectionMode,
+                            selectedVideoIds = selectedVideoIds,
+                            favorites = favorites,
+                            listState = if (searchQuery.isNotBlank()) detailSearchListState else detailListState,
+                            gridState = if (searchQuery.isNotBlank()) detailSearchGridState else detailGridState,
+                            onVideoClick = { video ->
+                                com.example.ymediaplayer.player.VideoPlaybackManager.activePlaylistQueue = displayVideos
+                                onVideoClick(video.uri.toString())
+                            },
+                            onVideoLongPress = { video ->
+                                view.performHaptic(HapticType.MEDIUM)
+                                if (!inSelectionMode) {
+                                    videoActionTarget = video
+                                } else {
+                                    selectedVideoIds = if (selectedVideoIds.contains(video.id)) {
+                                        selectedVideoIds - video.id
+                                    } else {
+                                        selectedVideoIds + video.id
+                                    }
+                                }
+                            },
+                            onFavoriteToggle = { video -> toggleFavorite(video.uri.toString()) },
+                            onSelectToggle = { video ->
                                 selectedVideoIds = if (selectedVideoIds.contains(video.id)) {
                                     selectedVideoIds - video.id
                                 } else {
                                     selectedVideoIds + video.id
                                 }
-                            }
-                        },
-                        onFavoriteToggle = { video -> toggleFavorite(video.uri.toString()) },
-                        onSelectToggle = { video ->
-                            selectedVideoIds = if (selectedVideoIds.contains(video.id)) {
-                                selectedVideoIds - video.id
-                            } else {
-                                selectedVideoIds + video.id
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize().padding(top = paddingValues.calculateTopPadding()),
-                        headerContent = {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    "${displayVideos.size} VIDEOS",
-                                    color = c.textSecondary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    "View: ${vt.displayName}",
-                                    color = if (!c.isDark) Color(0xFF64748B) else c.accentBlue,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        },
-                        contentPadding = PaddingValues(bottom = 120.dp)
-                    )
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                            headerContent = {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = adaptive.horizontalGutter, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "${displayVideos.size} VIDEOS",
+                                        color = c.textSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        "View: ${vt.displayName}",
+                                        color = if (!c.isDark) Color(0xFF64748B) else c.accentBlue,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            },
+                            contentPadding = PaddingValues(bottom = 120.dp)
+                        )
+                    }
                 }
             }
         }
@@ -746,25 +747,32 @@ fun FolderDetailScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 16.dp, start = 12.dp, end = 12.dp)
+                .padding(bottom = 16.dp, start = adaptive.horizontalGutter, end = adaptive.horizontalGutter)
         ) {
-            MusicMiniPlayerPill(
-                title = nowPlayingTitle,
-                artist = nowPlayingArtist,
-                artUri = nowPlayingArtUri,
-                isPlaying = isMusicPlaying,
-                onPlayPause = { MusicService.togglePlayPause() },
-                onNext = { MusicService.playNext() },
-                onPrev = { MusicService.playPrevious() },
-                onClose = {
-                    view.performHaptic(HapticType.LIGHT)
-                    MusicService.stopAndDismiss()
-                },
-                onClick = {
-                    view.performHaptic(HapticType.LIGHT)
-                    MainActivity.openMusicTrigger.value = true
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(modifier = Modifier.widthIn(max = adaptive.miniPlayerMaxWidth).fillMaxWidth()) {
+                    MusicMiniPlayerPill(
+                        title = nowPlayingTitle,
+                        artist = nowPlayingArtist,
+                        artUri = nowPlayingArtUri,
+                        isPlaying = isMusicPlaying,
+                        onPlayPause = { MusicService.togglePlayPause() },
+                        onNext = { MusicService.playNext() },
+                        onPrev = { MusicService.playPrevious() },
+                        onClose = {
+                            view.performHaptic(HapticType.LIGHT)
+                            MusicService.stopAndDismiss()
+                        },
+                        onClick = {
+                            view.performHaptic(HapticType.LIGHT)
+                            MainActivity.openMusicTrigger.value = true
+                        }
+                    )
                 }
-            )
+            }
         }
 
         // ═══════════════════════════════════════════════════════════════════════
@@ -848,7 +856,7 @@ fun FolderDetailScreen(
                             appPreferences.hideHomeVideo(section, uri)
                             videoActionTarget = null
                             coroutineScope.launch {
-                                if (libraryFeedback.showSnackbar("Removed from ${section.title}", "Undo", duration = SnackbarDuration.Short)
+                                if (libraryFeedback.showImmediate("Removed from ${section.title}", "Undo", duration = SnackbarDuration.Short)
                                     == SnackbarResult.ActionPerformed) appPreferences.restoreHomeVideo(section, uri)
                             }
                         }
@@ -994,7 +1002,7 @@ fun FolderDetailScreen(
                                     }
                                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     clipboard.setPrimaryClip(ClipData.newPlainText("Video Details", allDetails))
-                                    Toast.makeText(context, "Video details copied", Toast.LENGTH_SHORT).show()
+                                    AppToast.show(context, "Video details copied")
                                 },
                                 modifier = Modifier.size(36.dp)
                             ) {
@@ -1016,7 +1024,7 @@ fun FolderDetailScreen(
                                 onCopy = {
                                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     clipboard.setPrimaryClip(ClipData.newPlainText("File Location", info.path))
-                                    Toast.makeText(context, "Location copied", Toast.LENGTH_SHORT).show()
+                                    AppToast.show(context, "Location copied")
                                 }
                             )
                         }

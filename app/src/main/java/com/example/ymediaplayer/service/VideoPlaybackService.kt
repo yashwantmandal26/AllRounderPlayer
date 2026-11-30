@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.session.CommandButton
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
@@ -37,6 +38,7 @@ import java.io.File
 class VideoPlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
+    private var sessionBasePlayer: Player? = null
     private var cachedArtworkKey: String? = null
     private var cachedArtworkBitmap: android.graphics.Bitmap? = null
     private var loadingArtworkKey: String? = null
@@ -116,6 +118,12 @@ class VideoPlaybackService : MediaSessionService() {
         if (mediaSession == null && VideoPlaybackManager.player != null) {
             initOrUpdateSession()
         }
+        setMediaNotificationProvider(
+            DefaultMediaNotificationProvider.Builder(this)
+                .setChannelId(VIDEO_NOTIFICATION_CHANNEL_ID)
+                .setNotificationId(VIDEO_NOTIFICATION_ID)
+                .build()
+        )
         ensureForegroundNotification()
     }
 
@@ -125,11 +133,6 @@ class VideoPlaybackService : MediaSessionService() {
 
     fun initOrUpdateSession() {
         val player = VideoPlaybackManager.player ?: return
-
-        if (mediaSession != null) {
-            updateSessionCustomLayout()
-            return
-        }
 
         val curUrl = VideoPlaybackManager.currentVideoUrl.value ?: ""
         val curTitle = VideoPlaybackManager.currentVideoTitle.value ?: ""
@@ -149,6 +152,18 @@ class VideoPlaybackService : MediaSessionService() {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+
+        if (mediaSession != null && sessionBasePlayer === player) {
+            mediaSession?.setSessionActivity(pendingIntent)
+            updateSessionCustomLayout()
+            return
+        }
+
+        if (mediaSession != null) {
+            mediaSession?.release()
+            mediaSession = null
+            sessionBasePlayer = null
+        }
 
         val forwardingPlayer = object : ForwardingPlayer(player) {
             override fun isCommandAvailable(command: Int): Boolean {
@@ -266,6 +281,7 @@ class VideoPlaybackService : MediaSessionService() {
                 .setSessionActivity(pendingIntent)
                 .setCallback(sessionCallback)
                 .build()
+            sessionBasePlayer = player
         } catch (e: Exception) {
             android.util.Log.e("VideoPlaybackService", "Error creating video MediaSession", e)
         }
@@ -311,14 +327,21 @@ class VideoPlaybackService : MediaSessionService() {
 
         try {
             val notification = buildMediaNotification()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(
-                    VIDEO_NOTIFICATION_ID,
-                    notification,
-                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                )
+            val activelyPlaying = player.isPlaying || VideoPlaybackManager.isPlaying.value
+            if (activelyPlaying) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(
+                        VIDEO_NOTIFICATION_ID,
+                        notification,
+                        android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                    )
+                } else {
+                    startForeground(VIDEO_NOTIFICATION_ID, notification)
+                }
             } else {
-                startForeground(VIDEO_NOTIFICATION_ID, notification)
+                stopForeground(STOP_FOREGROUND_DETACH)
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.notify(VIDEO_NOTIFICATION_ID, notification)
             }
         } catch (e: Exception) {
             android.util.Log.e("VideoPlaybackService", "Error in updateForegroundNotification", e)
@@ -327,7 +350,7 @@ class VideoPlaybackService : MediaSessionService() {
 
     private fun buildMediaNotification(): android.app.Notification {
         val player = VideoPlaybackManager.player
-        val isPlaying = player?.isPlaying == true
+        val isPlaying = player?.isPlaying == true || VideoPlaybackManager.isPlaying.value
         val currentUrl = VideoPlaybackManager.currentVideoUrl.value ?: ""
         val title = VideoPlaybackManager.currentVideoTitle.value?.ifBlank { null }
             ?: if (currentUrl.contains("MYCinema", ignoreCase = true)) "MYCinema Movie"
@@ -403,6 +426,7 @@ class VideoPlaybackService : MediaSessionService() {
             .setContentTitle(title)
             .setContentText(subText)
             .setContentIntent(contentPendingIntent)
+            .setDeleteIntent(stopPendingIntent)
             .setVisibility(androidx.core.app.NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(androidx.core.app.NotificationCompat.PRIORITY_LOW)
             .setOngoing(isPlaying)
@@ -496,10 +520,17 @@ class VideoPlaybackService : MediaSessionService() {
         return mediaSession
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        VideoPlaybackManager.manualPause()
+        stopService(this)
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         serviceScope.cancel()
         loadingArtworkKey = null
         cachedArtworkBitmap = null
+        sessionBasePlayer = null
         serviceInstance = null
         mediaSession?.run {
             release()

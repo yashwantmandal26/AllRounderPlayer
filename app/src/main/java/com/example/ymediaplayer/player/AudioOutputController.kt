@@ -38,6 +38,9 @@ internal object EarphoneVolumeGuard {
         isContinuousDrag: Boolean
     ): VolumeGuardDecision {
         val target = requestedRatio.coerceIn(0f, 1f)
+        if (earphonesActive && target <= 0.50f) {
+            reset()
+        }
         if (!earphonesActive || unlockedForSession) {
             blockedInCurrentGesture = false
             waitingForRetry = false

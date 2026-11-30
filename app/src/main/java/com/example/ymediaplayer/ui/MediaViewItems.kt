@@ -38,6 +38,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
@@ -62,13 +63,18 @@ fun VideoDetailedListItem(
 ) {
     val c = LocalAppColors.current
     val context = LocalContext.current
-    val appPreferences = remember { AppPreferences(context) }
-    val progress = appPreferences.getVideoProgress(video.uri.toString())
-    val cornerRadius = when (appPreferences.getUiCornerStyle()) {
+    val appPreferences = remember(context) { AppPreferences(context) }
+    val progressRev = appPreferences.lastProgressUpdate.longValue
+    val progress = remember(video.uri, progressRev) { appPreferences.getVideoProgress(video.uri.toString()) }
+    val cornerRadius = when (remember(progressRev) { appPreferences.getUiCornerStyle() }) {
         "SLEEK" -> 12.dp
         "EXTRA" -> 22.dp
         else -> 16.dp
     }
+    val latestOnClick by rememberUpdatedState(onClick)
+    val latestOnLongPress by rememberUpdatedState(onLongPress)
+    val displayTitle = remember(video.title) { video.title.substringBeforeLast(".") }
+    val formattedDuration = remember(video.duration) { formatTime(video.duration) }
 
     Column(
         modifier = modifier
@@ -104,7 +110,7 @@ fun VideoDetailedListItem(
                 shape = RoundedCornerShape(cornerRadius)
             )
             .pointerInput(Unit) {
-                detectTapGestures(onTap = { onClick() }, onLongPress = { onLongPress() })
+                detectTapGestures(onTap = { latestOnClick() }, onLongPress = { latestOnLongPress() })
             }
     ) {
         Row(
@@ -118,7 +124,6 @@ fun VideoDetailedListItem(
                 Box(
                     modifier = Modifier
                         .size(24.dp)
-                        .shadow(4.dp, CircleShape, ambientColor = if (isSelected) c.accentBlue else Color.Black.copy(0.5f))
                         .clip(CircleShape)
                         .background(if (isSelected) c.accentBlue else c.cardBg)
                         .border(1.5.dp, if (isSelected) Color.White else c.glassBorder, CircleShape),
@@ -136,7 +141,6 @@ fun VideoDetailedListItem(
                 modifier = Modifier
                     .width(116.dp)
                     .height(72.dp)
-                    .shadow(4.dp, RoundedCornerShape(12.dp), ambientColor = Color.Black.copy(0.65f))
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color(0xFF282A36))
                     .border(1.2.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
@@ -154,13 +158,12 @@ fun VideoDetailedListItem(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(4.dp)
-                        .shadow(2.dp, RoundedCornerShape(4.dp))
                         .clip(RoundedCornerShape(4.dp))
                         .background(Color.Black.copy(alpha = 0.85f))
                         .border(0.6.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(4.dp))
                         .padding(horizontal = 5.dp, vertical = 2.dp)
                 ) {
-                    Text(formatTime(video.duration), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    Text(formattedDuration, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                 }
                 // Watch Progress (Bold)
                 if (progress > 0 && video.duration > 0) {
@@ -176,7 +179,7 @@ fun VideoDetailedListItem(
             // Metadata Column
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    video.title.substringBeforeLast("."),
+                    displayTitle,
                     fontSize = 15.sp,
                     color = c.textPrimary,
                     maxLines = 2,
@@ -214,8 +217,13 @@ fun VideoCompactListItem(
 ) {
     val c = LocalAppColors.current
     val context = LocalContext.current
-    val appPreferences = remember { AppPreferences(context) }
-    val progress = appPreferences.getVideoProgress(video.uri.toString())
+    val appPreferences = remember(context) { AppPreferences(context) }
+    val progressRev = appPreferences.lastProgressUpdate.longValue
+    val progress = remember(video.uri, progressRev) { appPreferences.getVideoProgress(video.uri.toString()) }
+    val latestOnClick by rememberUpdatedState(onClick)
+    val latestOnLongPress by rememberUpdatedState(onLongPress)
+    val displayTitle = remember(video.title) { video.title.substringBeforeLast(".") }
+    val formattedDuration = remember(video.duration) { formatTime(video.duration) }
 
     Row(
         modifier = modifier
@@ -247,7 +255,7 @@ fun VideoCompactListItem(
                 shape = RoundedCornerShape(14.dp)
             )
             .pointerInput(Unit) {
-                detectTapGestures(onTap = { onClick() }, onLongPress = { onLongPress() })
+                detectTapGestures(onTap = { latestOnClick() }, onLongPress = { latestOnLongPress() })
             }
             .padding(horizontal = 10.dp, vertical = 4.5.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -257,7 +265,6 @@ fun VideoCompactListItem(
             Box(
                 modifier = Modifier
                     .size(20.dp)
-                    .shadow(3.dp, CircleShape)
                     .clip(CircleShape)
                     .background(if (isSelected) c.accentBlue else c.cardBg)
                     .border(1.2.dp, if (isSelected) Color.White else c.glassBorder, CircleShape),
@@ -295,7 +302,7 @@ fun VideoCompactListItem(
                     .background(Color.Black.copy(alpha = 0.82f))
                     .padding(horizontal = 3.dp, vertical = 1.dp)
             ) {
-                Text(formatTime(video.duration), color = Color.White, fontSize = 8.5.sp, fontWeight = FontWeight.SemiBold)
+                Text(formattedDuration, color = Color.White, fontSize = 8.5.sp, fontWeight = FontWeight.SemiBold)
             }
             if (progress > 0 && video.duration > 0) {
                 val r = (progress.toFloat() / video.duration).coerceIn(0f, 1f)
@@ -310,7 +317,7 @@ fun VideoCompactListItem(
         // Dense info
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                video.title.substringBeforeLast("."),
+                displayTitle,
                 fontSize = 14.5.sp,
                 color = c.textPrimary,
                 maxLines = 1,
@@ -344,17 +351,23 @@ fun VideoGridItem2(
     onClick: () -> Unit,
     onLongPress: () -> Unit = {},
     onFavoriteToggle: () -> Unit = {},
+    horizontalPadding: Dp = 0.dp,
     modifier: Modifier = Modifier
 ) {
     val c = LocalAppColors.current
     val context = LocalContext.current
-    val appPreferences = remember { AppPreferences(context) }
-    val progress = appPreferences.getVideoProgress(video.uri.toString())
+    val appPreferences = remember(context) { AppPreferences(context) }
+    val progressRev = appPreferences.lastProgressUpdate.longValue
+    val progress = remember(video.uri, progressRev) { appPreferences.getVideoProgress(video.uri.toString()) }
+    val latestOnClick by rememberUpdatedState(onClick)
+    val latestOnLongPress by rememberUpdatedState(onLongPress)
+    val displayTitle = remember(video.title) { video.title.substringBeforeLast(".") }
+    val formattedDuration = remember(video.duration) { formatTime(video.duration) }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 4.dp)
+            .padding(horizontal = horizontalPadding, vertical = 4.dp)
             .then(if (c.isMatte) Modifier else Modifier.shadow(
                 elevation = if (!c.isDark) 2.dp else if (isSelected) 8.dp else 5.dp,
                 shape = RoundedCornerShape(16.dp),
@@ -385,7 +398,7 @@ fun VideoGridItem2(
                 shape = RoundedCornerShape(16.dp)
             )
             .pointerInput(Unit) {
-                detectTapGestures(onTap = { onClick() }, onLongPress = { onLongPress() })
+                detectTapGestures(onTap = { latestOnClick() }, onLongPress = { latestOnLongPress() })
             }
     ) {
         // Thumbnail with 16:9 ratio
@@ -414,7 +427,7 @@ fun VideoGridItem2(
                     .border(0.5.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(4.dp))
                     .padding(horizontal = 5.dp, vertical = 2.dp)
             ) {
-                Text(formatTime(video.duration), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                Text(formattedDuration, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
             }
 
             // Top controls: Selection / Favorite
@@ -463,7 +476,7 @@ fun VideoGridItem2(
         // Body Info
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Text(
-                video.title.substringBeforeLast("."),
+                displayTitle,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = c.textPrimary,
@@ -490,8 +503,13 @@ fun VideoGridItem3(
 ) {
     val c = LocalAppColors.current
     val context = LocalContext.current
-    val appPreferences = remember { AppPreferences(context) }
-    val progress = appPreferences.getVideoProgress(video.uri.toString())
+    val appPreferences = remember(context) { AppPreferences(context) }
+    val progressRev = appPreferences.lastProgressUpdate.longValue
+    val progress = remember(video.uri, progressRev) { appPreferences.getVideoProgress(video.uri.toString()) }
+    val latestOnClick by rememberUpdatedState(onClick)
+    val latestOnLongPress by rememberUpdatedState(onLongPress)
+    val displayTitle = remember(video.title) { video.title.substringBeforeLast(".") }
+    val formattedDuration = remember(video.duration) { formatTime(video.duration) }
 
     Column(
         modifier = modifier
@@ -526,7 +544,7 @@ fun VideoGridItem3(
                 shape = RoundedCornerShape(12.dp)
             )
             .pointerInput(Unit) {
-                detectTapGestures(onTap = { onClick() }, onLongPress = { onLongPress() })
+                detectTapGestures(onTap = { latestOnClick() }, onLongPress = { latestOnLongPress() })
             }
     ) {
         // Square 1:1 Aspect Ratio Thumbnail
@@ -554,7 +572,7 @@ fun VideoGridItem3(
                     .background(Color.Black.copy(alpha = 0.82f))
                     .padding(horizontal = 4.dp, vertical = 1.dp)
             ) {
-                Text(formatTime(video.duration), color = Color.White, fontSize = 8.5.sp, fontWeight = FontWeight.SemiBold)
+                Text(formattedDuration, color = Color.White, fontSize = 8.5.sp, fontWeight = FontWeight.SemiBold)
             }
 
             // Selection indicator
@@ -597,7 +615,7 @@ fun VideoGridItem3(
         // Minimalist label
         Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp)) {
             Text(
-                video.title.substringBeforeLast("."),
+                displayTitle,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
                 color = c.textPrimary,
@@ -624,13 +642,18 @@ fun VideoLargeCard(
 ) {
     val c = LocalAppColors.current
     val context = LocalContext.current
-    val appPreferences = remember { AppPreferences(context) }
-    val progress = appPreferences.getVideoProgress(video.uri.toString())
-    val cornerRadius = when (appPreferences.getUiCornerStyle()) {
+    val appPreferences = remember(context) { AppPreferences(context) }
+    val progressRev = appPreferences.lastProgressUpdate.longValue
+    val progress = remember(video.uri, progressRev) { appPreferences.getVideoProgress(video.uri.toString()) }
+    val cornerRadius = when (remember(progressRev) { appPreferences.getUiCornerStyle() }) {
         "SLEEK" -> 16.dp
         "EXTRA" -> 28.dp
         else -> 22.dp
     }
+    val latestOnClick by rememberUpdatedState(onClick)
+    val latestOnLongPress by rememberUpdatedState(onLongPress)
+    val displayTitle = remember(video.title) { video.title.substringBeforeLast(".") }
+    val formattedDuration = remember(video.duration) { formatTime(video.duration) }
 
     Column(
         modifier = modifier
@@ -662,7 +685,7 @@ fun VideoLargeCard(
                 shape = RoundedCornerShape(cornerRadius)
             )
             .pointerInput(Unit) {
-                detectTapGestures(onTap = { onClick() }, onLongPress = { onLongPress() })
+                detectTapGestures(onTap = { latestOnClick() }, onLongPress = { latestOnLongPress() })
             }
     ) {
         // Hero Wide Aspect Preview (16:9)
@@ -719,7 +742,6 @@ fun VideoLargeCard(
                     Box(
                         modifier = Modifier
                             .size(26.dp)
-                            .shadow(4.dp, CircleShape)
                             .clip(CircleShape)
                             .background(if (isSelected) c.accentBlue else Color.Black.copy(0.6f))
                             .border(1.5.dp, Color.White, CircleShape),
@@ -774,7 +796,7 @@ fun VideoLargeCard(
                         .border(0.6.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(6.dp))
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
-                    Text(formatTime(video.duration), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text(formattedDuration, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 }
 
                 if (progress > 0 && video.duration > 0) {
@@ -839,7 +861,7 @@ fun MediaViewSwitcherMenu(
             val nextIndex = (currentViewType.ordinal + 1) % entries.size
             val nextType = entries[nextIndex]
             onViewTypeSelected(nextType)
-            android.widget.Toast.makeText(context, nextType.displayName, android.widget.Toast.LENGTH_SHORT).show()
+            AppToast.show(context, nextType.displayName)
         },
         modifier = modifier
             .size(38.dp)
@@ -874,45 +896,109 @@ fun MediaFilesView(
     listState: LazyListState = rememberLazyListState(),
     gridState: LazyGridState = rememberLazyGridState()
 ) {
+    val adaptive = rememberAdaptiveLayout()
+    val scrollModifier = modifier.smoothFrameRate(LocalObservedRefreshRate.current)
     when (viewType) {
         MediaViewType.DETAILED_LIST -> {
-            LazyColumn(state = listState, modifier = modifier, contentPadding = contentPadding) {
-                item(key = "det_top_anchor") { Spacer(Modifier.height(1.dp)) }
-                if (headerContent != null) {
-                    item { headerContent() }
+            if (adaptive.videoListColumns > 1) {
+                val cols = adaptive.videoListColumns
+                val chunked = remember(videos, cols) { videos.chunked(cols) }
+                LazyColumn(state = listState, modifier = scrollModifier, contentPadding = contentPadding) {
+                    item(key = "det_top_anchor") { Spacer(Modifier.height(1.dp)) }
+                    if (headerContent != null) {
+                        item(key = "det_header", contentType = "header") { headerContent() }
+                    }
+                    itemsIndexed(chunked, key = { _, row -> "detailed_row_${row.first().id}" }, contentType = { _, _ -> "detailed_row" }) { _, rowVideos ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = adaptive.horizontalGutter),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            for (video in rowVideos) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    VideoDetailedListItem(
+                                        video = video,
+                                        isFavorite = favorites.contains(video.uri.toString()),
+                                        inSelectionMode = inSelectionMode,
+                                        isSelected = selectedVideoIds.contains(video.id),
+                                        onClick = { if (inSelectionMode) onSelectToggle(video) else onVideoClick(video) },
+                                        onLongPress = { onVideoLongPress(video) },
+                                        onFavoriteToggle = { onFavoriteToggle(video) }
+                                    )
+                                }
+                            }
+                            repeat(cols - rowVideos.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
                 }
-                itemsIndexed(videos, key = { _, v -> "detailed_${v.id}" }) { _, video ->
-                    VideoDetailedListItem(
-                        video = video,
-                        isFavorite = favorites.contains(video.uri.toString()),
-                        inSelectionMode = inSelectionMode,
-                        isSelected = selectedVideoIds.contains(video.id),
-                        onClick = { if (inSelectionMode) onSelectToggle(video) else onVideoClick(video) },
-                        onLongPress = { onVideoLongPress(video) },
-                        onFavoriteToggle = { onFavoriteToggle(video) },
-                        modifier = Modifier.animateItem()
-                    )
+            } else {
+                LazyColumn(state = listState, modifier = scrollModifier, contentPadding = contentPadding) {
+                    item(key = "det_top_anchor") { Spacer(Modifier.height(1.dp)) }
+                    if (headerContent != null) {
+                        item(key = "det_header", contentType = "header") { headerContent() }
+                    }
+                    itemsIndexed(videos, key = { _, v -> "detailed_${v.id}" }, contentType = { _, _ -> "detailed" }) { _, video ->
+                        VideoDetailedListItem(
+                            video = video,
+                            isFavorite = favorites.contains(video.uri.toString()),
+                            inSelectionMode = inSelectionMode,
+                            isSelected = selectedVideoIds.contains(video.id),
+                            onClick = { if (inSelectionMode) onSelectToggle(video) else onVideoClick(video) },
+                            onLongPress = { onVideoLongPress(video) },
+                            onFavoriteToggle = { onFavoriteToggle(video) }
+                        )
+                    }
                 }
             }
         }
 
         MediaViewType.COMPACT_LIST -> {
-            LazyColumn(state = listState, modifier = modifier, contentPadding = contentPadding) {
-                item(key = "cmp_top_anchor") { Spacer(Modifier.height(1.dp)) }
-                if (headerContent != null) {
-                    item { headerContent() }
+            if (adaptive.videoListColumns > 1) {
+                val cols = adaptive.videoListColumns
+                val chunked = remember(videos, cols) { videos.chunked(cols) }
+                LazyColumn(state = listState, modifier = scrollModifier, contentPadding = contentPadding) {
+                    item(key = "cmp_top_anchor") { Spacer(Modifier.height(1.dp)) }
+                    if (headerContent != null) {
+                        item(key = "cmp_header", contentType = "header") { headerContent() }
+                    }
+                    itemsIndexed(chunked, key = { _, row -> "compact_row_${row.first().id}" }, contentType = { _, _ -> "compact_row" }) { _, rowVideos ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = adaptive.horizontalGutter),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            for (video in rowVideos) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    VideoCompactListItem(
+                                        video = video,
+                                        isFavorite = favorites.contains(video.uri.toString()),
+                                        inSelectionMode = inSelectionMode,
+                                        isSelected = selectedVideoIds.contains(video.id),
+                                        onClick = { if (inSelectionMode) onSelectToggle(video) else onVideoClick(video) },
+                                        onLongPress = { onVideoLongPress(video) },
+                                        onFavoriteToggle = { onFavoriteToggle(video) }
+                                    )
+                                }
+                            }
+                            repeat(cols - rowVideos.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
                 }
-                itemsIndexed(videos, key = { _, v -> "compact_${v.id}" }) { _, video ->
-                    VideoCompactListItem(
-                        video = video,
-                        isFavorite = favorites.contains(video.uri.toString()),
-                        inSelectionMode = inSelectionMode,
-                        isSelected = selectedVideoIds.contains(video.id),
-                        onClick = { if (inSelectionMode) onSelectToggle(video) else onVideoClick(video) },
-                        onLongPress = { onVideoLongPress(video) },
-                        onFavoriteToggle = { onFavoriteToggle(video) },
-                        modifier = Modifier.animateItem()
-                    )
+            } else {
+                LazyColumn(state = listState, modifier = scrollModifier, contentPadding = contentPadding) {
+                    item(key = "cmp_top_anchor") { Spacer(Modifier.height(1.dp)) }
+                    if (headerContent != null) {
+                        item(key = "cmp_header", contentType = "header") { headerContent() }
+                    }
+                    itemsIndexed(videos, key = { _, v -> "compact_${v.id}" }, contentType = { _, _ -> "compact" }) { _, video ->
+                        VideoCompactListItem(
+                            video = video,
+                            isFavorite = favorites.contains(video.uri.toString()),
+                            inSelectionMode = inSelectionMode,
+                            isSelected = selectedVideoIds.contains(video.id),
+                            onClick = { if (inSelectionMode) onSelectToggle(video) else onVideoClick(video) },
+                            onLongPress = { onVideoLongPress(video) },
+                            onFavoriteToggle = { onFavoriteToggle(video) }
+                        )
+                    }
                 }
             }
         }
@@ -920,19 +1006,19 @@ fun MediaFilesView(
         MediaViewType.GRID_2 -> {
             LazyVerticalGrid(
                 state = gridState,
-                columns = GridCells.Fixed(2),
-                modifier = modifier.padding(horizontal = 10.dp),
+                columns = GridCells.Fixed(adaptive.videoGrid2Columns),
+                modifier = scrollModifier.padding(horizontal = adaptive.horizontalGutter),
                 contentPadding = contentPadding,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(if (adaptive.isCompactNarrow) 8.dp else 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 item(key = "g2_top_anchor", span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.height(1.dp)) }
                 if (headerContent != null) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "g2_header", contentType = "header", span = { GridItemSpan(maxLineSpan) }) {
                         headerContent()
                     }
                 }
-                itemsIndexed(videos, key = { _, v -> "grid2_${v.id}" }) { _, video ->
+                itemsIndexed(videos, key = { _, v -> "grid2_${v.id}" }, contentType = { _, _ -> "grid2" }) { _, video ->
                     VideoGridItem2(
                         video = video,
                         isFavorite = favorites.contains(video.uri.toString()),
@@ -940,8 +1026,7 @@ fun MediaFilesView(
                         isSelected = selectedVideoIds.contains(video.id),
                         onClick = { if (inSelectionMode) onSelectToggle(video) else onVideoClick(video) },
                         onLongPress = { onVideoLongPress(video) },
-                        onFavoriteToggle = { onFavoriteToggle(video) },
-                        modifier = Modifier.animateItem()
+                        onFavoriteToggle = { onFavoriteToggle(video) }
                     )
                 }
             }
@@ -950,49 +1035,79 @@ fun MediaFilesView(
         MediaViewType.GRID_3 -> {
             LazyVerticalGrid(
                 state = gridState,
-                columns = GridCells.Fixed(3),
-                modifier = modifier.padding(horizontal = 8.dp),
+                columns = GridCells.Fixed(adaptive.videoGrid3Columns),
+                modifier = scrollModifier.padding(horizontal = adaptive.horizontalGutter),
                 contentPadding = contentPadding,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(if (adaptive.isCompactNarrow) 6.dp else 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 item(key = "g3_top_anchor", span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.height(1.dp)) }
                 if (headerContent != null) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "g3_header", contentType = "header", span = { GridItemSpan(maxLineSpan) }) {
                         headerContent()
                     }
                 }
-                itemsIndexed(videos, key = { _, v -> "grid3_${v.id}" }) { _, video ->
+                itemsIndexed(videos, key = { _, v -> "grid3_${v.id}" }, contentType = { _, _ -> "grid3" }) { _, video ->
                     VideoGridItem3(
                         video = video,
                         isFavorite = favorites.contains(video.uri.toString()),
                         inSelectionMode = inSelectionMode,
                         isSelected = selectedVideoIds.contains(video.id),
                         onClick = { if (inSelectionMode) onSelectToggle(video) else onVideoClick(video) },
-                        onLongPress = { onVideoLongPress(video) },
-                        modifier = Modifier.animateItem()
+                        onLongPress = { onVideoLongPress(video) }
                     )
                 }
             }
         }
 
         MediaViewType.LARGE_CARD -> {
-            LazyColumn(state = listState, modifier = modifier, contentPadding = contentPadding) {
-                item(key = "lrg_top_anchor") { Spacer(Modifier.height(1.dp)) }
-                if (headerContent != null) {
-                    item { headerContent() }
+            if (adaptive.videoListColumns > 1) {
+                val cols = adaptive.videoListColumns
+                val chunked = remember(videos, cols) { videos.chunked(cols) }
+                LazyColumn(state = listState, modifier = scrollModifier, contentPadding = contentPadding) {
+                    item(key = "lrg_top_anchor") { Spacer(Modifier.height(1.dp)) }
+                    if (headerContent != null) {
+                        item(key = "lrg_header", contentType = "header") { headerContent() }
+                    }
+                    itemsIndexed(chunked, key = { _, row -> "large_row_${row.first().id}" }, contentType = { _, _ -> "large_row" }) { _, rowVideos ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = adaptive.horizontalGutter),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            for (video in rowVideos) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    VideoLargeCard(
+                                        video = video,
+                                        isFavorite = favorites.contains(video.uri.toString()),
+                                        inSelectionMode = inSelectionMode,
+                                        isSelected = selectedVideoIds.contains(video.id),
+                                        onClick = { if (inSelectionMode) onSelectToggle(video) else onVideoClick(video) },
+                                        onLongPress = { onVideoLongPress(video) },
+                                        onFavoriteToggle = { onFavoriteToggle(video) }
+                                    )
+                                }
+                            }
+                            repeat(cols - rowVideos.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
                 }
-                itemsIndexed(videos, key = { _, v -> "large_${v.id}" }) { _, video ->
-                    VideoLargeCard(
-                        video = video,
-                        isFavorite = favorites.contains(video.uri.toString()),
-                        inSelectionMode = inSelectionMode,
-                        isSelected = selectedVideoIds.contains(video.id),
-                        onClick = { if (inSelectionMode) onSelectToggle(video) else onVideoClick(video) },
-                        onLongPress = { onVideoLongPress(video) },
-                        onFavoriteToggle = { onFavoriteToggle(video) },
-                        modifier = Modifier.animateItem()
-                    )
+            } else {
+                LazyColumn(state = listState, modifier = scrollModifier, contentPadding = contentPadding) {
+                    item(key = "lrg_top_anchor") { Spacer(Modifier.height(1.dp)) }
+                    if (headerContent != null) {
+                        item(key = "lrg_header", contentType = "header") { headerContent() }
+                    }
+                    itemsIndexed(videos, key = { _, v -> "large_${v.id}" }, contentType = { _, _ -> "large" }) { _, video ->
+                        VideoLargeCard(
+                            video = video,
+                            isFavorite = favorites.contains(video.uri.toString()),
+                            inSelectionMode = inSelectionMode,
+                            isSelected = selectedVideoIds.contains(video.id),
+                            onClick = { if (inSelectionMode) onSelectToggle(video) else onVideoClick(video) },
+                            onLongPress = { onVideoLongPress(video) },
+                            onFavoriteToggle = { onFavoriteToggle(video) }
+                        )
+                    }
                 }
             }
         }

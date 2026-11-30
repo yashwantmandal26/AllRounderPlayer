@@ -28,4 +28,14 @@ class SubtitleTimelineTest {
         assertEquals(2, lines.size)
         assertEquals(2, SubtitleTimeline.active(lines, 2500, 0).size)
     }
+
+    @Test fun findsLongWatermarkCueAcrossLaterShortCuesInOrder() {
+        val lines = SubtitleTimeline.parse(
+            "1\n00:00:00,500 --> 00:01:00,000\nWatermark\n\n" +
+            "2\n00:00:05,000 --> 00:00:07,000\nFirst\n\n" +
+            "3\n00:00:20,000 --> 00:00:22,000\nCurrent"
+        )
+        val active = SubtitleTimeline.active(lines, 21_000, 0)
+        assertEquals(listOf("Watermark", "Current"), active.map { it.text })
+    }
 }

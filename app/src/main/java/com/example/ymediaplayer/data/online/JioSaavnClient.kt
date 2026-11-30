@@ -391,7 +391,7 @@ object JioSaavnClient {
     }
 
     private fun upgradeArtwork(url: String?): String? = url
-        ?.replace(Regex("50x50|150x150"), "500x500")
+        ?.replace(Regex("50x50|100x100|150x150|200x200|250x250"), "500x500")
         ?.replace(Regex("^http://"), "https://")
         ?.takeIf { it.startsWith("https://") }
 

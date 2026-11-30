@@ -52,16 +52,52 @@ class MyCinemaRepository(
                 prefs.edit().putLong("time_$key", System.currentTimeMillis()).putString("data_$key", raw).apply()
             } catch (_: Exception) {}
         }
+
+        fun preloadDiskCache() {
+            val now = System.currentTimeMillis()
+            if (cachedRecentlyReleased == null) {
+                getDiskCache("recently_released")?.let { cachedRecentlyReleased = Pair(now, it) }
+            }
+            if (cachedTrendingMovies == null) {
+                getDiskCache("trending_movies")?.let { cachedTrendingMovies = Pair(now, it) }
+            }
+            if (cachedTrendingSeries == null) {
+                getDiskCache("trending_series")?.let { cachedTrendingSeries = Pair(now, it) }
+            }
+            if (cachedTrendingIndia == null) {
+                getDiskCache("trending_india")?.let { cachedTrendingIndia = Pair(now, it) }
+            }
+        }
     }
 
     suspend fun search(query: String): List<TmdbItem> = tmdbClient.searchMulti(query)
 
     suspend fun fetchTitleLogo(type: String, tmdbId: Int): String? = tmdbClient.fetchTitleLogo(type, tmdbId)
 
-    fun getCachedRecentlyReleasedSync(): List<TmdbItem> = getDiskCache("recently_released") ?: emptyList()
-    fun getCachedTrendingMoviesSync(): List<TmdbItem> = getDiskCache("trending_movies") ?: emptyList()
-    fun getCachedTrendingSeriesSync(): List<TmdbItem> = getDiskCache("trending_series") ?: emptyList()
-    fun getCachedTrendingIndiaSync(): List<TmdbItem> = getDiskCache("trending_india") ?: emptyList()
+    fun getMemoryCachedRecentlyReleased(): List<TmdbItem> =
+        cachedRecentlyReleased?.second ?: emptyList()
+
+    fun getMemoryCachedTrendingMovies(): List<TmdbItem> =
+        cachedTrendingMovies?.second ?: emptyList()
+
+    fun getMemoryCachedTrendingSeries(): List<TmdbItem> =
+        cachedTrendingSeries?.second ?: emptyList()
+
+    fun getMemoryCachedTrendingIndia(): List<TmdbItem> =
+        cachedTrendingIndia?.second ?: emptyList()
+
+    suspend fun hydrateFeedCachesFromDisk() = withContext(Dispatchers.IO) {
+        preloadDiskCache()
+    }
+
+    fun getCachedRecentlyReleasedSync(): List<TmdbItem> =
+        cachedRecentlyReleased?.second ?: getDiskCache("recently_released") ?: emptyList()
+    fun getCachedTrendingMoviesSync(): List<TmdbItem> =
+        cachedTrendingMovies?.second ?: getDiskCache("trending_movies") ?: emptyList()
+    fun getCachedTrendingSeriesSync(): List<TmdbItem> =
+        cachedTrendingSeries?.second ?: getDiskCache("trending_series") ?: emptyList()
+    fun getCachedTrendingIndiaSync(): List<TmdbItem> =
+        cachedTrendingIndia?.second ?: getDiskCache("trending_india") ?: emptyList()
 
     private val genreCache = java.util.concurrent.ConcurrentHashMap<String, List<TmdbItem>>()
 

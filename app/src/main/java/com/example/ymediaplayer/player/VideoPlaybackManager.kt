@@ -324,54 +324,54 @@ object VideoPlaybackManager {
             return when {
                 manager?.isLowRamDevice == true || memoryClass <= 128 -> BufferProfile(
                     minBufferMs = 6_000,
-                    maxBufferMs = 25_000,
+                    maxBufferMs = 20_000,
                     playbackBufferMs = 1_200,
                     rebufferMs = 3_000,
                     backBufferMs = 2_000,
-                    targetBytes = 24 * 1024 * 1024
+                    targetBytes = 20 * 1024 * 1024
                 )
                 memoryClass <= 256 -> BufferProfile(
-                    minBufferMs = 10_000,
-                    maxBufferMs = 45_000,
+                    minBufferMs = 8_000,
+                    maxBufferMs = 30_000,
                     playbackBufferMs = 1_500,
                     rebufferMs = 3_500,
-                    backBufferMs = 4_000,
-                    targetBytes = 48 * 1024 * 1024
+                    backBufferMs = 3_000,
+                    targetBytes = 32 * 1024 * 1024
                 )
                 else -> BufferProfile(
-                    minBufferMs = 15_000,
-                    maxBufferMs = 60_000,
+                    minBufferMs = 10_000,
+                    maxBufferMs = 40_000,
                     playbackBufferMs = 1_500,
                     rebufferMs = 4_000,
-                    backBufferMs = 8_000,
-                    targetBytes = 96 * 1024 * 1024
+                    backBufferMs = 4_000,
+                    targetBytes = 48 * 1024 * 1024
                 )
             }
         }
         return when {
             manager?.isLowRamDevice == true || memoryClass <= 128 -> BufferProfile(
-                minBufferMs = 4_000,
-                maxBufferMs = 15_000,
+                minBufferMs = 3_000,
+                maxBufferMs = 12_000,
                 playbackBufferMs = 250,
                 rebufferMs = 1_000,
                 backBufferMs = 2_000,
-                targetBytes = 24 * 1024 * 1024
+                targetBytes = 16 * 1024 * 1024
             )
             memoryClass <= 256 -> BufferProfile(
-                minBufferMs = 6_000,
-                maxBufferMs = 25_000,
+                minBufferMs = 4_000,
+                maxBufferMs = 18_000,
+                playbackBufferMs = 250,
+                rebufferMs = 1_000,
+                backBufferMs = 3_000,
+                targetBytes = 24 * 1024 * 1024
+            )
+            else -> BufferProfile(
+                minBufferMs = 5_000,
+                maxBufferMs = 24_000,
                 playbackBufferMs = 250,
                 rebufferMs = 1_000,
                 backBufferMs = 4_000,
-                targetBytes = 48 * 1024 * 1024
-            )
-            else -> BufferProfile(
-                minBufferMs = 10_000,
-                maxBufferMs = 35_000,
-                playbackBufferMs = 250,
-                rebufferMs = 1_000,
-                backBufferMs = 8_000,
-                targetBytes = 96 * 1024 * 1024
+                targetBytes = 36 * 1024 * 1024
             )
         }
     }
@@ -676,14 +676,14 @@ object VideoPlaybackManager {
             return current
         }
 
-        // Release existing player if switching to a new video
-        releasePlayer(clearSleepTimer = false)
+        // Release existing player if switching to a new video (preserve queue & sleep timer)
+        releasePlayer(clearSleepTimer = false, clearQueue = false)
         isManuallyPaused = false
 
         val applicationContext = context.applicationContext
         appContextRef = applicationContext
         configuredSubtitlesEnabled = subtitlesEnabled
-        val appPreferences = AppPreferences(context)
+        val appPreferences = AppPreferences(applicationContext)
         val handleAudioFocus = !appPreferences.isPlayDuringCallsEnabled()
 
         val videoSound = MusicSoundProcessor()
@@ -694,7 +694,7 @@ object VideoPlaybackManager {
         haptics.setPreviewSuppressed(hapticPreviewOwners.isNotEmpty())
         haptics.setEnabled(appPreferences.isVideoHapticsEnabled())
         videoHaptics = haptics
-        val renderersFactory = object : DefaultRenderersFactory(context) {
+        val renderersFactory = object : DefaultRenderersFactory(applicationContext) {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean): androidx.media3.exoplayer.audio.AudioSink {
                 val audioTrackBufferSizeProvider = androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider.Builder()
@@ -762,7 +762,7 @@ object VideoPlaybackManager {
             )
             .setBackBuffer(profile.backBufferMs, true)
             .setTargetBufferBytes(profile.targetBytes)
-            .setPrioritizeTimeOverSizeThresholds(torrentStreaming)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 
         val newPlayer = ExoPlayer.Builder(
@@ -977,12 +977,13 @@ object VideoPlaybackManager {
         videoHeight.value = 0
     }
 
-    fun releasePlayer(clearSleepTimer: Boolean = true) {
+    fun releasePlayer(clearSleepTimer: Boolean = true, clearQueue: Boolean = true) {
         soundProcessor = null
         dynamicsProcessor = null
         videoHaptics?.release()
         videoHaptics = null
         if (clearSleepTimer) setSleepTimer(0)
+        if (clearQueue) activePlaylistQueue = null
         activeStreamingHash = null
         recoveryJob?.cancel()
         recoveryJob = null

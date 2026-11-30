@@ -22,8 +22,8 @@ android {
         applicationId = "com.example.ymediaplayer"
         minSdk = 24
         targetSdk = 37
-        versionCode = 44
-        versionName = "3.0"
+        versionCode = 45
+        versionName = "3.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -103,6 +103,7 @@ dependencies {
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.material.icons.extended)
+  implementation(libs.kyant.backdrop)
   
   // Media3 (ExoPlayer) & Media Notifications
   implementation(libs.androidx.media3.exoplayer)

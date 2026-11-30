@@ -244,7 +244,7 @@ object DownloadSitesManager {
                 }
                 context.startActivity(intent)
             } catch (_: Exception) {
-                Toast.makeText(context, "Could not open browser", Toast.LENGTH_SHORT).show()
+                com.example.ymediaplayer.ui.AppToast.show(context, "Could not open browser")
             }
         }
     }

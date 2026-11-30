@@ -24,6 +24,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -56,6 +57,146 @@ internal fun Color.adjustSaturation(factor: Float): Color {
     }
     val adjusted = android.graphics.Color.HSVToColor(hsv)
     return Color(adjusted).copy(alpha = this.alpha)
+}
+
+/**
+ * Enriches theme accent pigments for bright/white canvases using pure-Kotlin HSV math
+ * so radial background gradients stay vivid rather than washing out on white.
+ */
+internal fun Color.saturateForLightCanvas(factor: Float): Color {
+    val r = red.coerceIn(0f, 1f)
+    val g = green.coerceIn(0f, 1f)
+    val b = blue.coerceIn(0f, 1f)
+    val max = maxOf(r, g, b)
+    val min = minOf(r, g, b)
+    val delta = max - min
+    if (delta < 1e-4f) return this
+
+    var hue = when (max) {
+        r -> ((g - b) / delta) % 6f
+        g -> ((b - r) / delta) + 2f
+        else -> ((r - g) / delta) + 4f
+    } * 60f
+    if (hue < 0f) hue += 360f
+
+    val baseSat = if (max > 0f) delta / max else 0f
+    val vividSat = (baseSat * maxOf(factor, 1.42f)).coerceIn(0.84f, 1f)
+    // Preserve deep chroma instead of pushing brightness V toward washed-out pastel white
+    val richVal = (max * 0.92f).coerceIn(0.45f, 0.96f)
+    return Color.hsv(hue.coerceIn(0f, 360f), vividSat, richVal, alpha)
+}
+
+/** Shared multi-stop ambient theme glow renderer calibrated for Clean Light, Slate Grey, and OLED Black canvases. */
+internal fun DrawScope.drawAmbientBackdropGlow(
+    isDark: Boolean,
+    isMatte: Boolean,
+    baseBackground: Color,
+    accentPrimary: Color,
+    accentSecondary: Color,
+    glowStrength: Float,
+    glowSpread: Float,
+    glowSaturation: Float,
+    secondaryCenterXFraction: Float = 0.86f,
+    secondaryCenterYFraction: Float = 0.74f
+) {
+    if (!isDark) {
+        if (glowStrength <= 0.05f) return
+        val isPureWhite = accentPrimary == Color(0xFF0F172A)
+        if (isPureWhite) {
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color(0xFFCBD5E1).copy(alpha = (0.30f * glowStrength).coerceIn(0f, 0.45f)),
+                        Color(0xFFE2E8F0).copy(alpha = (0.14f * glowStrength).coerceIn(0f, 0.25f)),
+                        Color.Transparent
+                    ),
+                    center = Offset(size.width * 0.5f, size.height * 0.22f),
+                    radius = size.width * (1.15f * glowSpread).coerceIn(0.5f, 3.8f)
+                )
+            )
+            return
+        }
+
+        val lightPrimary = accentPrimary.saturateForLightCanvas(glowSaturation)
+        val lightSecondary = accentSecondary.saturateForLightCanvas(glowSaturation)
+        val primaryCore = (0.48f * glowStrength).coerceIn(0f, 0.78f)
+        val primaryMid = (0.28f * glowStrength).coerceIn(0f, 0.52f)
+        val primaryEdge = (0.10f * glowStrength).coerceIn(0f, 0.22f)
+        val secondaryCore = (0.38f * glowStrength).coerceIn(0f, 0.64f)
+        val secondaryMid = (0.18f * glowStrength).coerceIn(0f, 0.34f)
+        val tertiaryGlow = (0.22f * glowStrength).coerceIn(0f, 0.38f)
+
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    lightPrimary.copy(alpha = primaryCore),
+                    lightPrimary.copy(alpha = primaryMid),
+                    lightPrimary.copy(alpha = primaryEdge),
+                    Color.Transparent
+                ),
+                center = Offset(size.width * 0.5f, size.height * 0.22f),
+                radius = size.width * (1.20f * glowSpread).coerceIn(0.5f, 3.8f)
+            )
+        )
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    lightSecondary.copy(alpha = secondaryCore),
+                    lightSecondary.copy(alpha = secondaryMid),
+                    Color.Transparent
+                ),
+                center = Offset(size.width * secondaryCenterXFraction, size.height * secondaryCenterYFraction),
+                radius = size.width * (1.02f * glowSpread).coerceIn(0.45f, 3.4f)
+            )
+        )
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    lightPrimary.copy(alpha = tertiaryGlow),
+                    Color.Transparent
+                ),
+                center = Offset(size.width * 0.12f, size.height * 0.62f),
+                radius = size.width * (0.88f * glowSpread).coerceIn(0.4f, 3.0f)
+            )
+        )
+        return
+    }
+
+    val coreAlpha = when {
+        isMatte -> 0f
+        baseBackground == Color(0xFF000000) -> 0.70f * glowStrength
+        else -> 0.55f * glowStrength
+    }.coerceIn(0f, 0.98f)
+    if (coreAlpha <= 0.01f) return
+
+    val satPrimary = accentPrimary.adjustSaturation(glowSaturation)
+    val satSecondary = accentSecondary.adjustSaturation(glowSaturation)
+    val midAlpha = (coreAlpha * 0.60f).coerceIn(0f, 0.85f)
+    val edgeAlpha = (coreAlpha * 0.28f).coerceIn(0f, 0.45f)
+    val secAlpha = (coreAlpha * 0.48f).coerceIn(0f, 0.65f)
+
+    drawRect(
+        brush = Brush.radialGradient(
+            colors = listOf(
+                satPrimary.copy(alpha = coreAlpha),
+                satPrimary.copy(alpha = midAlpha),
+                satPrimary.copy(alpha = edgeAlpha),
+                Color.Transparent
+            ),
+            center = Offset(size.width * 0.5f, size.height * 0.25f),
+            radius = size.width * (1.10f * glowSpread).coerceIn(0.5f, 3.8f)
+        )
+    )
+    drawRect(
+        brush = Brush.radialGradient(
+            colors = listOf(
+                satSecondary.copy(alpha = secAlpha),
+                Color.Transparent
+            ),
+            center = Offset(size.width * secondaryCenterXFraction, size.height * secondaryCenterYFraction),
+            radius = size.width * (0.95f * glowSpread).coerceIn(0.4f, 3.2f)
+        )
+    )
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -568,7 +709,7 @@ fun VideoPlayerFeatureGuide(
 
 /**
  * Visual "Ghost Hand" Gesture Simulation for Music Player.
- * Step 1: Smooth edge slides (Brightness & Volume) + horizontal artwork swipe to skip tracks.
+ * Step 1: Smooth right-edge volume slide + horizontal artwork swipe to skip tracks.
  * Step 2: Tap artwork to switch between 5 visualizers + Equalizer & Sleep Timer spotlight.
  */
 @Composable
@@ -620,33 +761,8 @@ fun MusicPlayerFeatureGuide(
                 .padding(top = 16.dp, end = 20.dp)
         )
 
-        // ─── STEP 0: Edge Slides & Artwork Swipe ───────────────────────────────
+        // ─── STEP 0: Right Edge Volume Slide & Artwork Swipe ───────────────────
         if (currentStep == 0) {
-            // Left Edge: Brightness Slide
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 24.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    VisualGestureHudBar(
-                        icon = Icons.Rounded.BrightnessMedium,
-                        percentage = 0.25f + slideTravel * 0.60f,
-                        label = "Brightness",
-                        accentColor = Color(0xFFFFB703),
-                        glowBrush = Brush.verticalGradient(listOf(Color(0xFFFFB703), Color(0xFFFF8800)))
-                    )
-
-                    Spacer(Modifier.width(16.dp))
-
-                    AnimatedGhostTouchPoint(
-                        yTravelFraction = slideTravel,
-                        accentColor = Color(0xFFFFB703),
-                        label = "Slide Edge"
-                    )
-                }
-            }
-
             // Right Edge: Volume Slide
             Box(
                 modifier = Modifier
@@ -657,7 +773,7 @@ fun MusicPlayerFeatureGuide(
                     AnimatedGhostTouchPoint(
                         yTravelFraction = slideTravel,
                         accentColor = Color(0xFF00F5D4),
-                        label = "Slide Edge"
+                        label = "Slide Edge · Volume"
                     )
 
                     Spacer(Modifier.width(16.dp))
@@ -731,7 +847,7 @@ fun MusicPlayerFeatureGuide(
 
                     Spacer(Modifier.height(8.dp))
 
-                    Text("Sonic Reactor · Cyber Orb · Cassette · Vinyl · Card", color = Color.White.copy(0.75f), fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+                    Text("Square Card · DJ Disc · Full Backdrop", color = Color.White.copy(0.75f), fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
                 }
             }
 

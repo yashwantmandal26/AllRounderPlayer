@@ -751,6 +751,7 @@ fun OnlineSongOptionsSheet(
                     AsyncImage(
                         model = song.albumArtUri,
                         contentDescription = song.title,
+                        contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -843,7 +844,7 @@ fun searchQueryInGoogle(context: Context, query: String) {
             }
             context.startActivity(webSearchIntent)
         } catch (_: Exception) {
-            Toast.makeText(context, "Could not open Google search", Toast.LENGTH_SHORT).show()
+            AppToast.show(context, "Could not open Google search")
         }
     }
 }
@@ -1253,7 +1254,7 @@ fun RichSongInfoDialog(
                                                     .clickable {
                                                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                                         cm.setPrimaryClip(ClipData.newPlainText("Song Link", song.path))
-                                                        Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
+                                                        AppToast.show(context, "Link copied")
                                                     }
                                                     .padding(horizontal = 10.dp, vertical = 5.dp)
                                             ) {

@@ -145,7 +145,9 @@ internal fun resolveVideoListItemKeys(
     displayFolders: List<VideoFolder>,
     hasRecentlyAdded: Boolean,
     hasContinueWatching: Boolean,
-    isGridView: Boolean
+    isGridView: Boolean,
+    gridColumns: Int = 2,
+    listColumns: Int = 1
 ): List<String> = buildList {
     add("video_top_anchor")
     if (hasRecentlyAdded) {
@@ -157,7 +159,9 @@ internal fun resolveVideoListItemKeys(
     }
     add("hdr_folders")
     if (isGridView) {
-        displayFolders.chunked(2).forEach { add("chunk_${it.first().id}") }
+        displayFolders.chunked(gridColumns.coerceAtLeast(1)).forEach { add("chunk_${it.first().id}") }
+    } else if (listColumns > 1) {
+        displayFolders.chunked(listColumns).forEach { add("folder_row_${it.first().id}") }
     } else {
         displayFolders.forEach { add("folder_${it.id}") }
     }
@@ -318,23 +322,18 @@ fun FolderListScreen(
     val fileManager = remember { FileManager(context) }
     val coroutineScope = rememberCoroutineScope()
     val libraryFeedback = remember { SnackbarHostState() }
+    val adaptive = rememberAdaptiveLayout()
 
-    // Data state (Instant cold-start: initialize synchronously from persistent disk cache or in-memory return snapshot)
+    // Data state (Zero main-thread disk I/O on frame 0; hydrate disk cache on IO if needed)
     val cachedInitialFolders = remember {
-        repository.getCachedFoldersSync()
+        VideoRepository.getMemoryCachedFolders()
             ?.takeIf { it.isNotEmpty() }
             ?: HomeVideoScrollMemory.cachedFoldersSnapshot
     }
     var allFolders by remember { mutableStateOf(cachedInitialFolders) }
-    var isLoading by remember { mutableStateOf(allFolders.isEmpty()) }
+    var isLoading by remember { mutableStateOf(cachedInitialFolders.isEmpty() && hasVideoPermission) }
     var refreshTrigger by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(cachedInitialFolders) {
-        if (cachedInitialFolders.isNotEmpty()) {
-            val allUris = cachedInitialFolders.flatMap { it.videos }.map { it.uri }
-            com.example.ymediaplayer.util.MediaStoreVideoFetcher.warmUpThumbnails(context, allUris)
-        }
-    }
+    var warmedInitialThumbs by remember { mutableStateOf(false) }
 
     // Navigation state
     val mainTabs = remember { listOf("MYCinema", "Video", "Music") }
@@ -432,7 +431,7 @@ fun FolderListScreen(
                     (context as? Activity)?.finish()
                 } else {
                     lastBackPressTime = now
-                    Toast.makeText(context, "Press back again to exit", Toast.LENGTH_SHORT).show()
+                    AppToast.show(context, "Press back again to exit")
                 }
             }
         }
@@ -452,7 +451,7 @@ fun FolderListScreen(
             deleteFolderConfirm = null
             refreshTrigger++
         },
-        onFailure = { pendingDeletedUris = emptyList(); android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show() },
+        onFailure = { pendingDeletedUris = emptyList(); AppToast.showLong(context, it) },
         onCancelled = { pendingDeletedUris = emptyList() }
     )
     val requestVideoDeletion: (List<VideoItem>) -> Unit = { videos ->
@@ -483,7 +482,7 @@ fun FolderListScreen(
         }
     }
 
-    // Refresh automatically whenever screen resumes from background / video player
+    // Refresh automatically on resume only if MediaStore or cache actually changed
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         var pausedOnce = false
@@ -491,8 +490,10 @@ fun FolderListScreen(
             if (event == Lifecycle.Event.ON_PAUSE) {
                 pausedOnce = true
             } else if (event == Lifecycle.Event.ON_RESUME && pausedOnce) {
-                VideoRepository.invalidateCache()
-                refreshTrigger++
+                if (VideoRepository.getMemoryCachedFolders() == null || VideoRepository.hasMediaStoreChanged(context)) {
+                    VideoRepository.invalidateCache()
+                    refreshTrigger++
+                }
                 favorites = appPreferences.getFavorites()
             }
         }
@@ -502,10 +503,27 @@ fun FolderListScreen(
         }
     }
 
-    // Load data
+    LaunchedEffect(isLoading, allFolders, currentTab, hasVideoPermission) {
+        val readyForStartTab = when (currentTab) {
+            "Video" -> !isLoading || allFolders.isNotEmpty() || !hasVideoPermission
+            else -> true
+        }
+        if (readyForStartTab) {
+            androidx.compose.runtime.withFrameNanos { }
+            AppLaunchCoordinator.markHomeContentReady()
+        }
+    }
+
+    // Load data off main thread
     LaunchedEffect(refreshTrigger) {
         if (allFolders.isEmpty()) {
-            isLoading = true
+            val diskCached = repository.getCachedFolders()
+            if (!diskCached.isNullOrEmpty()) {
+                allFolders = diskCached
+                isLoading = false
+            } else {
+                isLoading = true
+            }
         }
         val latest = repository.getFoldersWithVideos()
         if (allFolders.isEmpty() || latest != allFolders) {
@@ -513,19 +531,25 @@ fun FolderListScreen(
         }
         isLoading = false
 
-        // Warm up thumbnails for first visible videos without building full URI list on Main
-        val warmUpUris = withContext(Dispatchers.Default) {
-            latest.asSequence().flatMap { it.videos.asSequence() }.map { it.uri }.take(80).toList()
+        // Warm up only the first visible thumbnails once without rebuilding full URI lists
+        if (!warmedInitialThumbs && latest.isNotEmpty()) {
+            warmedInitialThumbs = true
+            val warmUpUris = withContext(Dispatchers.Default) {
+                latest.asSequence().flatMap { it.videos.asSequence() }.map { it.uri }.take(18).toList()
+            }
+            com.example.ymediaplayer.util.MediaStoreVideoFetcher.warmUpThumbnails(context, warmUpUris, limit = 18)
         }
-        com.example.ymediaplayer.util.MediaStoreVideoFetcher.warmUpThumbnails(context, warmUpUris)
 
-        // Background preload music library into memory cache for instant, zero-jitter Music tab switching
+        // Background preload music library after initial video frames settle
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
             try {
+                if (currentTab != "Music") kotlinx.coroutines.delay(750L)
                 if (hasAudioPermission && com.example.ymediaplayer.data.MusicRepository.getCachedMusic() == null) {
                     val mRepo = com.example.ymediaplayer.data.MusicRepository(context)
                     val songs = mRepo.getMusicFiles()
-                    com.example.ymediaplayer.service.MusicService.currentPlaylist = songs
+                    if (com.example.ymediaplayer.service.MusicService.currentPlaylist.isEmpty()) {
+                        com.example.ymediaplayer.service.MusicService.currentPlaylist = songs
+                    }
                 }
             } catch (_: Exception) {}
         }
@@ -542,14 +566,18 @@ fun FolderListScreen(
     }
 
     val toggleFavorite: (String) -> Unit = { uri ->
+        val becomingFavorite = !favorites.contains(uri)
         appPreferences.toggleFavorite(uri)
         favorites = appPreferences.getFavorites()
+        if (becomingFavorite) {
+            AppHeartFeedback.trigger()
+        }
     }
     val removeFromHomeSection: (VideoItem, VideoHomeSection) -> Unit = { video, section ->
         val uri = video.uri.toString()
         appPreferences.hideHomeVideo(section, uri)
         coroutineScope.launch {
-            if (libraryFeedback.showSnackbar("Removed from ${section.title}", "Undo", duration = SnackbarDuration.Short)
+            if (libraryFeedback.showImmediate("Removed from ${section.title}", "Undo", duration = SnackbarDuration.Short)
                 == SnackbarResult.ActionPerformed) appPreferences.restoreHomeVideo(section, uri)
         }
     }
@@ -593,8 +621,18 @@ fun FolderListScreen(
 
     var recentlyAddedVideos by remember { mutableStateOf(initialShelves.first) }
     var continueWatchingVideos by remember { mutableStateOf(initialShelves.second) }
+    var lastComputedShelfSig by remember {
+        mutableStateOf<List<Any?>?>(
+            if (cachedInitialFolders.isNotEmpty()) {
+                listOf(cachedInitialFolders, searchQuery, sortOrder, activeChip, favorites, progressVersion, refreshTrigger)
+            } else null
+        )
+    }
 
     LaunchedEffect(allFolders, searchQuery, sortOrder, activeChip, favorites, progressVersion, refreshTrigger) {
+        val sig = listOf(allFolders, searchQuery, sortOrder, activeChip, favorites, progressVersion, refreshTrigger)
+        if (sig == lastComputedShelfSig) return@LaunchedEffect
+        lastComputedShelfSig = sig
         withContext(Dispatchers.Default) {
             val pinnedIds = appPreferences.getPinnedFolders()
             val processed = computeDisplayVideoFolders(
@@ -681,7 +719,16 @@ fun FolderListScreen(
         }
         onFolderClick(folderId, folderName)
     }
-    LaunchedEffect(displayFolders, recentlyAddedVideos, continueWatchingVideos, isGridView, showingVideoSearch, showingFlatVideoChip) {
+    LaunchedEffect(
+        displayFolders,
+        recentlyAddedVideos,
+        continueWatchingVideos,
+        isGridView,
+        adaptive.folderGridColumns,
+        adaptive.folderListColumns,
+        showingVideoSearch,
+        showingFlatVideoChip
+    ) {
         if (HomeVideoScrollMemory.pendingRestoreOnReturn &&
             !showingVideoSearch && !showingFlatVideoChip && displayFolders.isNotEmpty()
         ) {
@@ -689,7 +736,9 @@ fun FolderListScreen(
                 displayFolders = displayFolders,
                 hasRecentlyAdded = recentlyAddedVideos.isNotEmpty(),
                 hasContinueWatching = continueWatchingVideos.isNotEmpty(),
-                isGridView = isGridView
+                isGridView = isGridView,
+                gridColumns = adaptive.folderGridColumns,
+                listColumns = adaptive.folderListColumns
             )
             val (targetIdx, targetOffset) = resolveRestoredScrollTarget(
                 savedKey = HomeVideoScrollMemory.savedAnchorKey,
@@ -711,7 +760,10 @@ fun FolderListScreen(
     val homeBackdropLayer = rememberGraphicsLayer()
     var homeBackdropPosition by remember { mutableStateOf(Offset.Zero) }
     val homePremiumBackdrop = remember { PremiumBackdrop(homeBackdropLayer) }
-    var programmaticTargetPage by remember { mutableStateOf<Int?>(null) }
+    var programmaticNavToken by remember { mutableLongStateOf(0L) }
+    var activeProgrammaticNavToken by remember { mutableLongStateOf(0L) }
+    var isPillSliding by remember { mutableStateOf(false) }
+    var pillDragProgress by remember { mutableFloatStateOf(initialTabIndex.toFloat()) }
 
     // ─── Main Layout ────────────────────────────────────────────────────────
     Box(
@@ -723,7 +775,12 @@ fun FolderListScreen(
             }
     ) {
         CompositionLocalProvider(LocalPremiumBackdrop provides homePremiumBackdrop) {
-        Box(Modifier.fillMaxSize().homeBackdropSource(homeBackdropLayer)) {
+        val captureHomeBackdrop = !musicPlayerExpanded && !isCinemaDetailOpen && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+        Box(
+            Modifier
+                .fillMaxSize()
+                .then(if (captureHomeBackdrop) Modifier.homeBackdropSource(homeBackdropLayer) else Modifier)
+        ) {
         CanvasBg()
         Scaffold(
             containerColor = Color.Transparent,
@@ -759,10 +816,15 @@ fun FolderListScreen(
                         Box(modifier = Modifier.fillMaxWidth()) {
                             Column(
                                 modifier = Modifier.fillMaxWidth()
-                                    .premiumGlass(useBackdrop = false)
+                                    .premiumGlass(useBackdrop = false),
+                                horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .widthIn(max = adaptive.contentMaxWidth)
+                                    .statusBarsPadding()
+                                    .padding(horizontal = adaptive.horizontalGutter, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
@@ -1011,7 +1073,7 @@ fun FolderListScreen(
                                                         onClick = {
                                                             showCinemaMenu = false
                                                             cinemaRefreshTrigger++
-                                                            Toast.makeText(context, "Refreshing feeds...", Toast.LENGTH_SHORT).show()
+                                                            AppToast.show(context, "Refreshing feeds...")
                                                         }
                                                     )
                                                     DropdownMenuItem(
@@ -1029,7 +1091,7 @@ fun FolderListScreen(
                                                             showCinemaMenu = false
                                                             cinemaRepository.clearCache()
                                                             cinemaRefreshTrigger++
-                                                            Toast.makeText(context, "Cinema cache cleared", Toast.LENGTH_SHORT).show()
+                                                            AppToast.show(context, "Cinema cache cleared")
                                                         }
                                                     )
                                                     HorizontalDivider(color = c.glassBorder)
@@ -1054,10 +1116,22 @@ fun FolderListScreen(
             },
             modifier = modifier
         ) { paddingValues ->
-            // Publish manual swipe settle only when no programmatic pill/back navigation is driving the pager.
-            LaunchedEffect(pagerState.settledPage, pagerState.isScrollInProgress, programmaticTargetPage) {
-                if (programmaticTargetPage != null || pagerState.isScrollInProgress) return@LaunchedEffect
-                val pageTab = mainTabs.getOrNull(pagerState.settledPage) ?: return@LaunchedEffect
+            // Scrub pager smoothly 1:1 while the user drags across the bottom switcher pill.
+            LaunchedEffect(isPillSliding) {
+                if (!isPillSliding) return@LaunchedEffect
+                androidx.compose.runtime.snapshotFlow { pillDragProgress }
+                    .collect { progress ->
+                        val basePage = kotlin.math.round(progress).toInt().coerceIn(0, mainTabs.lastIndex)
+                        val offsetFraction = (progress - basePage).coerceIn(-0.5f, 0.5f)
+                        pagerState.scrollToPage(basePage, offsetFraction)
+                    }
+            }
+
+            // Publish manual swipe settle only when no programmatic pill/back navigation or pill drag is driving the pager.
+            LaunchedEffect(pagerState.currentPage, pagerState.settledPage, pagerState.isScrollInProgress, activeProgrammaticNavToken, isPillSliding) {
+                if (activeProgrammaticNavToken != 0L || isPillSliding || pagerState.isScrollInProgress) return@LaunchedEffect
+                val settledIdx = pagerState.currentPage.coerceIn(0, mainTabs.lastIndex)
+                val pageTab = mainTabs.getOrNull(settledIdx) ?: return@LaunchedEffect
                 if (currentTab != pageTab) {
                     currentTab = pageTab
                     if (pageTab != "Video") selectedVideoIds = emptySet()
@@ -1065,25 +1139,29 @@ fun FolderListScreen(
             }
 
             // Drive pager smoothly whenever currentTab changes (pill tap, deep link, back press).
-            // Compare against currentPage/offsetFraction instead of settledPage so rapid reversals never stall.
-            LaunchedEffect(currentTab) {
+            // Monotonic tokens prevent cancelled intermediate animations from prematurely clearing the lock.
+            LaunchedEffect(currentTab, isPillSliding) {
+                if (isPillSliding) return@LaunchedEffect
                 val targetPage = mainTabs.indexOf(currentTab)
                 if (targetPage in mainTabs.indices) {
                     val alreadyAtTarget = pagerState.currentPage == targetPage &&
                         kotlin.math.abs(pagerState.currentPageOffsetFraction) < 0.005f
                     if (!alreadyAtTarget) {
-                        programmaticTargetPage = targetPage
+                        val token = ++programmaticNavToken
+                        activeProgrammaticNavToken = token
                         try {
                             val pageDistance = kotlin.math.abs(pagerState.currentPage - targetPage)
                             pagerState.animateScrollToPage(
                                 page = targetPage,
                                 animationSpec = androidx.compose.animation.core.tween(
-                                    durationMillis = if (pageDistance > 1) 310 else 250,
+                                    durationMillis = if (pageDistance > 1) 290 else 230,
                                     easing = androidx.compose.animation.core.FastOutSlowInEasing
                                 )
                             )
                         } finally {
-                            programmaticTargetPage = null
+                            if (activeProgrammaticNavToken == token) {
+                                activeProgrammaticNavToken = 0L
+                            }
                         }
                     }
                 }
@@ -1104,9 +1182,11 @@ fun FolderListScreen(
 
             HorizontalPager(
                 state = pagerState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .smoothFrameRate(LocalObservedRefreshRate.current),
                 userScrollEnabled = canSwipePages,
-                beyondViewportPageCount = 2,
+                beyondViewportPageCount = 0,
                 key = { page -> mainTabs[page] },
                 flingBehavior = fastFlingBehavior
             ) { page ->
@@ -1124,11 +1204,10 @@ fun FolderListScreen(
                                 onDetailStateChanged = { isCinemaDetailOpen = it },
                                 onPlayOfflineMovie = { movie, allOffline ->
                                     if (com.example.ymediaplayer.mycinema.service.TorrentEngine.isSparseUncompletedFile(movie.file)) {
-                                        android.widget.Toast.makeText(
+                                        AppToast.showLong(
                                             context,
-                                            "\"${movie.title}\" download is incomplete and cannot be played offline yet.",
-                                            android.widget.Toast.LENGTH_LONG
-                                        ).show()
+                                            "\"${movie.title}\" download is incomplete and cannot be played offline yet."
+                                        )
                                         return@MyCinemaScreen
                                     }
                                     val playlist = allOffline.map { m ->
@@ -1198,7 +1277,7 @@ fun FolderListScreen(
                                         }
                                         context.startActivity(streamIntent)
                                     } else {
-                                        android.widget.Toast.makeText(context, "Failed to start streaming", android.widget.Toast.LENGTH_SHORT).show()
+                                        AppToast.show(context, "Failed to start streaming")
                                     }
                                 },
                                 onDownloadSource = { item, source ->
@@ -1212,9 +1291,9 @@ fun FolderListScreen(
                                             appPreferences.saveCinemaPoster(hash, item.fullPosterUrl)
                                         }
                                         TorrentDownloadService.start(context, hash, displayTitle)
-                                        android.widget.Toast.makeText(context, "Download started: $displayTitle", android.widget.Toast.LENGTH_SHORT).show()
+                                        AppToast.show(context, "Download started: $displayTitle")
                                     } else {
-                                        android.widget.Toast.makeText(context, "Failed to start download", android.widget.Toast.LENGTH_SHORT).show()
+                                        AppToast.show(context, "Failed to start download")
                                     }
                                 },
                                 libraryOpenType = cinemaLibraryOpenType,
@@ -1261,13 +1340,15 @@ fun FolderListScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(top = paddingValues.calculateTopPadding())
+                        .padding(top = paddingValues.calculateTopPadding()),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     // Expanded Search Bar
                     Box(
                         modifier = Modifier
+                            .widthIn(max = adaptive.contentMaxWidth)
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .padding(horizontal = adaptive.horizontalGutter, vertical = 6.dp)
                     ) {
                         Row(
                             modifier = Modifier
@@ -1319,9 +1400,31 @@ fun FolderListScreen(
                         }
                     }
 
+                    val flatVideos = remember(displayFolders) {
+                        displayFolders.filter { it.id != "recently_added" }.flatMap { it.videos }.distinctBy { it.id }
+                    }
+                    val pinnedFolderIds = remember(progressVersion) {
+                        appPreferences.getPinnedFolders()
+                    }
+                    val chunkedFlatGrid2 = remember(flatVideos, adaptive.videoGrid2Columns) {
+                        flatVideos.chunked(adaptive.videoGrid2Columns)
+                    }
+                    val chunkedFlatGrid3 = remember(flatVideos, adaptive.videoGrid3Columns) {
+                        flatVideos.chunked(adaptive.videoGrid3Columns)
+                    }
+                    val chunkedGridFolders = remember(displayFolders, adaptive.folderGridColumns) {
+                        displayFolders.chunked(adaptive.folderGridColumns)
+                    }
+                    val chunkedListFolders = remember(displayFolders, adaptive.folderListColumns) {
+                        displayFolders.chunked(adaptive.folderListColumns)
+                    }
+
                     LazyColumn(
                         state = activeVideoListState,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .widthIn(max = adaptive.contentMaxWidth)
+                            .fillMaxSize()
+                            .smoothFrameRate(LocalObservedRefreshRate.current),
                         contentPadding = PaddingValues(bottom = homeBottomPadding)
                     ) {
                         if (searchQuery.isNotBlank() || isSearching) {
@@ -1388,18 +1491,17 @@ fun FolderListScreen(
                                         Text("FOLDERS (${searchMatchingFolders.size})", color = c.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                     }
                                 }
-                                items(searchMatchingFolders, key = { "search_folder_${it.id}" }) { folder ->
-                                    Box(modifier = Modifier.animateItem()) {
-                                        FolderItem(
-                                            folder = folder,
-                                            isPinned = appPreferences.isFolderPinned(folder.id),
-                                            onClick = { openVideoFolder(folder.id, folder.name) },
-                                            onLongPress = {
-                                                view.performHaptic(HapticType.LIGHT)
-                                                folderActionTarget = folder
-                                            }
-                                        )
-                                    }
+                                items(searchMatchingFolders, key = { "search_folder_${it.id}" }, contentType = { "folder_row" }) { folder ->
+                                    FolderItem(
+                                        folder = folder,
+                                        isPinned = folder.id in pinnedFolderIds,
+                                        horizontalPadding = adaptive.horizontalGutter,
+                                        onClick = { openVideoFolder(folder.id, folder.name) },
+                                        onLongPress = {
+                                            view.performHaptic(HapticType.LIGHT)
+                                            folderActionTarget = folder
+                                        }
+                                    )
                                 }
                                 item {
                                     Spacer(Modifier.height(8.dp))
@@ -1418,34 +1520,31 @@ fun FolderListScreen(
                                         Text("VIDEOS (${searchMatchingVideos.size})", color = c.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                     }
                                 }
-                                items(searchMatchingVideos, key = { "search_vid_${it.id}" }) { video ->
-                                    Box(modifier = Modifier.animateItem()) {
-                                        VideoDetailedListItem(
-                                            video = video,
-                                            isFavorite = favorites.contains(video.uri.toString()),
-                                            inSelectionMode = inSelectionMode,
-                                            isSelected = selectedVideoIds.contains(video.id),
-                                            onClick = {
-                                                if (inSelectionMode) {
-                                                    selectedVideoIds = if (selectedVideoIds.contains(video.id)) selectedVideoIds - video.id else selectedVideoIds + video.id
-                                                } else {
-                                                    com.example.ymediaplayer.player.VideoPlaybackManager.activePlaylistQueue = searchMatchingVideos
-                                                    onVideoClick(video.uri.toString())
-                                                }
-                                            },
-                                            onLongPress = {
-                                                view.performHaptic(HapticType.LIGHT)
-                                                if (!inSelectionMode) openVideoActions(video)
-                                                else selectedVideoIds = selectedVideoIds + video.id
-                                            },
-                                            onFavoriteToggle = { toggleFavorite(video.uri.toString()) }
-                                        )
-                                    }
+                                items(searchMatchingVideos, key = { "search_vid_${it.id}" }, contentType = { "search_video" }) { video ->
+                                    VideoDetailedListItem(
+                                        video = video,
+                                        isFavorite = favorites.contains(video.uri.toString()),
+                                        inSelectionMode = inSelectionMode,
+                                        isSelected = selectedVideoIds.contains(video.id),
+                                        onClick = {
+                                            if (inSelectionMode) {
+                                                selectedVideoIds = if (selectedVideoIds.contains(video.id)) selectedVideoIds - video.id else selectedVideoIds + video.id
+                                            } else {
+                                                com.example.ymediaplayer.player.VideoPlaybackManager.activePlaylistQueue = searchMatchingVideos
+                                                onVideoClick(video.uri.toString())
+                                            }
+                                        },
+                                        onLongPress = {
+                                            view.performHaptic(HapticType.LIGHT)
+                                            if (!inSelectionMode) openVideoActions(video)
+                                            else selectedVideoIds = selectedVideoIds + video.id
+                                        },
+                                        onFavoriteToggle = { toggleFavorite(video.uri.toString()) }
+                                    )
                                 }
                             }
                         }
                     } else if (activeChip == "All Videos" || activeChip == "Favorites") {
-                        val flatVideos = displayFolders.filter { it.id != "recently_added" }.flatMap { it.videos }.distinctBy { it.id }
                         item {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -1477,38 +1576,36 @@ fun FolderListScreen(
                         }
                         when (currentMediaViewType) {
                             MediaViewType.DETAILED_LIST -> {
-                                itemsIndexed(flatVideos, key = { _, v -> "flat_det_${v.id}" }) { _, video ->
-                                    Box(modifier = Modifier.animateItem()) {
-                                        SwipeableVideoRow(
-                                            video = video,
-                                            isFavorite = favorites.contains(video.uri.toString()),
-                                            inSelectionMode = inSelectionMode,
-                                            isSelected = selectedVideoIds.contains(video.id),
-                                            onClick = {
-                                                com.example.ymediaplayer.player.VideoPlaybackManager.activePlaylistQueue = flatVideos
-                                                onVideoClick(video.uri.toString())
-                                            },
-                                            onLongPress = {
-                                                view.performHaptic(HapticType.LIGHT)
-                                                if (!inSelectionMode) openVideoActions(video)
-                                                else selectedVideoIds = selectedVideoIds + video.id
-                                            },
-                                            onFavoriteToggle = { toggleFavorite(video.uri.toString()) },
-                                            onDelete = { requestVideoDeletion(listOf(video)) },
-                                            onShare = {
-                                                val intent = fileManager.buildShareIntent(video.uri)
-                                                context.startActivity(android.content.Intent.createChooser(intent, "Share video"))
-                                            },
-                                            onSelectToggle = {
-                                                selectedVideoIds = if (selectedVideoIds.contains(video.id))
-                                                    selectedVideoIds - video.id else selectedVideoIds + video.id
-                                            }
-                                        )
-                                    }
+                                itemsIndexed(flatVideos, key = { _, v -> "flat_det_${v.id}" }, contentType = { _, _ -> "flat_det" }) { _, video ->
+                                    SwipeableVideoRow(
+                                        video = video,
+                                        isFavorite = favorites.contains(video.uri.toString()),
+                                        inSelectionMode = inSelectionMode,
+                                        isSelected = selectedVideoIds.contains(video.id),
+                                        onClick = {
+                                            com.example.ymediaplayer.player.VideoPlaybackManager.activePlaylistQueue = flatVideos
+                                            onVideoClick(video.uri.toString())
+                                        },
+                                        onLongPress = {
+                                            view.performHaptic(HapticType.LIGHT)
+                                            if (!inSelectionMode) openVideoActions(video)
+                                            else selectedVideoIds = selectedVideoIds + video.id
+                                        },
+                                        onFavoriteToggle = { toggleFavorite(video.uri.toString()) },
+                                        onDelete = { requestVideoDeletion(listOf(video)) },
+                                        onShare = {
+                                            val intent = fileManager.buildShareIntent(video.uri)
+                                            context.startActivity(android.content.Intent.createChooser(intent, "Share video"))
+                                        },
+                                        onSelectToggle = {
+                                            selectedVideoIds = if (selectedVideoIds.contains(video.id))
+                                                selectedVideoIds - video.id else selectedVideoIds + video.id
+                                        }
+                                    )
                                 }
                             }
                             MediaViewType.COMPACT_LIST -> {
-                                itemsIndexed(flatVideos, key = { _, v -> "flat_cmp_${v.id}" }) { _, video ->
+                                itemsIndexed(flatVideos, key = { _, v -> "flat_cmp_${v.id}" }, contentType = { _, _ -> "flat_cmp" }) { _, video ->
                                     VideoCompactListItem(
                                         video = video,
                                         isFavorite = favorites.contains(video.uri.toString()),
@@ -1533,7 +1630,7 @@ fun FolderListScreen(
                                 }
                             }
                             MediaViewType.LARGE_CARD -> {
-                                itemsIndexed(flatVideos, key = { _, v -> "flat_lrg_${v.id}" }) { _, video ->
+                                itemsIndexed(flatVideos, key = { _, v -> "flat_lrg_${v.id}" }, contentType = { _, _ -> "flat_lrg" }) { _, video ->
                                     VideoLargeCard(
                                         video = video,
                                         isFavorite = favorites.contains(video.uri.toString()),
@@ -1558,11 +1655,11 @@ fun FolderListScreen(
                                 }
                             }
                             MediaViewType.GRID_2 -> {
-                                val chunked = flatVideos.chunked(2)
-                                itemsIndexed(chunked, key = { _, pair -> "flat_g2_${pair.first().id}" }) { _, rowVideos ->
+                                val g2Cols = adaptive.videoGrid2Columns
+                                itemsIndexed(chunkedFlatGrid2, key = { _, pair -> "flat_g2_${pair.first().id}" }, contentType = { _, _ -> "flat_g2" }) { _, rowVideos ->
                                     Row(
-                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 5.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = adaptive.horizontalGutter, vertical = 5.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(if (adaptive.isCompactNarrow) 8.dp else 10.dp)
                                     ) {
                                         for (video in rowVideos) {
                                             Box(modifier = Modifier.weight(1f)) {
@@ -1589,18 +1686,18 @@ fun FolderListScreen(
                                                 )
                                             }
                                         }
-                                        if (rowVideos.size == 1) {
+                                        repeat(g2Cols - rowVideos.size) {
                                             Spacer(modifier = Modifier.weight(1f))
                                         }
                                     }
                                 }
                             }
                             MediaViewType.GRID_3 -> {
-                                val chunked = flatVideos.chunked(3)
-                                itemsIndexed(chunked, key = { _, trio -> "flat_g3_${trio.first().id}" }) { _, rowVideos ->
+                                val g3Cols = adaptive.videoGrid3Columns
+                                itemsIndexed(chunkedFlatGrid3, key = { _, trio -> "flat_g3_${trio.first().id}" }, contentType = { _, _ -> "flat_g3" }) { _, rowVideos ->
                                     Row(
-                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = adaptive.horizontalGutter, vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(if (adaptive.isCompactNarrow) 6.dp else 8.dp)
                                     ) {
                                         for (video in rowVideos) {
                                             Box(modifier = Modifier.weight(1f)) {
@@ -1626,7 +1723,7 @@ fun FolderListScreen(
                                                 )
                                             }
                                         }
-                                        for (i in 0 until (3 - rowVideos.size)) {
+                                        repeat(g3Cols - rowVideos.size) {
                                             Spacer(modifier = Modifier.weight(1f))
                                         }
                                     }
@@ -1884,27 +1981,52 @@ fun FolderListScreen(
 
                         // Folder items
                         if (isGridView) {
-                            val chunked = displayFolders.chunked(2)
-                            items(chunked, key = { "chunk_${it.first().id}" }) { chunk ->
-                                Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val gridCols = adaptive.folderGridColumns
+                            items(chunkedGridFolders, key = { "chunk_${it.first().id}" }, contentType = { "folder_grid_row" }) { chunk ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = adaptive.horizontalGutter),
+                                    horizontalArrangement = Arrangement.spacedBy(if (adaptive.isCompactNarrow) 8.dp else 10.dp)
+                                ) {
                                     for (folder in chunk) {
                                         Box(modifier = Modifier.weight(1f)) {
                                             FolderGridItem(
                                                 folder = folder,
-                                                isPinned = appPreferences.isFolderPinned(folder.id),
+                                                isPinned = folder.id in pinnedFolderIds,
                                                 onClick = { openVideoFolder(folder.id, folder.name) },
                                                 onLongPress = { view.performHaptic(HapticType.LIGHT); folderActionTarget = folder }
                                             )
                                         }
                                     }
-                                    if (chunk.size == 1) Spacer(modifier = Modifier.weight(1f))
+                                    repeat(gridCols - chunk.size) { Spacer(modifier = Modifier.weight(1f)) }
+                                }
+                            }
+                        } else if (adaptive.folderListColumns > 1) {
+                            val listCols = adaptive.folderListColumns
+                            items(chunkedListFolders, key = { "folder_row_${it.first().id}" }, contentType = { "folder_list_row" }) { rowFolders ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = adaptive.horizontalGutter),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    for (folder in rowFolders) {
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            FolderItem(
+                                                folder = folder,
+                                                isPinned = folder.id in pinnedFolderIds,
+                                                horizontalPadding = 0.dp,
+                                                onClick = { openVideoFolder(folder.id, folder.name) },
+                                                onLongPress = { view.performHaptic(HapticType.LIGHT); folderActionTarget = folder }
+                                            )
+                                        }
+                                    }
+                                    repeat(listCols - rowFolders.size) { Spacer(modifier = Modifier.weight(1f)) }
                                 }
                             }
                         } else {
-                            items(displayFolders, key = { "folder_${it.id}" }) { folder ->
+                            items(displayFolders, key = { "folder_${it.id}" }, contentType = { "folder_row" }) { folder ->
                                 FolderItem(
                                     folder = folder,
-                                    isPinned = appPreferences.isFolderPinned(folder.id),
+                                    isPinned = folder.id in pinnedFolderIds,
+                                    horizontalPadding = adaptive.horizontalGutter,
                                     onClick = { openVideoFolder(folder.id, folder.name) },
                                     onLongPress = { view.performHaptic(HapticType.LIGHT); folderActionTarget = folder }
                                 )
@@ -1991,8 +2113,13 @@ fun FolderListScreen(
                         HomeSwitchNavPill(
                             currentTab = currentTab,
                             pagerState = pagerState,
-                            isProgrammaticScroll = programmaticTargetPage != null,
+                            isProgrammaticScroll = activeProgrammaticNavToken != 0L,
+                            isCompactNarrow = adaptive.isCompactNarrow,
                             showMusicRedDot = showOnlineMusicRedDot,
+                            onPillSlideChanged = { sliding, progress ->
+                                isPillSliding = sliding
+                                pillDragProgress = progress
+                            },
                             onSelectTab = { label ->
                                 if (currentTab != label) view.performHaptic(HapticType.LIGHT)
                                 currentTab = label
@@ -2220,7 +2347,7 @@ fun FolderListScreen(
                                     }
                                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     clipboard.setPrimaryClip(ClipData.newPlainText("Video Details", allDetails))
-                                    Toast.makeText(context, "Video details copied", Toast.LENGTH_SHORT).show()
+                                    AppToast.show(context, "Video details copied")
                                 },
                                 modifier = Modifier.size(36.dp)
                             ) {
@@ -2242,7 +2369,7 @@ fun FolderListScreen(
                                 onCopy = {
                                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     clipboard.setPrimaryClip(ClipData.newPlainText("File Location", info.path))
-                                    Toast.makeText(context, "Location copied", Toast.LENGTH_SHORT).show()
+                                    AppToast.show(context, "Location copied")
                                 }
                             )
                         }
@@ -2394,82 +2521,24 @@ internal fun CanvasBg() {
     val glowStrength = remember(glowVersion) { appPreferences.getAmbientGlowStrength() }
     val glowSpread = remember(glowVersion) { appPreferences.getAmbientGlowSpread() }
     val glowSaturation = remember(glowVersion) { appPreferences.getAmbientGlowSaturation() }
-    val satBlue = remember(c.accentBlue, glowSaturation) { c.accentBlue.adjustSaturation(glowSaturation) }
-    val satGreen = remember(c.accentGreen, glowSaturation) { c.accentGreen.adjustSaturation(glowSaturation) }
-
-    // Enhanced vivid core & falloff for all 3 modes
-    val coreAlpha = when {
-        c.isMatte && c.isDark -> 0f
-        c.isDark && c.baseBackground == Color(0xFF000000) -> 0.70f * glowStrength // Amplified OLED Black rich vibrant halo
-        c.isDark -> 0.55f * glowStrength                                          // Dark Grey Comfort
-        else -> 0.45f * glowStrength                                              // Clean Light
-    }.coerceIn(0f, 0.98f)
-    val midAlpha = (coreAlpha * 0.60f).coerceIn(0f, 0.85f)
-    val edgeAlpha = (coreAlpha * 0.28f).coerceIn(0f, 0.45f)
-    val secAlpha = (coreAlpha * 0.48f).coerceIn(0f, 0.65f)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(c.baseBackground)
             .drawBehind {
-                if (!c.isDark) {
-                    // Pristine iOS Canvas: Rich, vivid dual-tone ambient accent glow just like dark/black theme
-                    if (glowStrength > 0.05f) {
-                        val isPureWhite = c.accentBlue == Color(0xFF0F172A)
-                        val lightPrimaryGlow = if (isPureWhite) Color(0xFFCBD5E1) else satBlue
-                        val lightSecondaryGlow = if (isPureWhite) Color(0xFFE2E8F0) else satGreen
-
-                        // Top-Center Primary Ambient Accent Halo
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    lightPrimaryGlow.copy(alpha = (0.24f * glowStrength).coerceIn(0f, 0.40f)),
-                                    lightPrimaryGlow.copy(alpha = (0.13f * glowStrength).coerceIn(0f, 0.25f)),
-                                    lightPrimaryGlow.copy(alpha = (0.04f * glowStrength).coerceIn(0f, 0.10f)),
-                                    Color.Transparent
-                                ),
-                                center = Offset(size.width * 0.5f, size.height * 0.22f),
-                                radius = size.width * (1.15f * glowSpread).coerceIn(0.5f, 3.8f)
-                            )
-                        )
-
-                        // Bottom-Right Secondary Accent Ambient Glow
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    lightSecondaryGlow.copy(alpha = (0.18f * glowStrength).coerceIn(0f, 0.30f)),
-                                    Color.Transparent
-                                ),
-                                center = Offset(size.width * 0.88f, size.height * 0.72f),
-                                radius = size.width * (0.95f * glowSpread).coerceIn(0.4f, 3.2f)
-                            )
-                        )
-                    }
-                } else if (coreAlpha > 0.01f) {
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                satBlue.copy(alpha = coreAlpha),
-                                satBlue.copy(alpha = midAlpha),
-                                satBlue.copy(alpha = edgeAlpha),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.5f, size.height * 0.25f),
-                            radius = size.width * (1.10f * glowSpread).coerceIn(0.5f, 3.8f)
-                        )
-                    )
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                satGreen.copy(alpha = secAlpha),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.85f, size.height * 0.75f),
-                            radius = size.width * (0.95f * glowSpread).coerceIn(0.4f, 3.2f)
-                        )
-                    )
-                }
+                drawAmbientBackdropGlow(
+                    isDark = c.isDark,
+                    isMatte = c.isMatte,
+                    baseBackground = c.baseBackground,
+                    accentPrimary = c.accentBlue,
+                    accentSecondary = c.accentGreen,
+                    glowStrength = glowStrength,
+                    glowSpread = glowSpread,
+                    glowSaturation = glowSaturation,
+                    secondaryCenterXFraction = 0.88f,
+                    secondaryCenterYFraction = 0.72f
+                )
             }
     )
 }
@@ -2605,6 +2674,13 @@ private fun ContinueWatchingCard(
 ) {
     val c = LocalAppColors.current
     val context = LocalContext.current
+    val adaptive = rememberAdaptiveLayout()
+    val cardWidth = adaptive.carouselCardWidth(narrow = 152.dp, standard = 172.dp, tablet = 204.dp)
+    val cardHeight = when {
+        adaptive.isCompactNarrow -> 98.dp
+        adaptive.isTablet -> 126.dp
+        else -> 110.dp
+    }
     val progress = appPreferences.getVideoProgress(video.uri.toString())
     val dur = if (video.duration > 0L) video.duration else appPreferences.getVideoDuration(video.uri.toString())
     val ratio = if (dur > 0L) (progress.toFloat() / dur).coerceIn(0f, 1f) else 0f
@@ -2617,8 +2693,8 @@ private fun ContinueWatchingCard(
 
     Box(
         modifier = Modifier
-            .width(172.dp)
-            .height(110.dp)
+            .width(cardWidth)
+            .height(cardHeight)
             .then(if (c.isMatte) Modifier else Modifier.shadow(
                 elevation = 8.dp,
                 shape = RoundedCornerShape(cornerRadius),
@@ -2790,6 +2866,13 @@ private fun RecentlyAddedVideoCard(
 ) {
     val c = LocalAppColors.current
     val context = LocalContext.current
+    val adaptive = rememberAdaptiveLayout()
+    val cardWidth = adaptive.carouselCardWidth(narrow = 160.dp, standard = 184.dp, tablet = 216.dp)
+    val cardHeight = when {
+        adaptive.isCompactNarrow -> 104.dp
+        adaptive.isTablet -> 134.dp
+        else -> 118.dp
+    }
     val progress = appPreferences.getVideoProgress(video.uri.toString())
     val cornerRadius = when (appPreferences.getUiCornerStyle()) {
         "SLEEK" -> 14.dp
@@ -2799,8 +2882,8 @@ private fun RecentlyAddedVideoCard(
 
     Box(
         modifier = Modifier
-            .width(184.dp)
-            .height(118.dp)
+            .width(cardWidth)
+            .height(cardHeight)
             .then(if (c.isMatte) Modifier else Modifier.shadow(
                 elevation = 8.dp,
                 shape = RoundedCornerShape(cornerRadius),
@@ -2909,17 +2992,17 @@ private fun RecentlyAddedVideoCard(
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// FOLDER ITEM (enhanced with thumbnail + path)
+// FOLDER ITEM (3D sculpted card + stacked 3D folder thumbnail)
 // ═══════════════════════════════════════════════════════════════════════════════
 @Composable
 fun FolderItem(
     folder: VideoFolder,
     isPinned: Boolean = false,
     onClick: () -> Unit,
-    onLongPress: () -> Unit = {}
+    onLongPress: () -> Unit = {},
+    horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp
 ) {
     val c = LocalAppColors.current
-    val themeCtrl = LocalThemeController.current
     val isAllVideos = folder.id == "all_videos"
     val isFavorites = folder.id == "favorites"
     val isHistory = isAllVideos || isFavorites || folder.id == "last_played" || folder.id == "recently_added" || folder.id == "continue_watching"
@@ -2945,34 +3028,46 @@ fun FolderItem(
             else -> "Internal storage"
         }
     }
-    val subtitleText = buildString {
-        if (cleanLocation.isNotEmpty() && !isHistory) {
-            append(cleanLocation)
-            append(" · ")
+    val subtitleText = remember(cleanLocation, isHistory, totalFolderSize) {
+        buildString {
+            if (cleanLocation.isNotEmpty() && !isHistory) {
+                append(cleanLocation)
+                append(" · ")
+            }
+            append(formatSize(totalFolderSize))
         }
-        append(formatSize(totalFolderSize))
     }
 
     val appPreferences = remember(context) { AppPreferences(context) }
-    val cornerRadius = when (appPreferences.getUiCornerStyle()) {
+    val progressRev = appPreferences.lastProgressUpdate.longValue
+    val cornerRadius = when (remember(progressRev) { appPreferences.getUiCornerStyle() }) {
         "SLEEK" -> 16.dp
         "EXTRA" -> 28.dp
         else -> 22.dp
+    }
+    val folderAccent = when {
+        isFavorites -> Color(0xFFFF2A6D)
+        isAllVideos || isHistory -> c.accentBlue
+        else -> c.accentBlue
     }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 2.5.dp)
-            .then(if (c.isMatte) Modifier else Modifier.shadow(
-                elevation = if (!c.isDark) 2.dp else 6.dp,
-                shape = RoundedCornerShape(cornerRadius),
-                ambientColor = c.cardShadowColor,
-                spotColor = c.cardShadowColor
-            ))
+            .padding(horizontal = horizontalPadding, vertical = 4.dp)
+            .then(
+                if (c.isMatte) Modifier
+                else Modifier.shadow(
+                    elevation = if (!c.isDark) 5.dp else 10.dp,
+                    shape = RoundedCornerShape(cornerRadius),
+                    ambientColor = if (c.isDark) Color.Black.copy(alpha = 0.72f) else c.cardShadowColor,
+                    spotColor = if (c.isDark) Color.Black.copy(alpha = 0.85f) else c.cardShadowColor
+                )
+            )
             .clip(RoundedCornerShape(cornerRadius))
             .liquidFolderGlass(cornerRadius)
-            .combinedClickable(
+            .bounceClick(
+                scaleDown = 0.982f,
                 onLongClick = onLongPress,
                 onClick = onClick
             )
@@ -2980,69 +3075,166 @@ fun FolderItem(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 8.dp),
+                .padding(horizontal = 14.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Folder icon / thumbnail
+            // 3D Stacked Folder Miniature (rear folder ear + backplate + front beveled glass tile)
             Box(
-                modifier = Modifier
-                    .size(46.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (!c.isDark) Color(0xFFF1F5F9) else c.cardBgElevated)
-                    .border(
-                        width = 0.8.dp,
-                        brush = SolidColor(if (!c.isDark) Color(0xFFE2E8F0) else c.glassBorder),
-                        shape = RoundedCornerShape(12.dp)
-                    ),
-                contentAlignment = Alignment.Center
+                modifier = Modifier.size(width = 52.dp, height = 50.dp),
+                contentAlignment = Alignment.BottomCenter
             ) {
-                if (isAllVideos) {
-                    Icon(
-                        Icons.Rounded.VideoLibrary,
-                        contentDescription = null,
-                        tint = if (!c.isDark) Color(0xFF007AFF) else c.accentBlue,
-                        modifier = Modifier.size(24.dp)
-                    )
-                } else if (isFavorites) {
-                    Icon(
-                        Icons.Rounded.Favorite,
-                        contentDescription = null,
-                        tint = Color(0xFFFF2A6D),
-                        modifier = Modifier.size(24.dp)
-                    )
-                } else if (firstVideo != null && !isHistory) {
-                    AsyncImage(
-                        model = remember(firstVideo.uri) { buildVideoThumbnailRequest(context, firstVideo.uri, firstVideo.duration) },
-                        contentDescription = null, contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp))
-                    )
-                } else {
-                    Icon(
-                        if (isHistory) Icons.Rounded.History else Icons.Rounded.Folder,
-                        contentDescription = null,
-                        tint = if (isHistory) c.accentBlue else c.textSecondary,
-                        modifier = Modifier.size(24.dp)
+                // Rear 3D folder tab ear (top-left)
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 3.dp)
+                        .width(22.dp)
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp))
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    folderAccent.copy(alpha = if (c.isDark) 0.55f else 0.42f),
+                                    folderAccent.copy(alpha = if (c.isDark) 0.28f else 0.20f)
+                                )
+                            )
+                        )
+                        .border(
+                            0.8.dp,
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color.White.copy(alpha = if (c.isDark) 0.35f else 0.8f),
+                                    Color.Transparent
+                                )
+                            ),
+                            RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp)
+                        )
+                )
+                // Rear depth backplate
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 3.dp, start = 2.dp, end = 2.dp)
+                        .fillMaxWidth()
+                        .height(43.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(
+                            if (c.isDark) Color(0xFF1A2030) else Color(0xFFE2E8F0)
+                        )
+                        .border(
+                            0.8.dp,
+                            folderAccent.copy(alpha = if (c.isDark) 0.38f else 0.32f),
+                            RoundedCornerShape(11.dp)
+                        )
+                )
+                // Front 3D folder face (thumbnail or sculpted icon)
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(43.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (!c.isDark) {
+                                Brush.verticalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFEFF4FB)))
+                            } else {
+                                Brush.verticalGradient(listOf(Color(0xFF282E40), Color(0xFF171A26)))
+                            }
+                        )
+                        .border(
+                            width = 1.2.dp,
+                            brush = Brush.verticalGradient(
+                                listOf(
+                                    Color.White.copy(alpha = if (c.isDark) 0.36f else 0.95f),
+                                    c.glassBorder,
+                                    Color.Black.copy(alpha = if (c.isDark) 0.55f else 0.14f)
+                                )
+                            ),
+                            shape = RoundedCornerShape(12.dp)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isAllVideos) {
+                        Icon(
+                            Icons.Rounded.VideoLibrary,
+                            contentDescription = null,
+                            tint = if (!c.isDark) Color(0xFF007AFF) else c.accentBlue,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    } else if (isFavorites) {
+                        Icon(
+                            Icons.Rounded.Favorite,
+                            contentDescription = null,
+                            tint = Color(0xFFFF2A6D),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    } else if (firstVideo != null && !isHistory) {
+                        AsyncImage(
+                            model = remember(firstVideo.uri) { buildVideoThumbnailRequest(context, firstVideo.uri, firstVideo.duration) },
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            if (isHistory) Icons.Rounded.History else Icons.Rounded.Folder,
+                            contentDescription = null,
+                            tint = if (isHistory) c.accentBlue else c.textSecondary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    // Top-left 3D glass sheen across front folder face
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .fillMaxHeight(0.38f)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color.White.copy(alpha = if (c.isDark) 0.18f else 0.35f),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
                     )
                 }
             }
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(13.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(folder.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(folder.name, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (subtitleText.isNotEmpty()) {
                     Text(subtitleText, fontSize = 11.sp, color = c.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             Spacer(Modifier.width(8.dp))
-            // Video count value (clean iOS slate typography)
-            Text(
-                text = folder.videos.size.toString(),
-                color = if (!c.isDark) Color(0xFF64748B) else c.textSecondary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(horizontal = 4.dp)
-            )
-            Spacer(Modifier.width(2.dp))
-            Icon(Icons.AutoMirrored.Rounded.ArrowForwardIos, contentDescription = null, tint = if (!c.isDark) Color(0xFFCBD5E1) else c.textSecondary.copy(alpha = 0.5f), modifier = Modifier.size(13.dp))
+            // Elevated 3D count pill
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (!c.isDark) Color(0xFFF1F5F9) else c.cardBgElevated)
+                    .border(
+                        0.8.dp,
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = if (c.isDark) 0.18f else 0.9f),
+                                c.glassBorder
+                            )
+                        ),
+                        RoundedCornerShape(10.dp)
+                    )
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = folder.videos.size.toString(),
+                    color = if (!c.isDark) Color(0xFF475569) else c.textPrimary.copy(alpha = 0.85f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            Icon(Icons.AutoMirrored.Rounded.ArrowForwardIos, contentDescription = null, tint = if (!c.isDark) Color(0xFF94A3B8) else c.textSecondary.copy(alpha = 0.55f), modifier = Modifier.size(13.dp))
         }
 
         if (isPinned) {
@@ -3068,7 +3260,7 @@ fun FolderItem(
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// FOLDER GRID ITEM
+// FOLDER GRID ITEM (3D folder tab + beveled mosaic)
 // ═══════════════════════════════════════════════════════════════════════════════
 @Composable
 fun FolderGridItem(
@@ -3090,96 +3282,212 @@ fun FolderGridItem(
         "EXTRA" -> 26.dp
         else -> 20.dp
     }
+    val folderAccent = if (isFavorites) Color(0xFFFF2A6D) else c.accentBlue
 
-    Box(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
-            .then(if (c.isMatte) Modifier else Modifier.shadow(
-                elevation = 8.dp,
-                shape = RoundedCornerShape(gridCornerRadius),
-                ambientColor = c.cardShadowColor,
-                spotColor = c.cardShadowColor
-            ))
-            .clip(RoundedCornerShape(gridCornerRadius))
-            .liquidFolderGlass(gridCornerRadius)
-            .combinedClickable(onLongClick = onLongPress, onClick = onClick)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp)
+            .bounceClick(
+                scaleDown = 0.97f,
+                onLongClick = onLongPress,
+                onClick = onClick
+            )
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // 2x2 mosaic preview (or icon)
-            if (previewVideos.isNotEmpty() && !isHistory) {
-                Box(modifier = Modifier.fillMaxWidth().height(90.dp)) {
-                    Row(modifier = Modifier.fillMaxSize()) {
-                        Column(modifier = Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            previewVideos.getOrNull(0)?.let { video ->
-                                AsyncImage(
-                                    model = remember(video.uri) { buildVideoThumbnailRequest(context, video.uri, video.duration) },
-                                    contentDescription = null, contentScale = ContentScale.Crop,
-                                    modifier = Modifier.weight(1f).fillMaxWidth()
-                                )
+        // 3D Folder Ear Tab sitting cleanly atop the folder body
+        Box(
+            modifier = Modifier
+                .padding(start = 14.dp)
+                .width(56.dp)
+                .height(8.dp)
+                .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 10.dp))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            folderAccent.copy(alpha = if (c.isDark) 0.50f else 0.35f),
+                            c.cardBgElevated
+                        )
+                    )
+                )
+                .border(
+                    0.9.dp,
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = if (c.isDark) 0.32f else 0.90f),
+                            Color.Transparent
+                        )
+                    ),
+                    RoundedCornerShape(topStart = 8.dp, topEnd = 10.dp)
+                )
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (c.isMatte) Modifier
+                    else Modifier.shadow(
+                        elevation = if (!c.isDark) 6.dp else 11.dp,
+                        shape = RoundedCornerShape(gridCornerRadius),
+                        ambientColor = if (c.isDark) Color.Black.copy(alpha = 0.72f) else c.cardShadowColor,
+                        spotColor = if (c.isDark) Color.Black.copy(alpha = 0.85f) else c.cardShadowColor
+                    )
+                )
+                .clip(RoundedCornerShape(gridCornerRadius))
+                .liquidFolderGlass(gridCornerRadius)
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // 3D Bezeled 2x2 mosaic preview (or sculpted icon)
+                if (previewVideos.isNotEmpty() && !isHistory) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 7.dp, end = 7.dp, top = 7.dp)
+                            .height(92.dp)
+                            .clip(RoundedCornerShape((gridCornerRadius - 6.dp).coerceAtLeast(8.dp)))
+                            .border(
+                                1.dp,
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color.White.copy(alpha = if (c.isDark) 0.28f else 0.85f),
+                                        Color.Black.copy(alpha = if (c.isDark) 0.45f else 0.12f)
+                                    )
+                                ),
+                                RoundedCornerShape((gridCornerRadius - 6.dp).coerceAtLeast(8.dp))
+                            )
+                    ) {
+                        Row(modifier = Modifier.fillMaxSize()) {
+                            Column(modifier = Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                previewVideos.getOrNull(0)?.let { video ->
+                                    AsyncImage(
+                                        model = remember(video.uri) { buildVideoThumbnailRequest(context, video.uri, video.duration) },
+                                        contentDescription = null, contentScale = ContentScale.Crop,
+                                        modifier = Modifier.weight(1f).fillMaxWidth()
+                                    )
+                                }
+                                previewVideos.getOrNull(2)?.let { video ->
+                                    AsyncImage(
+                                        model = remember(video.uri) { buildVideoThumbnailRequest(context, video.uri, video.duration) },
+                                        contentDescription = null, contentScale = ContentScale.Crop,
+                                        modifier = Modifier.weight(1f).fillMaxWidth()
+                                    )
+                                }
                             }
-                            previewVideos.getOrNull(2)?.let { video ->
-                                AsyncImage(
-                                    model = remember(video.uri) { buildVideoThumbnailRequest(context, video.uri, video.duration) },
-                                    contentDescription = null, contentScale = ContentScale.Crop,
-                                    modifier = Modifier.weight(1f).fillMaxWidth()
-                                )
+                            Spacer(Modifier.width(2.dp))
+                            Column(modifier = Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                previewVideos.getOrNull(1)?.let { video ->
+                                    AsyncImage(
+                                        model = remember(video.uri) { buildVideoThumbnailRequest(context, video.uri, video.duration) },
+                                        contentDescription = null, contentScale = ContentScale.Crop,
+                                        modifier = Modifier.weight(1f).fillMaxWidth()
+                                    )
+                                }
+                                previewVideos.getOrNull(3)?.let { video ->
+                                    AsyncImage(
+                                        model = remember(video.uri) { buildVideoThumbnailRequest(context, video.uri, video.duration) },
+                                        contentDescription = null, contentScale = ContentScale.Crop,
+                                        modifier = Modifier.weight(1f).fillMaxWidth()
+                                    )
+                                }
                             }
                         }
-                        Spacer(Modifier.width(2.dp))
-                        Column(modifier = Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            previewVideos.getOrNull(1)?.let { video ->
-                                AsyncImage(
-                                    model = remember(video.uri) { buildVideoThumbnailRequest(context, video.uri, video.duration) },
-                                    contentDescription = null, contentScale = ContentScale.Crop,
-                                    modifier = Modifier.weight(1f).fillMaxWidth()
+                        // Top 3D glass sheen across mosaic
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .fillMaxHeight(0.32f)
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            Color.White.copy(alpha = if (c.isDark) 0.14f else 0.25f),
+                                            Color.Transparent
+                                        )
+                                    )
                                 )
-                            }
-                            previewVideos.getOrNull(3)?.let { video ->
-                                AsyncImage(
-                                    model = remember(video.uri) { buildVideoThumbnailRequest(context, video.uri, video.duration) },
-                                    contentDescription = null, contentScale = ContentScale.Crop,
-                                    modifier = Modifier.weight(1f).fillMaxWidth()
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 7.dp, end = 7.dp, top = 7.dp)
+                            .height(82.dp)
+                            .clip(RoundedCornerShape((gridCornerRadius - 6.dp).coerceAtLeast(8.dp)))
+                            .background(
+                                Brush.radialGradient(
+                                    listOf(
+                                        folderAccent.copy(alpha = if (c.isDark) 0.24f else 0.16f),
+                                        if (c.isDark) Color(0xFF141824) else Color(0xFFEFF4FB)
+                                    )
                                 )
-                            }
-                        }
+                            )
+                            .border(
+                                1.dp,
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color.White.copy(alpha = if (c.isDark) 0.28f else 0.9f),
+                                        c.glassBorder
+                                    )
+                                ),
+                                RoundedCornerShape((gridCornerRadius - 6.dp).coerceAtLeast(8.dp))
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            if (isAllVideos) Icons.Rounded.VideoLibrary
+                            else if (isFavorites) Icons.Rounded.Favorite
+                            else if (isHistory) Icons.Rounded.History
+                            else Icons.Rounded.Folder,
+                            contentDescription = null,
+                            tint = if (isFavorites) Color(0xFFFF2A6D) else if (isAllVideos || isHistory) c.accentBlue else c.textSecondary,
+                            modifier = Modifier.size(36.dp)
+                        )
                     }
                 }
-            } else {
-                Box(modifier = Modifier.fillMaxWidth().height(80.dp).background(c.accentBlue.copy(0.12f)), contentAlignment = Alignment.Center) {
-                    Icon(
-                        if (isAllVideos) Icons.Rounded.VideoLibrary
-                        else if (isFavorites) Icons.Rounded.Favorite
-                        else if (isHistory) Icons.Rounded.History
-                        else Icons.Rounded.Folder,
-                        contentDescription = null,
-                        tint = if (isFavorites) Color(0xFFFF2A6D) else if (isAllVideos || isHistory) c.accentBlue else c.textSecondary,
-                        modifier = Modifier.size(36.dp)
+                // Info row
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        folder.name,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
+                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(folderAccent.copy(alpha = if (c.isDark) 0.16f else 0.10f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text("${folder.videos.size}", fontSize = 11.sp, color = folderAccent, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
-            // Info row
-            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(folder.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                Text("${folder.videos.size}", fontSize = 12.sp, color = c.accentBlue, fontWeight = FontWeight.Bold)
-            }
-        }
 
-        if (isPinned) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(start = 7.dp, top = 7.dp)
-                    .size(18.dp)
-                    .clip(CircleShape)
-                    .background(c.cardBgElevated)
-                    .border(0.8.dp, c.glassBorder, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Rounded.PushPin,
-                    contentDescription = "Pinned",
-                    tint = c.accentBlue,
-                    modifier = Modifier.size(10.dp).rotate(-35f)
-                )
+            if (isPinned) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 10.dp, top = 10.dp)
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(c.cardBgElevated)
+                        .border(0.8.dp, c.glassBorder, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Rounded.PushPin,
+                        contentDescription = "Pinned",
+                        tint = c.accentBlue,
+                        modifier = Modifier.size(10.dp).rotate(-35f)
+                    )
+                }
             }
         }
     }
@@ -3261,13 +3569,18 @@ fun VideoListItem(
 ) {
     val c = LocalAppColors.current
     val context = LocalContext.current
-    val appPreferences = remember { AppPreferences(context) }
-    val progress = appPreferences.getVideoProgress(video.uri.toString())
-    val cornerRadius = when (appPreferences.getUiCornerStyle()) {
+    val appPreferences = remember(context) { AppPreferences(context) }
+    val progressRev = appPreferences.lastProgressUpdate.longValue
+    val progress = remember(video.uri, progressRev) { appPreferences.getVideoProgress(video.uri.toString()) }
+    val cornerRadius = when (remember(progressRev) { appPreferences.getUiCornerStyle() }) {
         "SLEEK" -> 14.dp
         "EXTRA" -> 26.dp
         else -> 18.dp
     }
+    val latestOnClick by rememberUpdatedState(onClick)
+    val latestOnLongPress by rememberUpdatedState(onLongPress)
+    val displayTitle = remember(video.title) { video.title.substringBeforeLast(".") }
+    val formattedDuration = remember(video.duration) { formatTime(video.duration) }
 
     Column(
         modifier = Modifier
@@ -3299,7 +3612,7 @@ fun VideoListItem(
                 shape = RoundedCornerShape(cornerRadius)
             )
             .pointerInput(Unit) {
-                detectTapGestures(onTap = { onClick() }, onLongPress = { onLongPress() })
+                detectTapGestures(onTap = { latestOnClick() }, onLongPress = { latestOnLongPress() })
             }
     ) {
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -3307,7 +3620,6 @@ fun VideoListItem(
             AnimatedVisibility(visible = inSelectionMode) {
                 Box(
                     modifier = Modifier.size(24.dp)
-                        .shadow(4.dp, CircleShape, ambientColor = if (isSelected) c.accentBlue else Color.Black.copy(0.5f))
                         .clip(CircleShape)
                         .background(if (isSelected) c.accentBlue else c.cardBg)
                         .border(1.5.dp, if (isSelected) Color.White else c.glassBorder, CircleShape),
@@ -3322,13 +3634,12 @@ fun VideoListItem(
                 modifier = Modifier
                     .width(116.dp)
                     .height(72.dp)
-                    .shadow(4.dp, RoundedCornerShape(12.dp), ambientColor = Color.Black.copy(0.65f))
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color(0xFF282A36))
                     .border(1.2.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
             ) {
                 AsyncImage(
-                    model = remember(video.uri) { buildVideoThumbnailRequest(context, video.uri, video.duration) },
+                    model = remember(video.uri, video.duration) { buildVideoThumbnailRequest(context, video.uri, video.duration) },
                     contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
                 )
                 // Duration text at bottom right of thumbnail (clean translucent pill badge, no text border)
@@ -3340,7 +3651,7 @@ fun VideoListItem(
                         .padding(horizontal = 4.dp, vertical = 1.5.dp)
                 ) {
                     Text(
-                        text = formatTime(video.duration),
+                        text = formattedDuration,
                         color = Color.White,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -3356,7 +3667,7 @@ fun VideoListItem(
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(video.title.substringBeforeLast("."), fontSize = 15.sp, color = c.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(displayTitle, fontSize = 15.sp, color = c.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             if (!inSelectionMode) {
                 IconButton(onClick = onFavoriteToggle) {
@@ -3379,16 +3690,20 @@ private fun lerpFloat(start: Float, stop: Float, fraction: Float): Float =
     start + (stop - start) * fraction
 
 @Composable
-private fun HomeSwitchNavPill(
+internal fun HomeSwitchNavPill(
     currentTab: String,
     pagerState: androidx.compose.foundation.pager.PagerState,
     isProgrammaticScroll: Boolean = false,
+    isCompactNarrow: Boolean = false,
     showMusicRedDot: Boolean = false,
+    onPillSlideChanged: (Boolean, Float) -> Unit = { _, _ -> },
     onSelectTab: (String) -> Unit
 ) {
     val c = LocalAppColors.current
     val density = LocalDensity.current
+    val view = LocalView.current
     val textMeasurer = rememberTextMeasurer()
+    val coroutineScope = rememberCoroutineScope()
     val currentTabState by rememberUpdatedState(currentTab)
 
     val tabs = remember {
@@ -3400,21 +3715,21 @@ private fun HomeSwitchNavPill(
     }
 
     val baseTextStyle = LocalTextStyle.current
-    val labelStyle = remember(baseTextStyle) {
+    val labelStyle = remember(baseTextStyle, isCompactNarrow) {
         baseTextStyle.merge(
             TextStyle(
-                fontSize = 14.sp,
+                fontSize = if (isCompactNarrow) 13.sp else 14.sp,
                 fontWeight = FontWeight.Bold
             )
         )
     }
-    val iconSize = 19.dp
-    val iconLabelGap = 6.dp
-    val collapsedWidth = 48.dp
-    val itemHeight = 44.dp
+    val iconSize = if (isCompactNarrow) 18.dp else 19.dp
+    val iconLabelGap = if (isCompactNarrow) 5.dp else 6.dp
+    val collapsedWidth = if (isCompactNarrow) 44.dp else 48.dp
+    val itemHeight = if (isCompactNarrow) 42.dp else 44.dp
     val gapDp = 4.dp
     val trackPadding = 5.dp
-    val activeHorizontalPadding = 16.dp
+    val activeHorizontalPadding = if (isCompactNarrow) 13.dp else 16.dp
 
     val labelWidthsPx = remember(labelStyle, density.density, density.fontScale) {
         tabs.map { tab ->
@@ -3426,12 +3741,12 @@ private fun HomeSwitchNavPill(
     val iconSizePx = with(density) { iconSize.toPx() }
     val iconLabelGapPx = with(density) { iconLabelGap.toPx() }
     val activeHorizontalPaddingPx = with(density) { activeHorizontalPadding.toPx() }
-    val minExpandedWidthPx = with(density) { 104.dp.toPx() }
+    val minExpandedWidthPx = with(density) { (if (isCompactNarrow) 96.dp else 104.dp).toPx() }
     val gapPx = with(density) { gapDp.toPx() }
     val trackPaddingPx = with(density) { trackPadding.toPx() }
 
     // Fixed uniform expanded width guarantees zero outer pill resizing / shadow re-rasterization across tabs.
-    val uniformExpandedWidthPx = remember(labelWidthsPx, density.density, density.fontScale) {
+    val uniformExpandedWidthPx = remember(labelWidthsPx, density.density, density.fontScale, isCompactNarrow) {
         val widestLabel = labelWidthsPx.maxOrNull() ?: 0f
         (activeHorizontalPaddingPx * 2f + iconSizePx + iconLabelGapPx + widestLabel)
             .coerceAtLeast(minExpandedWidthPx)
@@ -3443,26 +3758,16 @@ private fun HomeSwitchNavPill(
         with(density) { totalTrackWidthPx.toDp() }
     }
 
+    val initialSelectedIndex = remember { tabs.indexOfFirst { it.label == currentTab }.coerceAtLeast(0) }
     val selectedIndex = remember(currentTab) {
         tabs.indexOfFirst { it.label == currentTab }.coerceAtLeast(0)
     }
 
-    // Smooth tap transition interpolates normalized weights from current visual state to target,
-    // so rapid taps or direct 0 <-> 2 jumps never flicker intermediate tabs or change pill total width.
-    var startTapWeights by remember { mutableStateOf(List(tabs.size) { if (it == selectedIndex) 1f else 0f }) }
-    val lastVisualWeights = remember { FloatArray(tabs.size) { if (it == selectedIndex) 1f else 0f } }
-    val tapProgress = remember { androidx.compose.animation.core.Animatable(1f) }
-    LaunchedEffect(selectedIndex) {
-        startTapWeights = lastVisualWeights.toList()
-        tapProgress.snapTo(0f)
-        tapProgress.animateTo(
-            targetValue = 1f,
-            animationSpec = androidx.compose.animation.core.tween(
-                durationMillis = 240,
-                easing = androidx.compose.animation.core.FastOutSlowInEasing
-            )
-        )
+    // Per-tab focus Animatables eliminate the 1-frame snap before LaunchedEffect runs and handle rapid reversals smoothly.
+    val focusAnimatables = remember {
+        List(tabs.size) { index -> Animatable(if (index == initialSelectedIndex) 1f else 0f) }
     }
+    var isDraggingPill by remember { mutableStateOf(false) }
 
     val pagerProgress by remember {
         derivedStateOf {
@@ -3470,18 +3775,42 @@ private fun HomeSwitchNavPill(
                 .coerceIn(0f, (tabs.size - 1).toFloat())
         }
     }
-    val useTapVisuals = isProgrammaticScroll || tapProgress.isRunning || !pagerState.isScrollInProgress
+    val isManualPagerSwiping = !isDraggingPill && !isProgrammaticScroll && pagerState.isScrollInProgress
+
+    // Sync pill 1:1 while the user manually swipes the HorizontalPager body.
+    LaunchedEffect(isManualPagerSwiping) {
+        if (!isManualPagerSwiping) return@LaunchedEffect
+        androidx.compose.runtime.snapshotFlow { pagerProgress }
+            .collect { progress ->
+                tabs.indices.forEach { i ->
+                    val w = (1f - kotlin.math.abs(progress - i)).coerceIn(0f, 1f)
+                    focusAnimatables[i].snapTo(w)
+                }
+            }
+    }
+
+    // Smoothly settle focus weights on tab selection or after releasing a pill slide.
+    LaunchedEffect(selectedIndex, isDraggingPill, isManualPagerSwiping) {
+        if (isDraggingPill || isManualPagerSwiping) return@LaunchedEffect
+        // If a manual page swipe just finished, avoid snapping backward before settled currentTab updates.
+        if (!isProgrammaticScroll && pagerState.currentPage != selectedIndex) return@LaunchedEffect
+        kotlinx.coroutines.coroutineScope {
+            tabs.indices.forEach { i ->
+                val target = if (i == selectedIndex) 1f else 0f
+                if (kotlin.math.abs(focusAnimatables[i].value - target) > 0.001f) {
+                    launch {
+                        focusAnimatables[i].animateTo(
+                            targetValue = target,
+                            animationSpec = tween(durationMillis = 230, easing = FastOutSlowInEasing)
+                        )
+                    }
+                }
+            }
+        }
+    }
 
     val normalizedFocus = List(tabs.size) { index ->
-        if (useTapVisuals) {
-            val t = tapProgress.value
-            val targetWeight = if (index == selectedIndex) 1f else 0f
-            lerpFloat(startTapWeights[index], targetWeight, t).coerceIn(0f, 1f)
-        } else {
-            (1f - kotlin.math.abs(pagerProgress - index)).coerceIn(0f, 1f)
-        }
-    }.also { weights ->
-        weights.forEachIndexed { i, w -> lastVisualWeights[i] = w }
+        focusAnimatables[index].value.coerceIn(0f, 1f)
     }
 
     val activeIndicatorColor = c.accentBlue.copy(alpha = 1f)
@@ -3504,44 +3833,52 @@ private fun HomeSwitchNavPill(
 
     val currentTabStarts by rememberUpdatedState(tabStartsPx)
     val currentTabWidths by rememberUpdatedState(tabWidthsPx)
+    val latestSelectedIndex by rememberUpdatedState(selectedIndex)
+    val latestOnPillSlideChanged by rememberUpdatedState(onPillSlideChanged)
+    val latestOnSelectTab by rememberUpdatedState(onSelectTab)
 
+    val maxIndicatorLeftPx = (totalTrackWidthPx - uniformExpandedWidthPx).coerceAtLeast(0f)
     val indicatorLeftPx = tabStartsPx.indices.sumOf { i ->
         (tabStartsPx[i] * normalizedFocus[i]).toDouble()
-    }.toFloat()
+    }.toFloat().coerceIn(0f, maxIndicatorLeftPx)
     val indicatorWidthPx = uniformExpandedWidthPx.coerceAtLeast(collapsedWidthPx)
 
-    val containerBg = if (c.isMatte) {
-        SolidColor(c.cardBgElevated.copy(alpha = 1f))
-    } else if (c.isDark) {
-        Brush.verticalGradient(
-            listOf(
-                Color(0xFF1A1D25),
-                Color(0xFF111319)
+    val containerBg = remember(c) {
+        if (c.isMatte) {
+            SolidColor(c.cardBgElevated.copy(alpha = 1f))
+        } else if (c.isDark) {
+            Brush.verticalGradient(
+                listOf(
+                    Color(0xFF1A1D25),
+                    Color(0xFF111319)
+                )
             )
-        )
-    } else {
-        Brush.verticalGradient(
-            listOf(
-                Color.White,
-                Color(0xFFF1F5F9)
+        } else {
+            Brush.verticalGradient(
+                listOf(
+                    Color.White,
+                    Color(0xFFF1F5F9)
+                )
             )
-        )
+        }
     }
 
-    val containerBorder = if (c.isDark) {
-        Brush.verticalGradient(
-            listOf(
-                Color.White.copy(alpha = 0.16f),
-                Color.White.copy(alpha = 0.05f)
+    val containerBorder = remember(c) {
+        if (c.isDark) {
+            Brush.verticalGradient(
+                listOf(
+                    Color.White.copy(alpha = 0.16f),
+                    Color.White.copy(alpha = 0.05f)
+                )
             )
-        )
-    } else {
-        Brush.verticalGradient(
-            listOf(
-                Color.White,
-                c.glassBorder
+        } else {
+            Brush.verticalGradient(
+                listOf(
+                    Color.White,
+                    c.glassBorder
+                )
             )
-        )
+        }
     }
 
     Box(
@@ -3563,33 +3900,74 @@ private fun HomeSwitchNavPill(
             .clip(CircleShape)
             .background(containerBg)
             .border(0.9.dp, containerBorder, CircleShape)
-            .pointerInput(Unit) {
+            .pointerInput(tabs.size, collapsedWidthPx, gapPx, trackPaddingPx) {
                 val touchSlopPx = viewConfiguration.touchSlop
+                val slotStepPx = (collapsedWidthPx + gapPx).coerceAtLeast(1f)
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val startX = down.position.x
-                    var isSliding = false
-                    var lastEmittedTab = currentTabState
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id }
-                        if (change == null || !change.pressed) break
-                        val currentX = change.position.x
-                        if (!isSliding && kotlin.math.abs(currentX - startX) > touchSlopPx) {
-                            isSliding = true
+                    val downLocalX = startX - trackPaddingPx
+                    val startsSnapshot = currentTabStarts
+                    val widthsSnapshot = currentTabWidths
+                    val downSlot = startsSnapshot.indices.minByOrNull { idx ->
+                        val start = startsSnapshot[idx]
+                        val end = start + widthsSnapshot[idx]
+                        when {
+                            downLocalX < start -> start - downLocalX
+                            downLocalX > end -> downLocalX - end
+                            else -> 0f
                         }
-                        if (isSliding) {
-                            change.consume()
-                            val localX = currentX - trackPaddingPx
-                            val targetIndex = currentTabStarts.indices.minByOrNull { idx ->
-                                val center = currentTabStarts[idx] + currentTabWidths[idx] * 0.5f
-                                kotlin.math.abs(localX - center)
-                            } ?: 0
-                            val targetTab = tabs.getOrNull(targetIndex)?.label ?: lastEmittedTab
-                            if (targetTab != lastEmittedTab) {
-                                lastEmittedTab = targetTab
-                                onSelectTab(targetTab)
+                    } ?: latestSelectedIndex
+                    val currentVisualProgress = focusAnimatables.indices
+                        .sumOf { (it * focusAnimatables[it].value).toDouble() }
+                        .toFloat()
+                        .coerceIn(0f, (tabs.size - 1).toFloat())
+                    val dragBaseProgress = if (downSlot == latestSelectedIndex) currentVisualProgress else downSlot.toFloat()
+
+                    var isSliding = false
+                    var latestProgress = currentVisualProgress
+                    var lastHapticSlot = kotlin.math.round(currentVisualProgress).toInt().coerceIn(0, tabs.lastIndex)
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                            if (change == null || !change.pressed) {
+                                if (isSliding) change?.consume()
+                                break
                             }
+                            val currentX = change.position.x
+                            val dx = currentX - startX
+                            if (!isSliding && kotlin.math.abs(dx) > touchSlopPx) {
+                                isSliding = true
+                                isDraggingPill = true
+                            }
+                            if (isSliding) {
+                                change.consume()
+                                val nextProgress = (dragBaseProgress + dx / slotStepPx)
+                                    .coerceIn(0f, (tabs.size - 1).toFloat())
+                                latestProgress = nextProgress
+                                val crossedSlot = kotlin.math.round(nextProgress).toInt().coerceIn(0, tabs.lastIndex)
+                                if (crossedSlot != lastHapticSlot) {
+                                    lastHapticSlot = crossedSlot
+                                    view.performHaptic(HapticType.TICK)
+                                }
+                                latestOnPillSlideChanged(true, nextProgress)
+                                coroutineScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                                    tabs.indices.forEach { i ->
+                                        val w = (1f - kotlin.math.abs(nextProgress - i)).coerceIn(0f, 1f)
+                                        focusAnimatables[i].snapTo(w)
+                                    }
+                                }
+                            }
+                        }
+                    } finally {
+                        if (isSliding) {
+                            val finalIdx = kotlin.math.round(latestProgress).toInt().coerceIn(0, tabs.lastIndex)
+                            val finalTab = tabs[finalIdx].label
+                            isDraggingPill = false
+                            latestOnPillSlideChanged(false, finalIdx.toFloat())
+                            latestOnSelectTab(finalTab)
                         }
                     }
                 }
@@ -3649,7 +4027,7 @@ private fun HomeSwitchNavPill(
                             .width(with(density) { tabWidthsPx[index].toDp() })
                             .height(itemHeight)
                             .clip(CircleShape)
-                            .holdActionHint {
+                            .holdActionHint(enabled = !isDraggingPill) {
                                 val action = when (tab.label) {
                                     "MYCinema" -> "Explore Movies & Shows"
                                     "Video" -> "Browse Device Video Library"
@@ -3720,6 +4098,7 @@ private fun FloatingMusicMiniPlayer(
     onOpenMusic: () -> Unit
 ) {
     val view = androidx.compose.ui.platform.LocalView.current
+    val adaptive = rememberAdaptiveLayout()
     val isMusicPlaying by remember { MusicService.isMusicPlaying }
     val nowPlayingTitle by remember { MusicService.nowPlayingTitle }
     val nowPlayingArtist by remember { MusicService.nowPlayingArtist }
@@ -3740,28 +4119,31 @@ private fun FloatingMusicMiniPlayer(
             ),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp)
+            .padding(horizontal = adaptive.horizontalGutter)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 10.dp)
+                .padding(bottom = 10.dp),
+            contentAlignment = Alignment.Center
         ) {
-            MusicMiniPlayerPill(
-                title = nowPlayingTitle,
-                artist = nowPlayingArtist,
-                artUri = nowPlayingArtUri,
-                isPlaying = isMusicPlaying,
-                onPlayPause = { MusicService.togglePlayPause() },
-                onNext = { MusicService.playNext() },
-                onPrev = { MusicService.playPrevious() },
-                onClose = {
-                    MusicService.stopAndDismiss()
-                },
-                onClick = {
-                    onOpenMusic()
-                }
-            )
+            Box(modifier = Modifier.widthIn(max = adaptive.miniPlayerMaxWidth).fillMaxWidth()) {
+                MusicMiniPlayerPill(
+                    title = nowPlayingTitle,
+                    artist = nowPlayingArtist,
+                    artUri = nowPlayingArtUri,
+                    isPlaying = isMusicPlaying,
+                    onPlayPause = { MusicService.togglePlayPause() },
+                    onNext = { MusicService.playNext() },
+                    onPrev = { MusicService.playPrevious() },
+                    onClose = {
+                        MusicService.stopAndDismiss()
+                    },
+                    onClick = {
+                        onOpenMusic()
+                    }
+                )
+            }
         }
     }
 }
@@ -3812,9 +4194,13 @@ private fun ThemeSelectionDialog(
     val c = LocalAppColors.current
     Dialog(onDismissRequest = onDismiss) {
         Column(
-            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 560.dp)
+                .clip(RoundedCornerShape(24.dp))
                 .background(if (!c.isDark) Color.White else c.dropdownBg)
                 .border(1.dp, if (!c.isDark) Color(0xFFE2E8F0) else c.glassBorder, RoundedCornerShape(24.dp))
+                .verticalScroll(rememberScrollState())
                 .padding(20.dp)
         ) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

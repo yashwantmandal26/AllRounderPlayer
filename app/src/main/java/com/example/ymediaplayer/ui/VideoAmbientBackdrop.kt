@@ -19,8 +19,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -189,6 +189,7 @@ internal fun VideoAmbientBackdrop(
 
     val playing = rememberUpdatedState(isPlaying)
     val saveBattery = rememberUpdatedState(batterySaver)
+    val spreadState = rememberUpdatedState(spread)
     val workerThread = remember { HandlerThread("AmbientCapture").apply { start() } }
     val bgHandler = remember(workerThread) { Handler(workerThread.looper) }
     DisposableEffect(workerThread) {
@@ -200,6 +201,13 @@ internal fun VideoAmbientBackdrop(
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var lastPosition = Long.MIN_VALUE
             var reusableBitmap: Bitmap? = null
+            var frameBitmapA: Bitmap? = null
+            var frameBitmapB: Bitmap? = null
+            var imageBitmapA: ImageBitmap? = null
+            var imageBitmapB: ImageBitmap? = null
+            var useSlotA = true
+            var allocatedW = 0
+            var allocatedH = 0
             var smoothedPixels: IntArray? = null
             var sampledPixels = IntArray(0)
 
@@ -235,8 +243,17 @@ internal fun VideoAmbientBackdrop(
                     max(12, (maxDim * (vw.toFloat() / vh)).roundToInt()) to maxDim
                 }
 
-                if (reusableBitmap == null || reusableBitmap.width != sampleW || reusableBitmap.height != sampleH) {
+                if (reusableBitmap == null || allocatedW != sampleW || allocatedH != sampleH) {
+                    allocatedW = sampleW
+                    allocatedH = sampleH
                     reusableBitmap = Bitmap.createBitmap(sampleW, sampleH, Bitmap.Config.ARGB_8888)
+                    val bA = Bitmap.createBitmap(sampleW, sampleH, Bitmap.Config.ARGB_8888)
+                    val bB = Bitmap.createBitmap(sampleW, sampleH, Bitmap.Config.ARGB_8888)
+                    frameBitmapA = bA
+                    frameBitmapB = bB
+                    imageBitmapA = bA.asImageBitmap()
+                    imageBitmapB = bB.asImageBitmap()
+                    useSlotA = true
                     smoothedPixels = null
                     sampledPixels = IntArray(sampleW * sampleH)
                 }
@@ -259,7 +276,10 @@ internal fun VideoAmbientBackdrop(
 
                 if (isActive && captured) {
                     val prevSmoothed = smoothedPixels
-                    val (updatedSmoothed, nextImage) = withContext(Dispatchers.Default) {
+                    val destBmp = if (useSlotA) frameBitmapA else frameBitmapB
+                    val destImg = if (useSlotA) imageBitmapA else imageBitmapB
+                    val blurPasses = (2 + (spreadState.value.coerceIn(0.1f, 1.5f) * 2f).roundToInt()).coerceIn(2, 5)
+                    val updatedSmoothed = withContext(Dispatchers.Default) {
                         target.getPixels(sampledPixels, 0, sampleW, 0, 0, sampleW, sampleH)
                         val smoothed = VideoAmbientMath.smoothAmbientPixels(
                             previous = prevSmoothed,
@@ -269,28 +289,29 @@ internal fun VideoAmbientBackdrop(
                             pixels = smoothed,
                             width = sampleW,
                             height = sampleH,
-                            passes = 2
+                            passes = blurPasses
                         )
-                        val frameBitmap = Bitmap.createBitmap(sampleW, sampleH, Bitmap.Config.ARGB_8888)
-                        frameBitmap.setPixels(blurredPixels, 0, sampleW, 0, 0, sampleW, sampleH)
-                        smoothed to frameBitmap.asImageBitmap()
+                        destBmp?.setPixels(blurredPixels, 0, sampleW, 0, 0, sampleW, sampleH)
+                        smoothed
                     }
                     smoothedPixels = updatedSmoothed
+                    useSlotA = !useSlotA
 
-                    if (currentFrame.value == null) {
-                        currentFrame.value = nextImage
-                        crossfadeAlpha.snapTo(1f)
-                    } else {
-                        val oldFrame = currentFrame.value
-                        previousFrame.value = oldFrame
-                        crossfadeAlpha.snapTo(0f)
-                        currentFrame.value = nextImage
+                    if (destImg != null) {
+                        if (currentFrame.value == null) {
+                            currentFrame.value = destImg
+                            crossfadeAlpha.snapTo(1f)
+                        } else {
+                            previousFrame.value = currentFrame.value
+                            crossfadeAlpha.snapTo(0f)
+                            currentFrame.value = destImg
 
-                        val fadeDuration = if (saveBattery.value) BATTERY_SAVER_FADE_MS else ACTIVE_FADE_MS
-                        crossfadeAlpha.animateTo(
-                            targetValue = 1f,
-                            animationSpec = tween(durationMillis = fadeDuration, easing = LinearEasing)
-                        )
+                            val fadeDuration = if (saveBattery.value) BATTERY_SAVER_FADE_MS else ACTIVE_FADE_MS
+                            crossfadeAlpha.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(durationMillis = fadeDuration, easing = LinearEasing)
+                            )
+                        }
                     }
                     lastPosition = position
                 }
@@ -309,13 +330,12 @@ internal fun VideoAmbientBackdrop(
     val ambientColorFilter = remember(colorMatrix) { ColorFilter.colorMatrix(colorMatrix) }
 
     val ambientScale = 1.30f + (spread.coerceIn(0.1f, 1.5f) * 0.70f)
-    val blurRadius = (24 + spread.coerceIn(0.1f, 1.5f) * 26).dp
     val effectiveGlow = glowStrength.coerceIn(0.2f, 2.0f)
     val layerAlpha = (effectiveGlow * 0.92f).coerceIn(0.18f, 1.0f)
 
     Box(Modifier.fillMaxSize()) {
         // 1. Flicker-free Offscreen-Composited Ambient Glow Layer
-        // prev is always drawn opaque (1.0f) underneath and curr fades 0 -> 1 over it so luminosity never dips through black.
+        // Multi-pass low-res box blur + FilterQuality.High upscaling produces an identical halo without a full-screen GPU RenderEffect blur pass.
         Box(
             Modifier
                 .fillMaxSize()
@@ -323,7 +343,6 @@ internal fun VideoAmbientBackdrop(
                     alpha = layerAlpha
                     compositingStrategy = CompositingStrategy.Offscreen
                 }
-                .blur(blurRadius)
                 .drawBehind {
                     val cf = crossfadeAlpha.value.coerceIn(0f, 1f)
                     val prev = previousFrame.value
@@ -357,7 +376,7 @@ internal fun VideoAmbientBackdrop(
                             dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
                             dstSize = IntSize(targetW.roundToInt(), targetH.roundToInt()),
                             colorFilter = ambientColorFilter,
-                            filterQuality = FilterQuality.Medium,
+                            filterQuality = FilterQuality.High,
                             alpha = alphaRatio.coerceIn(0f, 1f)
                         )
                     }
@@ -378,33 +397,28 @@ internal fun VideoAmbientBackdrop(
         Box(
             Modifier
                 .fillMaxSize()
-                .drawBehind {
-                    val w = size.width
-                    val h = size.height
-                    if (w <= 0f || h <= 0f) return@drawBehind
-
-                    if (h > w) {
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                0.00f to Color.Black.copy(alpha = edgeDim),
-                                0.12f to Color.Black.copy(alpha = midDim),
-                                0.25f to Color.Transparent,
-                                0.75f to Color.Transparent,
-                                0.88f to Color.Black.copy(alpha = midDim),
-                                1.00f to Color.Black.copy(alpha = edgeDim)
-                            )
-                        )
-                    } else {
-                        drawRect(
-                            brush = Brush.horizontalGradient(
-                                0.00f to Color.Black.copy(alpha = edgeDim),
-                                0.10f to Color.Black.copy(alpha = midDim),
-                                0.22f to Color.Transparent,
-                                0.78f to Color.Transparent,
-                                0.90f to Color.Black.copy(alpha = midDim),
-                                1.00f to Color.Black.copy(alpha = edgeDim)
-                            )
-                        )
+                .drawWithCache {
+                    val portraitBrush = Brush.verticalGradient(
+                        0.00f to Color.Black.copy(alpha = edgeDim),
+                        0.12f to Color.Black.copy(alpha = midDim),
+                        0.25f to Color.Transparent,
+                        0.75f to Color.Transparent,
+                        0.88f to Color.Black.copy(alpha = midDim),
+                        1.00f to Color.Black.copy(alpha = edgeDim)
+                    )
+                    val landscapeBrush = Brush.horizontalGradient(
+                        0.00f to Color.Black.copy(alpha = edgeDim),
+                        0.10f to Color.Black.copy(alpha = midDim),
+                        0.22f to Color.Transparent,
+                        0.78f to Color.Transparent,
+                        0.90f to Color.Black.copy(alpha = midDim),
+                        1.00f to Color.Black.copy(alpha = edgeDim)
+                    )
+                    onDrawBehind {
+                        val w = size.width
+                        val h = size.height
+                        if (w <= 0f || h <= 0f) return@onDrawBehind
+                        drawRect(brush = if (h > w) portraitBrush else landscapeBrush)
                     }
                 }
         )

@@ -119,12 +119,22 @@ object TorrentEngine {
     fun startProgressTicker() {
         if (progressTickerJob?.isActive == true) return
         progressTickerJob = engineScope.launch {
+            var idleTicks = 0
             while (isActive) {
-                try {
-                    updateProgressTicks()
-                } catch (_: Exception) {}
-                delay(400)
+                val hasActive = try {
+                    updateProgressTicksInternal()
+                } catch (_: Exception) {
+                    false
+                }
+                if (!hasActive) {
+                    idleTicks++
+                    if (idleTicks >= 3) break
+                } else {
+                    idleTicks = 0
+                }
+                delay(if (hasActive) 550 else 1000)
             }
+            progressTickerJob = null
         }
     }
 
@@ -826,6 +836,7 @@ object TorrentEngine {
     @Synchronized
     fun initialize(context: Context) {
         if (isInitialized) return
+        val appContext = context.applicationContext
         try {
             val sm = SessionManager()
             try {
@@ -837,6 +848,8 @@ object TorrentEngine {
                 sp.activeDownloads(10)
                 sp.activeLimit(50)
                 sp.connectionsLimit(250)
+                sp.maxQueuedDiskBytes(4 * 1024 * 1024)
+                sp.sendBufferWatermark(256 * 1024)
                 sp.setDhtBootstrapNodes(
                     "router.bittorrent.com:6881,dht.transmissionbt.com:6881,router.utorrent.com:6881,dht.aelitis.com:6881"
                 )
@@ -894,13 +907,13 @@ object TorrentEngine {
                             val targetFile = if (torrentFile != null && torrentFile.numFiles() > 0) {
                                 val mainIdx = getTargetVideoFileIndex(handle)
                                 val relPath = torrentFile.files().filePath(if (mainIdx >= 0) mainIdx else 0)
-                                sanitizePath(context, relPath)
+                                sanitizePath(appContext, relPath)
                             } else null
                             if (targetFile != null) {
                                 try {
-                                    com.example.ymediaplayer.data.AppPreferences(context).markCinemaDownloadCompleted(targetFile)
+                                    com.example.ymediaplayer.data.AppPreferences(appContext).markCinemaDownloadCompleted(targetFile)
                                     android.media.MediaScannerConnection.scanFile(
-                                        context,
+                                        appContext,
                                         arrayOf(targetFile),
                                         arrayOf("video/*"),
                                         null
@@ -921,7 +934,7 @@ object TorrentEngine {
                             val hash = handle?.infoHash()?.toHex()?.lowercase() ?: return
                             val state = _downloads.value[hash]
                             if (state?.isStream == true) {
-                                scheduleStreamRecovery(context.applicationContext, state, alert.message())
+                                scheduleStreamRecovery(appContext, state, alert.message())
                             } else {
                                 updateState(hash) {
                                     it.copy(status = TorrentDownloadState.Status.ERROR, error = alert.message())
@@ -1008,9 +1021,10 @@ object TorrentEngine {
         val saveDir = if (isStream) getStreamCacheDir(context) else getDownloadDir(context)
         val appPrefs = com.example.ymediaplayer.data.AppPreferences(context)
         if (!isStream && appPrefs.isWifiOnlyDownloadEnabled() && !isConnectedToWifi(context)) {
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                android.widget.Toast.makeText(context, "Connect to Wi-Fi to start this download, or disable Wi-Fi Only in settings", android.widget.Toast.LENGTH_LONG).show()
-            }
+            com.example.ymediaplayer.ui.AppToast.showLong(
+                context,
+                "Connect to Wi-Fi to start this download, or disable Wi-Fi Only in settings"
+            )
             return null
         }
 
@@ -1074,10 +1088,15 @@ object TorrentEngine {
         }
     }
 
-    @Synchronized
     fun updateProgressTicks() {
-        val sm = sessionManager ?: return
+        updateProgressTicksInternal()
+    }
+
+    @Synchronized
+    private fun updateProgressTicksInternal(): Boolean {
+        val sm = sessionManager ?: return false
         val currentMap = _downloads.value
+        var hasActive = false
 
         for ((hash, state) in currentMap) {
             if (state.status == TorrentDownloadState.Status.FINISHED ||
@@ -1086,6 +1105,7 @@ object TorrentEngine {
             ) {
                 continue
             }
+            hasActive = true
             try {
                 val sha1 = Sha1Hash.parseHex(hash)
                 val handle = sm.find(sha1) ?: continue
@@ -1137,6 +1157,7 @@ object TorrentEngine {
                 }
             } catch (_: Exception) {}
         }
+        return hasActive
     }
 
     @Synchronized

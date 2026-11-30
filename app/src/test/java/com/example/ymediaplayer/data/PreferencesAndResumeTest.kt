@@ -303,6 +303,19 @@ class PreferencesAndResumeTest {
         assertTrue(appPreferences.isEpisodeCompleted(showId, season, episode))
     }
 
+    @Test
+    fun appLandscapeOrientation_defaultsOffPersistsAndResets() {
+        assertFalse(appPreferences.isAppLandscapeOrientationEnabled())
+
+        val revBefore = appPreferences.lastProgressUpdate.longValue
+        appPreferences.setAppLandscapeOrientationEnabled(true)
+        assertTrue(appPreferences.isAppLandscapeOrientationEnabled())
+        assertTrue(appPreferences.lastProgressUpdate.longValue > revBefore)
+
+        appPreferences.resetAllSettingsToDefaults()
+        assertFalse(appPreferences.isAppLandscapeOrientationEnabled())
+    }
+
 }
 
 /**

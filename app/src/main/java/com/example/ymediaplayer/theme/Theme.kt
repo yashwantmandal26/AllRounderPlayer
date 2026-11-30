@@ -44,8 +44,8 @@ fun YMediaPlayerTheme(
   val animAccentBlue by animateColorAsState(targetValue = colorTheme.primaryAccent, animationSpec = animSpec, label = "accentBlue")
   val animAccentGreen by animateColorAsState(targetValue = colorTheme.secondaryAccent, animationSpec = animSpec, label = "accentGreen")
 
-  val targetBlob1 = if (isDark) colorTheme.primaryAccent.copy(alpha = 0.22f) else colorTheme.primaryAccent.copy(alpha = 0.14f)
-  val targetBlob2 = if (isDark) colorTheme.secondaryAccent.copy(alpha = 0.18f) else colorTheme.secondaryAccent.copy(alpha = 0.12f)
+  val targetBlob1 = if (isDark) colorTheme.primaryAccent.copy(alpha = 0.22f) else colorTheme.primaryAccent.copy(alpha = 0.36f)
+  val targetBlob2 = if (isDark) colorTheme.secondaryAccent.copy(alpha = 0.18f) else colorTheme.secondaryAccent.copy(alpha = 0.28f)
   val animBlob1 by animateColorAsState(targetValue = targetBlob1, animationSpec = animSpec, label = "blob1")
   val animBlob2 by animateColorAsState(targetValue = targetBlob2, animationSpec = animSpec, label = "blob2")
 
@@ -88,7 +88,16 @@ fun YMediaPlayerTheme(
     }
   }
 
+  val pressIndication = androidx.compose.runtime.remember(isDark, resolvedAccentBlue) {
+      val pressColor = if (isDark) resolvedAccentBlue.copy(alpha = 0.85f) else resolvedAccentBlue
+      com.example.ymediaplayer.ui.AppButtonPressIndication(rippleColor = pressColor)
+  }
+
   CompositionLocalProvider(LocalAppColors provides appColors) {
-    MaterialTheme(colorScheme = colorScheme, typography = Typography, content = content)
+    MaterialTheme(colorScheme = colorScheme, typography = Typography) {
+      CompositionLocalProvider(androidx.compose.foundation.LocalIndication provides pressIndication) {
+        content()
+      }
+    }
   }
 }

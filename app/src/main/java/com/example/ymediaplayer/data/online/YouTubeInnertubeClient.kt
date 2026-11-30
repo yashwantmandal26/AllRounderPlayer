@@ -536,8 +536,9 @@ object YouTubeInnertubeClient {
     private fun upgradeArtworkUrl(url: String?): String? {
         if (url.isNullOrBlank()) return null
         return url
-            .replace(Regex("=w\\d+-h\\d+(-[^&\\s]+)?"), "=w900-h900-l90-rj")
-            .replace(Regex("=s\\d+(-[^&\\s]+)?"), "=s900")
+            .replace(Regex("^http://"), "https://")
+            .replace(Regex("=w\\d+-h\\d+(-[^&\\s]+)?"), "=w1080-h1080-l95-rj")
+            .replace(Regex("=s\\d+(-[^&\\s]+)?"), "=s1080")
     }
 
     private fun isNonArtistPart(segment: String): Boolean {
@@ -583,7 +584,13 @@ object YouTubeInnertubeClient {
     private fun JsonElement?.s(key: String): String? = ((this as? JsonObject)?.get(key) as? JsonPrimitive)?.contentOrNull
     private fun JsonElement?.runs(): String =
         this.a("runs")?.joinToString("") { it.s("text").orEmpty() }.orEmpty()
-    private fun JsonArray?.best(): String? = this?.lastOrNull().s("url")
+    private fun JsonArray?.best(): String? = this
+        ?.maxByOrNull { elem ->
+            val obj = elem as? JsonObject ?: return@maxByOrNull 0
+            val w = (obj["width"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0
+            val h = (obj["height"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0
+            w * h
+        }?.s("url") ?: this?.lastOrNull().s("url")
 
     private val DURATION_REGEX = Regex("""^\d{1,2}(:\d{2}){1,2}$""")
     private val TYPE_WORDS = setOf("song", "video", "album", "single", "ep", "artist", "playlist", "episode")

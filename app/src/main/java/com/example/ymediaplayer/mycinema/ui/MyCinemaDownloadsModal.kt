@@ -221,7 +221,7 @@ fun MyCinemaDownloadsModal(
                                     if (path != null && TorrentEngine.isStreamBufferReady(context, dl.id)) {
                                         onPlayVideo(path)
                                     } else {
-                                        Toast.makeText(context, "Buffering initial chunks... Playback will begin shortly", Toast.LENGTH_SHORT).show()
+                                        com.example.ymediaplayer.ui.AppToast.show(context, "Buffering initial chunks... Playback will begin shortly")
                                     }
                                 }
                             )
@@ -261,7 +261,7 @@ fun MyCinemaDownloadsModal(
                                         }
                                         context.startActivity(Intent.createChooser(shareIntent, "Share Video"))
                                     } catch (e: Exception) {
-                                        Toast.makeText(context, "Could not share video: ${e.message}", Toast.LENGTH_SHORT).show()
+                                        com.example.ymediaplayer.ui.AppToast.show(context, "Could not share video: ${e.message}")
                                     }
                                 }
                             )
@@ -285,9 +285,9 @@ fun MyCinemaDownloadsModal(
                             check(!target.file.exists() || target.file.delete()) { "Could not delete file" }
                             VideoRepository.invalidateCache()
                             refreshTrigger++
-                            Toast.makeText(context, "Movie deleted", Toast.LENGTH_SHORT).show()
+                            com.example.ymediaplayer.ui.AppToast.show(context, "Movie deleted")
                         } catch (_: Exception) {
-                            Toast.makeText(context, "Failed to delete file", Toast.LENGTH_SHORT).show()
+                            com.example.ymediaplayer.ui.AppToast.show(context, "Failed to delete file")
                         }
                         fileToDelete = null
                     }

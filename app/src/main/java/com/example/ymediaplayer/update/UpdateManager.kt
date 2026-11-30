@@ -696,19 +696,21 @@ object UpdateManager {
 
     suspend fun resumePendingInstall(context: Context,
         installationAllowed: () -> Boolean = { hasInstallPermission(context) }) {
-        val state = context.getSharedPreferences("update_install_state", Context.MODE_PRIVATE)
-        if (!state.getBoolean("awaiting_permission", false)) return
-        if (!installationAllowed()) return
-        val path = state.getString("ready_path", null) ?: return
-        val file = File(path)
-        val valid = withContext(Dispatchers.IO) {
+        val readyCheck = withContext(Dispatchers.IO) {
+            val state = context.getSharedPreferences("update_install_state", Context.MODE_PRIVATE)
+            if (!state.getBoolean("awaiting_permission", false)) return@withContext null
+            if (!installationAllowed()) return@withContext null
+            val path = state.getString("ready_path", null) ?: return@withContext null
+            val file = File(path)
             val directory = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.cacheDir
-            runCatching {
+            val valid = runCatching {
                 file.parentFile?.canonicalFile == directory.canonicalFile && file.exists() &&
                     isValidApkArchive(file) && isApkSignedByThisApp(context, file)
             }.getOrDefault(false)
-        }
-        state.edit().putBoolean("awaiting_permission", false).apply()
+            state.edit().putBoolean("awaiting_permission", false).apply()
+            file to valid
+        } ?: return
+        val (file, valid) = readyCheck
         if (valid) triggerInstall(context, file, installationAllowed)
         else errorMessage.value = "Installation file is unavailable or invalid. Please download the update again."
     }

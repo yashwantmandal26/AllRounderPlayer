@@ -51,8 +51,10 @@ class TorrentDownloadService : Service() {
                 }
             } catch (e: Exception) {
                 TorrentEngine.pause(hash)
-                android.widget.Toast.makeText(context, "Download paused: ${e.message ?: "background service unavailable"}",
-                    android.widget.Toast.LENGTH_LONG).show()
+                com.example.ymediaplayer.ui.AppToast.showLong(
+                    context,
+                    "Download paused: ${e.message ?: "background service unavailable"}"
+                )
             }
         }
     }

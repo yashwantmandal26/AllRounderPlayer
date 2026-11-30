@@ -29,8 +29,30 @@ class PreferencesRegressionTest {
         prefs.setPlayDuringCallsEnabled(true); prefs.resetAllSettingsToDefaults()
         assertFalse("Reset All should restore bypass play during calls/media=false", prefs.isPlayDuringCallsEnabled())
     }
+    @Test fun pipDefaultsOffAndBackgroundPlayDefaultsOnAndBothReset() {
+        assertFalse("Auto PiP should default to OFF", prefs.isAutoPipEnabled())
+        assertTrue("Background Audio Play should default to ON", prefs.isBackgroundPlayEnabled())
+
+        prefs.setAutoPipEnabled(true)
+        prefs.setBackgroundPlayEnabled(false)
+        assertTrue(prefs.isAutoPipEnabled())
+        assertFalse(prefs.isBackgroundPlayEnabled())
+
+        prefs.resetAllSettingsToDefaults()
+        assertFalse("Reset All should restore Auto PiP=false", prefs.isAutoPipEnabled())
+        assertTrue("Reset All should restore Background Audio Play=true", prefs.isBackgroundPlayEnabled())
+    }
     @Test fun resetRestoresArtworkDefault() {
-        prefs.setMusicArtworkStyle("VINYL"); prefs.resetAllSettingsToDefaults()
+        prefs.setMusicArtworkStyle("VINYL")
+        assertEquals("VINYL", prefs.getMusicArtworkStyle())
+        prefs.setMusicArtworkStyle("FULL_ART")
+        assertEquals("FULL_ART", prefs.getMusicArtworkStyle())
+        for (removed in listOf("CASSETTE", "CYBER_ORB", "WAVE", "ECLIPSE", "SONIC_REACTOR")) {
+            prefs.setMusicArtworkStyle(removed)
+            assertEquals("Removed style $removed must normalize to CARD", "CARD", prefs.getMusicArtworkStyle())
+        }
+        prefs.setMusicArtworkStyle("VINYL")
+        prefs.resetAllSettingsToDefaults()
         assertEquals("Reset All should restore artwork=CARD", "CARD", prefs.getMusicArtworkStyle())
     }
     @Test fun settingsSoundChoiceReachesExistingSpeakerProfile() {

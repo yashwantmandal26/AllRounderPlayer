@@ -40,8 +40,13 @@ import com.example.ymediaplayer.theme.rememberThemeController
 import com.example.ymediaplayer.ui.FolderDetailScreen
 import com.example.ymediaplayer.ui.FolderListScreen
 import com.example.ymediaplayer.ui.InAppMiniPlayer
+import com.example.ymediaplayer.ui.LocalObservedRefreshRate
 import com.example.ymediaplayer.ui.VideoPlayerScreen
 import com.example.ymediaplayer.ui.SettingsScreen
+import com.example.ymediaplayer.ui.rememberAdaptiveLayout
+import com.example.ymediaplayer.ui.smoothFrameRate
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import java.net.URLDecoder
 import java.net.URLEncoder
 
@@ -139,11 +144,17 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         updatePermissionState()
         lifecycleScope.launch { com.example.ymediaplayer.update.UpdateManager.resumePendingInstall(this@MainActivity) }
-        // Ensure app screens follow the phone's native brightness
+        // Ensure app screens follow the phone's native brightness & persisted orientation setting
         val lp = window.attributes
         if (lp.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
             lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
             window.attributes = lp
+        }
+        val targetOrientation = com.example.ymediaplayer.ui.VideoOrientationPolicy.resolveAppScreenOrientation(
+            com.example.ymediaplayer.data.AppPreferences(this).isAppLandscapeOrientationEnabled()
+        )
+        if (requestedOrientation != targetOrientation) {
+            requestedOrientation = targetOrientation
         }
     }
 
@@ -249,8 +260,21 @@ class MainActivity : ComponentActivity() {
         initialLp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         window.attributes = initialLp
         enableEdgeToEdge()
+        requestedOrientation = com.example.ymediaplayer.ui.VideoOrientationPolicy.resolveAppScreenOrientation(
+            com.example.ymediaplayer.data.AppPreferences(this).isAppLandscapeOrientationEnabled()
+        )
 
         updatePermissionState()
+
+        val hasDirectLaunchTarget =
+            openMusicTrigger.value ||
+            !openVideoUrl.value.isNullOrEmpty() ||
+            openSettingsTrigger.value ||
+            openCinemaDeepLink.value != null
+        com.example.ymediaplayer.ui.AppLaunchCoordinator.beginLaunch(
+            isConfigRecreated = savedInstanceState != null,
+            hasDirectLaunchTarget = hasDirectLaunchTarget
+        )
 
         setContent {
             AppRoot {
@@ -261,6 +285,9 @@ class MainActivity : ComponentActivity() {
                         onRequestPermissions = { requestPermissions() }
                     )
                 } else {
+                    LaunchedEffect(Unit) {
+                        com.example.ymediaplayer.ui.AppLaunchCoordinator.markHomeContentReady()
+                    }
                     if (!hasPromptedPermissions) {
                         LaunchedEffect(Unit) {
                             requestPermissions()
@@ -281,9 +308,20 @@ class MainActivity : ComponentActivity() {
  * currently selected mode, so the whole app reacts to the light/dark switch.
  */
 @Composable
-fun AppRoot(content: @Composable () -> Unit) {
+fun AppRoot(
+    observeRefreshRate: Boolean = true,
+    content: @Composable () -> Unit
+) {
     val themeController = rememberThemeController()
-    CompositionLocalProvider(LocalThemeController provides themeController) {
+    val observedRefreshRate = if (observeRefreshRate) {
+        com.example.ymediaplayer.ui.rememberObservedUiRefreshRate()
+    } else {
+        60f
+    }
+    CompositionLocalProvider(
+        LocalThemeController provides themeController,
+        com.example.ymediaplayer.ui.LocalObservedRefreshRate provides observedRefreshRate
+    ) {
         YMediaPlayerTheme(
             themeMode = themeController.mode,
             colorTheme = themeController.colorTheme
@@ -303,6 +341,8 @@ fun AppRoot(content: @Composable () -> Unit) {
             }
             Box(modifier = Modifier.fillMaxSize()) {
                 content()
+                com.example.ymediaplayer.ui.AppLaunchSplashOverlay()
+                com.example.ymediaplayer.ui.AppHeartBurstOverlay()
                 AnimatedVisibility(
                     visible = showHighVolumeBanner,
                     enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(tween(180)),
@@ -372,24 +412,41 @@ fun MainApp(
     val insetsController = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
     val appColors = com.example.ymediaplayer.theme.LocalAppColors.current
     val appPreferences = remember { com.example.ymediaplayer.data.AppPreferences(context) }
+    val landscapePrefRevision = appPreferences.lastProgressUpdate.longValue
+    val allowAppLandscape = remember(landscapePrefRevision) {
+        appPreferences.isAppLandscapeOrientationEnabled()
+    }
+    LaunchedEffect(allowAppLandscape) {
+        (context as? ComponentActivity)?.requestedOrientation =
+            com.example.ymediaplayer.ui.VideoOrientationPolicy.resolveAppScreenOrientation(allowAppLandscape)
+    }
     val lifecycleState by androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     var showOnlineMusicUpdateBanner by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        val prefs = context.getSharedPreferences("ymedia_prefs", android.content.Context.MODE_PRIVATE)
-        val hasExistingUserPrefs = prefs.all.keys.any { it != "last_seen_app_version_code" }
-        val pkgInfo = runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull()
-        val firstInstallMs = pkgInfo?.firstInstallTime ?: 0L
-        val lastUpdateMs = pkgInfo?.lastUpdateTime ?: 0L
-        val lastSeen = appPreferences.getLastSeenAppVersionCode()
-        val shouldShow = shouldShowOnlineMusicPostUpdateBanner(
-            lastSeenVersionCode = lastSeen,
-            currentVersionCode = BuildConfig.VERSION_CODE,
-            firstInstallTimeMs = firstInstallMs,
-            lastUpdateTimeMs = lastUpdateMs,
-            hasExistingUserPrefs = hasExistingUserPrefs
-        )
-        appPreferences.setLastSeenAppVersionCode(BuildConfig.VERSION_CODE)
+        val shouldShow = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val lastSeen = appPreferences.getLastSeenAppVersionCode()
+            val show = if (lastSeen >= BuildConfig.VERSION_CODE) {
+                false
+            } else {
+                val prefs = context.getSharedPreferences("ymedia_prefs", android.content.Context.MODE_PRIVATE)
+                val hasExistingUserPrefs = prefs.all.keys.any { it != "last_seen_app_version_code" }
+                val pkgInfo = runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull()
+                val firstInstallMs = pkgInfo?.firstInstallTime ?: 0L
+                val lastUpdateMs = pkgInfo?.lastUpdateTime ?: 0L
+                shouldShowOnlineMusicPostUpdateBanner(
+                    lastSeenVersionCode = lastSeen,
+                    currentVersionCode = BuildConfig.VERSION_CODE,
+                    firstInstallTimeMs = firstInstallMs,
+                    lastUpdateTimeMs = lastUpdateMs,
+                    hasExistingUserPrefs = hasExistingUserPrefs
+                )
+            }
+            if (lastSeen != BuildConfig.VERSION_CODE) {
+                appPreferences.setLastSeenAppVersionCode(BuildConfig.VERSION_CODE)
+            }
+            show
+        }
         if (shouldShow) {
             showOnlineMusicUpdateBanner = true
             kotlinx.coroutines.delay(9500L)
@@ -399,7 +456,7 @@ fun MainApp(
 
     LaunchedEffect(lifecycleState) {
         if (lifecycleState == androidx.lifecycle.Lifecycle.State.RESUMED) {
-            kotlinx.coroutines.delay(350L)
+            kotlinx.coroutines.delay(1500L)
             com.example.ymediaplayer.update.UpdateManager.checkForUpdates(context, appPreferences, isManual = false)
         }
     }
@@ -437,7 +494,7 @@ fun MainApp(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize().smoothFrameRate(LocalObservedRefreshRate.current)) {
         NavDisplay(
             backStack = backStack,
             onBack = { if (backStack.size > 1) backStack.removeLastOrNull() },
@@ -696,6 +753,7 @@ fun PermissionFallbackScreen(
     onOpenSettings: () -> Unit
 ) {
     val appColors = LocalAppColors.current
+    val adaptive = rememberAdaptiveLayout()
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = appColors.baseBackground
@@ -703,17 +761,20 @@ fun PermissionFallbackScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(24.dp),
+                .padding(horizontal = adaptive.horizontalGutter, vertical = 24.dp),
             contentAlignment = Alignment.Center
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
                 modifier = Modifier
+                    .widthIn(max = 460.dp)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .clip(RoundedCornerShape(24.dp))
                     .background(appColors.glassBg)
                     .border(1.dp, appColors.glassBorder, RoundedCornerShape(24.dp))
-                    .padding(32.dp)
+                    .padding(if (adaptive.isCompactNarrow) 22.dp else 32.dp)
             ) {
                 Box(
                     modifier = Modifier

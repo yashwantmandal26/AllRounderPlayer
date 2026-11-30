@@ -83,6 +83,7 @@ class VideoPlayerActivity : ComponentActivity() {
 
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        DisplayRefreshRateHelper.applyWindowRefreshRate(this)
 
         val initialLp = window.attributes
         initialLp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
@@ -114,7 +115,7 @@ class VideoPlayerActivity : ComponentActivity() {
         }
 
         setContent {
-            AppRoot {
+            AppRoot(observeRefreshRate = false) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = Color.Black
@@ -151,6 +152,10 @@ class VideoPlayerActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        DisplayRefreshRateHelper.applyWindowRefreshRate(this)
+        if (!isInPictureInPictureMode && !com.example.ymediaplayer.player.VideoPlaybackManager.isMiniPlayerActive.value) {
+            com.example.ymediaplayer.service.VideoPlaybackService.stopService(this)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val prefs = com.example.ymediaplayer.data.AppPreferences(this)
             try {
@@ -236,13 +241,23 @@ class VideoPlayerActivity : ComponentActivity() {
         }
     }
 
-    override fun onUserLeaveHint() {
-        super.onUserLeaveHint()
-        onUserLeaveHintListener?.invoke()
-        if (com.example.ymediaplayer.player.VideoPlaybackManager.player?.isPlaying == true) {
+    private fun startBackgroundNotificationIfEligible() {
+        val prefs = com.example.ymediaplayer.data.AppPreferences(this)
+        val allowBg = prefs.isBackgroundPlayEnabled() || com.example.ymediaplayer.player.VideoPlaybackManager.isMiniPlayerActive.value
+        val player = com.example.ymediaplayer.player.VideoPlaybackManager.player
+        val isActivelyPlaying = player?.isPlaying == true ||
+            player?.playWhenReady == true ||
+            com.example.ymediaplayer.player.VideoPlaybackManager.isPlaying.value
+        if (!isFinishing && !isInPictureInPictureMode && allowBg && isActivelyPlaying) {
             com.example.ymediaplayer.service.VideoPlaybackService.startService(this)
             com.example.ymediaplayer.service.VideoPlaybackService.notifyPlayerUpdated()
         }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        onUserLeaveHintListener?.invoke()
+        startBackgroundNotificationIfEligible()
     }
 
     override fun onPause() {
@@ -257,9 +272,8 @@ class VideoPlayerActivity : ComponentActivity() {
                     p.stop()
                 } catch (_: Exception) {}
             }
-        } else if (player?.isPlaying == true) {
-            com.example.ymediaplayer.service.VideoPlaybackService.startService(this)
-            com.example.ymediaplayer.service.VideoPlaybackService.notifyPlayerUpdated()
+        } else {
+            startBackgroundNotificationIfEligible()
         }
     }
 
@@ -299,7 +313,7 @@ class VideoPlayerActivity : ComponentActivity() {
         if (!isPip && !isBg) {
             com.example.ymediaplayer.player.VideoPlaybackManager.manualPause()
             com.example.ymediaplayer.service.VideoPlaybackService.stopService(this)
-        } else if (player != null && (player.isPlaying || com.example.ymediaplayer.player.VideoPlaybackManager.isPlaying.value)) {
+        } else if (!isPip && isBg && player != null && (player.isPlaying || player.playWhenReady || com.example.ymediaplayer.player.VideoPlaybackManager.isPlaying.value)) {
             com.example.ymediaplayer.service.VideoPlaybackService.startService(this)
             com.example.ymediaplayer.service.VideoPlaybackService.notifyPlayerUpdated()
         }

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -29,8 +30,10 @@ import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -301,7 +304,7 @@ class UserFixesRegressionTest {
     }
 
     @Test
-    fun musicPlayerHasTopHorizontalVolumeSymmetricArtworkAndBottomVibrateTile() {
+    fun musicPlayerHasRightVerticalVolumeGestureBarSystemBrightnessAndVibrateTile() {
         var style by mutableStateOf("CARD")
         val song = MusicItem(
             id = 91L,
@@ -350,11 +353,26 @@ class UserFixesRegressionTest {
         val vocalsTile = rule.onNodeWithContentDescription("Equalizer: ${MusicSoundMode.VOCAL_BOOST.displayName}")
             .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
 
-        // Top horizontal bar above centered thumbnail
-        assertTrue("Volume bar must be horizontal", volBounds.width > volBounds.height * 3f)
-        assertTrue("Volume bar must sit above artwork", volBounds.bottom <= cardArtBounds.top + 2f)
+        // Right-side vertical capsule volume bar
+        assertTrue("Volume bar must be vertical: $volBounds", volBounds.height > volBounds.width * 3f)
+        assertTrue(
+            "Volume bar must sit on the right edge: left=${volBounds.left}, rootRight=${rootBounds.right}",
+            volBounds.left >= rootBounds.right * 0.72f
+        )
 
-        // Artwork centered symmetrically horizontally (no 34dp side-bar push)
+        // Volume slider vertically aligns with and matches the square album artwork height
+        val volCenterY = (volBounds.top + volBounds.bottom) / 2f
+        val artCenterY = (cardArtBounds.top + cardArtBounds.bottom) / 2f
+        assertTrue(
+            "Volume bar center Y ($volCenterY) should align with artwork center Y ($artCenterY)",
+            kotlin.math.abs(volCenterY - artCenterY) <= 6f
+        )
+        assertTrue(
+            "Volume bar ($volBounds) must sit strictly within artwork vertical span ($cardArtBounds)",
+            volBounds.top >= cardArtBounds.top - 4f && volBounds.bottom <= cardArtBounds.bottom + 4f
+        )
+
+        // Artwork centered symmetrically horizontally even when side volume capsule is visible
         val leftMargin = cardArtBounds.left - rootBounds.left
         val rightMargin = rootBounds.right - cardArtBounds.right
         assertTrue(
@@ -379,38 +397,67 @@ class UserFixesRegressionTest {
             kotlin.math.abs(vLeft - vRight) <= 4f
         )
 
-        // Volume changes via top horizontal bar, while right-edge vertical drag no longer changes volume.
-        rule.onNodeWithTag("music_volume_bar").performTouchInput { swipeRight() }
-        rule.waitForIdle()
-        val volStateAfterBar = rule.onNodeWithTag("music_volume_bar").fetchSemanticsNode()
-            .config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription]
+        // No brightness control in music player (left-edge drag must not show brightness UI)
         rule.onRoot().performTouchInput {
             swipe(
-                start = Offset(right * 0.90f, bottom * 0.65f),
-                end = Offset(right * 0.90f, bottom * 0.30f),
+                start = Offset(right * 0.10f, bottom * 0.65f),
+                end = Offset(right * 0.10f, bottom * 0.30f),
                 durationMillis = 150
             )
         }
         rule.waitForIdle()
-        val volStateAfterEdgeSwipe = rule.onNodeWithTag("music_volume_bar").fetchSemanticsNode()
+        assertEquals(0, rule.onAllNodesWithText("Brightness", substring = true).fetchSemanticsNodes().size)
+
+        // Right-edge vertical gesture swipe changes volume and keeps the slider active
+        val volInitial = rule.onNodeWithTag("music_volume_bar").fetchSemanticsNode()
             .config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription]
-        assertEquals(
-            "Right-edge vertical drag must not alter volume; slider controls volume exclusively",
-            volStateAfterBar,
-            volStateAfterEdgeSwipe
+        rule.onRoot().performTouchInput {
+            swipe(
+                start = Offset(right * 0.90f, bottom * 0.30f),
+                end = Offset(right * 0.90f, bottom * 0.75f),
+                durationMillis = 160
+            )
+        }
+        rule.waitForIdle()
+        val volAfterDown = rule.onNodeWithTag("music_volume_bar").fetchSemanticsNode()
+            .config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription]
+        rule.onRoot().performTouchInput {
+            swipe(
+                start = Offset(right * 0.90f, bottom * 0.75f),
+                end = Offset(right * 0.90f, bottom * 0.25f),
+                durationMillis = 160
+            )
+        }
+        rule.waitForIdle()
+        val volAfterUp = rule.onNodeWithTag("music_volume_bar").fetchSemanticsNode()
+            .config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription]
+        assertTrue(
+            "Right-edge vertical swipe must adjust volume (initial=$volInitial, down=$volAfterDown, up=$volAfterUp)",
+            volAfterDown != volInitial || volAfterUp != volAfterDown
         )
 
-        // Volume slider auto-hides after 2 seconds and unhides cleanly when slid in that region
-        rule.mainClock.advanceTimeBy(2300L)
+        // Volume slider remains visible at 2.5s and auto-hides after 5 seconds idle
+        rule.mainClock.advanceTimeBy(2500L)
         rule.waitForIdle()
-        val hiddenState = rule.onNodeWithTag("music_volume_bar").fetchSemanticsNode()
-            .config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription]
-        assertTrue("Volume bar should auto-hide after 2s idle: $hiddenState", hiddenState.endsWith("hidden"))
-        rule.onNodeWithTag("music_volume_bar").performTouchInput { swipeRight() }
+        rule.onNodeWithTag("music_volume_bar").assertIsDisplayed()
+
+        rule.mainClock.advanceTimeBy(3000L)
         rule.waitForIdle()
-        val wokenState = rule.onNodeWithTag("music_volume_bar").fetchSemanticsNode()
-            .config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription]
-        assertTrue("Sliding on hidden volume bar region should wake and show it: $wokenState", wokenState.endsWith("visible"))
+        assertEquals(
+            "Volume bar should auto-hide after 5s idle",
+            0,
+            rule.onAllNodesWithTag("music_volume_bar").fetchSemanticsNodes().size
+        )
+
+        // Swiping vertically on right edge wakes and shows the volume bar for another 5s
+        rule.onRoot().performTouchInput {
+            swipe(
+                start = Offset(right * 0.90f, bottom * 0.65f),
+                end = Offset(right * 0.90f, bottom * 0.30f),
+                durationMillis = 160
+            )
+        }
+        rule.waitForIdle()
         rule.onNodeWithTag("music_volume_bar").assertIsDisplayed()
     }
 
@@ -446,5 +493,188 @@ class UserFixesRegressionTest {
         val dividerBounds = rule.onNodeWithTag("music_song_divider").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         val ratio = dividerBounds.width / rootBounds.width.coerceAtLeast(1f)
         assertTrue("Song divider should span at least 78% of row width, was $ratio", ratio >= 0.78f)
+    }
+
+    @Test
+    fun homeSwitchNavPillSlidesSmoothlyBetweenTabsOnNarrowWidth() {
+        var activeTab by mutableStateOf("Video")
+        var isSliding by mutableStateOf(false)
+        var dragProgress by mutableStateOf(1f)
+        val slideProgressSamples = mutableListOf<Float>()
+
+        rule.setContent {
+            AppRoot {
+                val pagerState = androidx.compose.foundation.pager.rememberPagerState(initialPage = 1) { 3 }
+                LaunchedEffect(isSliding) {
+                    if (!isSliding) return@LaunchedEffect
+                    androidx.compose.runtime.snapshotFlow { dragProgress }
+                        .collect { progress ->
+                            val basePage = kotlin.math.round(progress).toInt().coerceIn(0, 2)
+                            val offsetFraction = (progress - basePage).coerceIn(-0.5f, 0.5f)
+                            pagerState.scrollToPage(basePage, offsetFraction)
+                        }
+                }
+                LaunchedEffect(activeTab, isSliding) {
+                    if (isSliding) return@LaunchedEffect
+                    val target = when (activeTab) {
+                        "MYCinema" -> 0
+                        "Music" -> 2
+                        else -> 1
+                    }
+                    if (pagerState.currentPage != target) {
+                        pagerState.animateScrollToPage(target)
+                    }
+                }
+                Box(
+                    modifier = Modifier.width(360.dp).fillMaxSize(),
+                    contentAlignment = Alignment.BottomCenter
+                ) {
+                    androidx.compose.foundation.pager.HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier.fillMaxSize()
+                    ) { page ->
+                        Text("Page_$page")
+                    }
+                    HomeSwitchNavPill(
+                        currentTab = activeTab,
+                        pagerState = pagerState,
+                        isProgrammaticScroll = false,
+                        isCompactNarrow = true,
+                        onPillSlideChanged = { sliding, progress ->
+                            isSliding = sliding
+                            dragProgress = progress
+                            if (sliding) slideProgressSamples += progress
+                        },
+                        onSelectTab = { activeTab = it }
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+
+        // Slide right from Video -> Music cleanly on narrow 360dp width
+        rule.onNodeWithTag("home_nav_pill").performTouchInput {
+            swipe(
+                start = Offset(width * 0.50f, height * 0.5f),
+                end = Offset(width * 0.90f, height * 0.5f),
+                durationMillis = 160
+            )
+        }
+        rule.waitForIdle()
+        assertEquals("Music", activeTab)
+        assertTrue("Continuous pill slide should emit intermediate progress samples", slideProgressSamples.size >= 2)
+
+        // Slide rapidly back left from Music -> MYCinema
+        rule.onNodeWithTag("home_nav_pill").performTouchInput {
+            swipe(
+                start = Offset(width * 0.85f, height * 0.5f),
+                end = Offset(width * 0.12f, height * 0.5f),
+                durationMillis = 120
+            )
+        }
+        rule.waitForIdle()
+        assertEquals("MYCinema", activeTab)
+    }
+
+    @Test
+    fun settingsSplitsBasicAndAdvanceTabsAndTogglesAppLandscapeMode() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val prefs = com.example.ymediaplayer.data.AppPreferences(context)
+        val priorLandscape = prefs.isAppLandscapeOrientationEnabled()
+        prefs.setAppLandscapeOrientationEnabled(false)
+
+        try {
+            rule.setContent {
+                AppRoot {
+                    SettingsScreen(onBack = {})
+                }
+            }
+            rule.waitForIdle()
+
+            // Only two simple category tabs exist: Basic Settings and Advance Settings
+            rule.onNodeWithTag("settings_tab_basic").assertIsDisplayed()
+            rule.onNodeWithTag("settings_tab_advance").assertIsDisplayed()
+
+            // Basic Settings shows Display & Orientation with App Landscape Mode toggle (default OFF)
+            rule.onNodeWithText("Display & Orientation").assertIsDisplayed()
+            rule.onNodeWithTag("settings_app_landscape_toggle").assertIsDisplayed().performClick()
+            rule.waitForIdle()
+            assertTrue("Toggling App Landscape Mode must persist true", prefs.isAppLandscapeOrientationEnabled())
+
+            // Switching to Advance Settings shows Advance sections
+            rule.onNodeWithTag("settings_tab_advance").performClick()
+            rule.waitForIdle()
+            rule.onNodeWithText("Video Engine & Pro Playback").assertIsDisplayed()
+        } finally {
+            prefs.setAppLandscapeOrientationEnabled(priorLandscape)
+        }
+    }
+
+    @Test
+    fun musicSeekBarTapImmediatelyAfterStartSeeksWithoutResettingToZero() {
+        val song = MusicItem(
+            id = 404L,
+            uri = Uri.parse("content://media/external/audio/media/404"),
+            title = "Instant Seek Song",
+            artist = "Artist",
+            album = "Album",
+            albumId = 40L,
+            duration = 200_000L,
+            size = 2048L
+        )
+        var reportedPos by androidx.compose.runtime.mutableLongStateOf(0L)
+        var liveDuration by androidx.compose.runtime.mutableLongStateOf(200_000L)
+        var seekTargetRecorded = -1L
+
+        rule.setContent {
+            AppRoot {
+                FullScreenMusicPlayer(
+                    song = song,
+                    isPlaying = true,
+                    currentPosition = reportedPos,
+                    duration = liveDuration,
+                    isShuffle = false,
+                    repeatMode = Player.REPEAT_MODE_OFF,
+                    artworkStyle = "CARD",
+                    sleepTimerSecondsRemaining = 0,
+                    isFavorite = false,
+                    onPlayPause = {},
+                    onNext = {},
+                    onPrev = {},
+                    onSeek = { target ->
+                        seekTargetRecorded = target
+                    },
+                    onToggleShuffle = {},
+                    onToggleRepeat = {},
+                    onToggleArtworkStyle = {},
+                    onFavoriteToggle = {},
+                    onOpenQueue = {},
+                    onOpenSleepTimer = {},
+                    onOpenSongInfo = {},
+                    onClose = {}
+                )
+            }
+        }
+        rule.waitForIdle()
+
+        // Tap near 60% on the progress bar right after start while reportedPos is still 0ms
+        rule.onNodeWithTag("music_seek_bar").assertIsDisplayed().performTouchInput {
+            click(Offset(width * 0.60f, centerY))
+        }
+        rule.waitForIdle()
+        assertTrue("Tap on seek bar should seek past 80s (got $seekTargetRecorded)", seekTargetRecorded >= 80_000L)
+
+        // Simulate duration update & initial stale 0ms poll frame; display must NOT jump back to 00:00
+        rule.runOnIdle {
+            liveDuration = 200_500L
+            reportedPos = 150L
+        }
+        rule.waitForIdle()
+        val stateDesc = rule.onNodeWithTag("music_seek_bar").fetchSemanticsNode()
+            .config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription]
+        assertTrue(
+            "Seekbar display should stay near tapped target rather than snapping to 00:00 ($stateDesc)",
+            !stateDesc.startsWith("00:00")
+        )
     }
 }

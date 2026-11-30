@@ -83,6 +83,8 @@ class VideoInteractionRegressionTest {
         }
     }
     @Test fun hapticsTogglePersistsAndPlaybackSurvivesSeekAndPause() {
+        main { VideoPlaybackManager.player!!.pause() }
+        rule.waitForIdle()
         rule.onNodeWithContentDescription("Haptics").assertExists()
         val hapticBounds = rule.onNodeWithContentDescription("Haptics").fetchSemanticsNode().boundsInRoot
         val enhanceBounds = rule.onNodeWithContentDescription("Enhanced mode").fetchSemanticsNode().boundsInRoot
@@ -248,9 +250,234 @@ class VideoInteractionRegressionTest {
         rule.onNodeWithTag("video_more_playlist").assertDoesNotExist()
         rule.onNodeWithContentDescription("More").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("video_more_playlist").assertIsDisplayed().performClick()
+        rule.onNodeWithTag("video_more_playlist").performScrollTo().assertIsDisplayed().performClick()
         rule.waitForIdle()
         rule.onAllNodesWithText("Playlist", substring = true)
+    }
+
+    @Test fun topBarSeparatesTitleRowAboveOptionsAndHudZeroOverlap() {
+        main { VideoPlaybackManager.player!!.pause() }
+        rule.waitForIdle()
+
+        val rootBounds = rule.onRoot().fetchSemanticsNode().boundsInRoot
+        val isLandscape = rootBounds.width > rootBounds.height
+        val backBounds = rule.onNodeWithContentDescription("Back").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val titleBounds = rule.onNodeWithText("QA_Hidden_Video", substring = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val optionsBounds = rule.onNodeWithTag("video_top_options_row").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val subBounds = rule.onNodeWithContentDescription("Subtitles").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val favBounds = rule.onNodeWithTag("video_top_favorite").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val moreBounds = rule.onNodeWithContentDescription("More").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+
+        if (isLandscape) {
+            assertTrue(
+                "Title ($titleBounds) must sit strictly right of Back ($backBounds) on Row 1",
+                titleBounds.left >= backBounds.right - 1f
+            )
+            assertTrue(
+                "Options row ($optionsBounds) must sit on Row 1 strictly right of Title ($titleBounds) with zero overlap",
+                optionsBounds.left >= titleBounds.right - 1f
+            )
+        } else {
+            assertTrue(
+                "Options row ($optionsBounds) must sit strictly below Back/Title row (back=$backBounds, title=$titleBounds)",
+                optionsBounds.top >= maxOf(backBounds.bottom, titleBounds.bottom) - 1f
+            )
+            assertTrue(
+                "Favorite button ($favBounds) must sit below Back/Title row (back=$backBounds, title=$titleBounds)",
+                favBounds.top >= maxOf(backBounds.bottom, titleBounds.bottom) - 1f
+            )
+        }
+        assertTrue(
+            "Favorite button ($favBounds) must sit strictly between Subtitles ($subBounds) and More ($moreBounds)",
+            favBounds.left >= subBounds.right - 1f && moreBounds.left >= favBounds.right - 1f
+        )
+
+        // Verify initial brightness/auto button and volume sliders stay strictly between top options and bottom buttons
+        val enhanceBounds = rule.onNodeWithContentDescription("Enhanced mode").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val autoBtnNodes = rule.onAllNodesWithTag("video_brightness_auto_button").fetchSemanticsNodes()
+        val brightnessNodes = rule.onAllNodesWithTag("video_brightness_bar").fetchSemanticsNodes()
+        val volumeNodes = rule.onAllNodesWithTag("video_volume_bar").fetchSemanticsNodes()
+        val topRowBottom = maxOf(backBounds.bottom, titleBounds.bottom, optionsBounds.bottom)
+        if (autoBtnNodes.isNotEmpty() && brightnessNodes.isNotEmpty()) {
+            val autoBounds = autoBtnNodes.first().boundsInRoot
+            val bBounds = brightnessNodes.first().boundsInRoot
+            assertTrue("System brightness button ($autoBounds) must sit above brightness slider ($bBounds)", autoBounds.bottom <= bBounds.top + 1f)
+            assertTrue("System brightness button ($autoBounds) must sit below top bar ($topRowBottom)", autoBounds.top >= topRowBottom - 1f)
+            assertTrue("Brightness slider ($bBounds) must stay above bottom controls (${enhanceBounds.top})", bBounds.bottom <= enhanceBounds.top + 1f)
+        }
+        if (volumeNodes.isNotEmpty()) {
+            val vBounds = volumeNodes.first().boundsInRoot
+            assertTrue("Volume slider ($vBounds) must sit below top bar ($topRowBottom)", vBounds.top >= topRowBottom - 1f)
+            assertTrue("Volume slider ($vBounds) must stay above bottom controls (${enhanceBounds.top})", vBounds.bottom <= enhanceBounds.top + 1f)
+        }
+
+        rule.onNodeWithTag("video_top_bg_play").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        val hudBounds = rule.onNodeWithTag("video_quick_hud").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Quick HUD ($hudBounds) must sit strictly below top bar ($topRowBottom)",
+            hudBounds.top >= topRowBottom - 1f
+        )
+    }
+
+    @Test fun landscapeTopBarEllipsisAndSlidersZeroOverlap() {
+        main {
+            VideoPlaybackManager.player!!.pause()
+            scenario.onActivity { it.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+        }
+        rule.waitUntil(5_000) {
+            val b = rule.onRoot().fetchSemanticsNode().boundsInRoot
+            b.width > b.height
+        }
+        rule.waitForIdle()
+
+        val backBounds = rule.onNodeWithContentDescription("Back").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val titleBounds = rule.onNodeWithText("QA_Hidden_Video", substring = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val optionsBounds = rule.onNodeWithTag("video_top_options_row").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val enhanceBounds = rule.onNodeWithContentDescription("Enhanced mode").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+
+        assertTrue(
+            "Landscape Title ($titleBounds) must sit strictly right of Back ($backBounds)",
+            titleBounds.left >= backBounds.right - 1f
+        )
+        assertTrue(
+            "Landscape Options ($optionsBounds) must stay on Row 1 strictly right of Title ($titleBounds)",
+            optionsBounds.left >= titleBounds.right - 1f && optionsBounds.top < titleBounds.bottom + 24f
+        )
+
+        // Trigger both brightness (left) and volume (right) bars in landscape and verify size + zero overlap
+        rule.onRoot().performTouchInput {
+            swipe(
+                start = androidx.compose.ui.geometry.Offset(width * 0.14f, height * 0.62f),
+                end = androidx.compose.ui.geometry.Offset(width * 0.14f, height * 0.36f),
+                durationMillis = 120
+            )
+        }
+        Thread.sleep(150)
+        val autoBounds = rule.onNodeWithTag("video_brightness_auto_button").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val bBounds = rule.onNodeWithTag("video_brightness_bar").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val topRowBottom = maxOf(backBounds.bottom, titleBounds.bottom, optionsBounds.bottom)
+        assertTrue("Sys button ($autoBounds) must sit above brightness slider ($bBounds)", autoBounds.bottom <= bBounds.top + 1f)
+        assertTrue("Sys button ($autoBounds) must stay below Row 1 ($topRowBottom)", autoBounds.top >= topRowBottom - 1f)
+        assertTrue("Brightness slider ($bBounds) must stay above bottom controls (${enhanceBounds.top})", bBounds.bottom <= enhanceBounds.top + 1f)
+
+        rule.onRoot().performTouchInput {
+            swipe(
+                start = androidx.compose.ui.geometry.Offset(width * 0.86f, height * 0.62f),
+                end = androidx.compose.ui.geometry.Offset(width * 0.86f, height * 0.36f),
+                durationMillis = 120
+            )
+        }
+        Thread.sleep(150)
+        val vBounds = rule.onNodeWithTag("video_volume_bar").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue("Landscape Volume slider ($vBounds) must stay below Row 1 ($topRowBottom)", vBounds.top >= topRowBottom - 1f)
+        assertTrue("Landscape Volume slider ($vBounds) must stay above bottom controls (${enhanceBounds.top})", vBounds.bottom <= enhanceBounds.top + 1f)
+    }
+
+    @Test fun brightnessSystemToggleDefaultsOnAndPersistsUserChoice() {
+        // Verify preference defaults to ON when unset
+        main {
+            context.getSharedPreferences("ymedia_prefs", Context.MODE_PRIVATE)
+                .edit().remove("player_auto_brightness").commit()
+            AppPreferences.clearCache()
+            assertTrue(AppPreferences(context).isAutoBrightnessEnabled())
+            VideoPlaybackManager.player!!.pause()
+        }
+        rule.waitForIdle()
+
+        // Swipe left edge to reveal brightness bar + Sys button, then toggle Sys ON -> assert ON -> toggle OFF -> assert OFF
+        rule.onRoot().performTouchInput {
+            swipe(
+                start = androidx.compose.ui.geometry.Offset(width * 0.14f, height * 0.62f),
+                end = androidx.compose.ui.geometry.Offset(width * 0.14f, height * 0.42f),
+                durationMillis = 120
+            )
+        }
+        Thread.sleep(150)
+        rule.onNodeWithTag("video_brightness_auto_button").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        assertTrue(AppPreferences(context).isAutoBrightnessEnabled())
+        assertEquals(
+            "Phone system brightness on",
+            rule.onNodeWithTag("video_brightness_auto_button").fetchSemanticsNode()
+                .config[SemanticsProperties.ContentDescription].firstOrNull()
+        )
+
+        rule.onNodeWithTag("video_brightness_auto_button").performClick()
+        rule.waitForIdle()
+        assertFalse(AppPreferences(context).isAutoBrightnessEnabled())
+        assertEquals(
+            "Phone system brightness off",
+            rule.onNodeWithTag("video_brightness_auto_button").fetchSemanticsNode()
+                .config[SemanticsProperties.ContentDescription].firstOrNull()
+        )
+
+        // Recreate Activity and verify user's OFF setup is remembered
+        scenario.recreate()
+        waitFor { VideoPlaybackManager.player != null }
+        main { VideoPlaybackManager.player!!.pause() }
+        rule.waitForIdle()
+
+        assertFalse(AppPreferences(context).isAutoBrightnessEnabled())
+        rule.onRoot().performTouchInput {
+            swipe(
+                start = androidx.compose.ui.geometry.Offset(width * 0.14f, height * 0.62f),
+                end = androidx.compose.ui.geometry.Offset(width * 0.14f, height * 0.42f),
+                durationMillis = 120
+            )
+        }
+        Thread.sleep(150)
+        rule.onNodeWithTag("video_brightness_auto_button").assertIsDisplayed()
+        assertEquals(
+            "Phone system brightness off",
+            rule.onNodeWithTag("video_brightness_auto_button").fetchSemanticsNode()
+                .config[SemanticsProperties.ContentDescription].firstOrNull()
+        )
+    }
+
+    @Test fun brightnessAndVolumeSlidersAutoHideTwoSecondsAfterOpenAndTouchRelease() {
+        main {
+            AppPreferences(context).setBrightnessGestureEnabled(true)
+            AppPreferences(context).setVolumeGestureEnabled(true)
+            VideoPlaybackManager.player!!.pause()
+        }
+        rule.waitForIdle()
+
+        // Allow initial 2-second open window to finish and confirm both sliders hide automatically
+        Thread.sleep(2300)
+        rule.waitForIdle()
+        rule.onNodeWithTag("video_brightness_bar").assertDoesNotExist()
+        rule.onNodeWithTag("video_volume_bar").assertDoesNotExist()
+
+        // Drag vertically on left edge (brightness): remains visible after release, then hides after 2s
+        rule.onRoot().performTouchInput {
+            swipe(
+                start = androidx.compose.ui.geometry.Offset(width * 0.16f, height * 0.60f),
+                end = androidx.compose.ui.geometry.Offset(width * 0.16f, height * 0.36f),
+                durationMillis = 150
+            )
+        }
+        Thread.sleep(250)
+        rule.onNodeWithTag("video_brightness_bar").assertIsDisplayed()
+        Thread.sleep(900)
+        rule.onNodeWithTag("video_brightness_bar").assertIsDisplayed()
+        rule.waitUntil(3_000) { rule.onAllNodesWithTag("video_brightness_bar").fetchSemanticsNodes().isEmpty() }
+        rule.onNodeWithTag("video_brightness_bar").assertDoesNotExist()
+
+        // Drag vertically on right edge (volume): remains visible after release, then hides after 2s
+        rule.onRoot().performTouchInput {
+            swipe(
+                start = androidx.compose.ui.geometry.Offset(width * 0.84f, height * 0.60f),
+                end = androidx.compose.ui.geometry.Offset(width * 0.84f, height * 0.36f),
+                durationMillis = 150
+            )
+        }
+        Thread.sleep(250)
+        rule.onNodeWithTag("video_volume_bar").assertIsDisplayed()
+        Thread.sleep(900)
+        rule.onNodeWithTag("video_volume_bar").assertIsDisplayed()
+        rule.waitUntil(3_000) { rule.onAllNodesWithTag("video_volume_bar").fetchSemanticsNodes().isEmpty() }
+        rule.onNodeWithTag("video_volume_bar").assertDoesNotExist()
     }
 
 }

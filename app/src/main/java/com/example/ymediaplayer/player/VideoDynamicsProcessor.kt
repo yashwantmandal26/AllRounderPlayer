@@ -40,7 +40,10 @@ internal class VideoDynamics {
         val rms = sqrt(power)
         var target = if (leveling && rms > 0.015) (0.13 / rms).coerceIn(0.33, 3.0) else 1.0
         if (night > 0f) {
-            val compression = if (rms > 0.12) (0.12 / rms).pow(0.75) else 1.0
+            val compression = if (rms > 0.12) {
+                val ratio = 0.12 / rms
+                sqrt(ratio * sqrt(ratio))
+            } else 1.0
             target *= 1.0 + night * (compression * 1.35 - 1.0)
         }
         val coefficient = if (target < gain) gainAttack else gainRelease

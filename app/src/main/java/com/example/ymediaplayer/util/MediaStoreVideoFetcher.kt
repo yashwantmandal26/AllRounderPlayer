@@ -14,6 +14,7 @@ import coil3.fetch.FetchResult
 import coil3.fetch.Fetcher
 import coil3.fetch.ImageFetchResult
 import coil3.request.Options
+import coil3.video.videoFrameOption
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -25,14 +26,10 @@ class MediaStoreVideoFetcher(
 ) : Fetcher {
 
     companion object {
-        // High-speed static in-memory LRU cache to make thumbnail reloads instantaneous (0ms)
-        private val maxMemory = (Runtime.getRuntime().maxMemory() / 1024).toInt()
-        private val cacheSizeKb = (maxMemory / 4).coerceIn(48 * 1024, 192 * 1024)
-
-        val memoryCache = object : android.util.LruCache<String, Bitmap>(cacheSizeKb) {
-            override fun sizeOf(key: String, bitmap: Bitmap): Int {
-                return (bitmap.byteCount / 1024).coerceAtLeast(1)
-            }
+        private val hasMigratedLegacyCache = java.util.concurrent.atomic.AtomicBoolean(false)
+        private val sha256ThreadLocal = object : ThreadLocal<java.security.MessageDigest>() {
+            override fun initialValue(): java.security.MessageDigest =
+                java.security.MessageDigest.getInstance("SHA-256")
         }
 
         fun getThumbDirectory(context: Context): java.io.File {
@@ -43,15 +40,24 @@ class MediaStoreVideoFetcher(
         }
 
         fun getCacheKey(uri: Uri): String {
-            return java.security.MessageDigest.getInstance("SHA-256")
-                .digest(uri.toString().toByteArray())
-                .joinToString("") { "%02x".format(it) }
+            val digest = sha256ThreadLocal.get() ?: java.security.MessageDigest.getInstance("SHA-256")
+            digest.reset()
+            val bytes = digest.digest(uri.toString().toByteArray())
+            val hex = "0123456789abcdef"
+            return buildString(bytes.size * 2) {
+                for (b in bytes) {
+                    val v = b.toInt() and 0xff
+                    append(hex[v ushr 4])
+                    append(hex[v and 0x0f])
+                }
+            }
         }
 
         /**
          * Migrate legacy thumbnails from cacheDir to persistent filesDir so existing thumbnails are not lost.
          */
         fun migrateOldCacheIfNeeded(context: Context) {
+            if (!hasMigratedLegacyCache.compareAndSet(false, true)) return
             try {
                 val oldDir = java.io.File(context.cacheDir, "video_thumbs_frame3_v3")
                 val newDir = getThumbDirectory(context)
@@ -69,38 +75,31 @@ class MediaStoreVideoFetcher(
         }
 
         /**
-         * Preload and warm up thumbnails in memory cache for instant, zero-flicker display on app launch.
+         * Preloads only the first visible batch of thumbnails into Coil's single MemoryCache.
          */
-        fun warmUpThumbnails(context: Context, uris: List<Uri>) {
+        fun warmUpThumbnails(context: Context, uris: List<Uri>, limit: Int = 18) {
             if (uris.isEmpty()) return
+            val appContext = context.applicationContext
             CoroutineScope(Dispatchers.IO).launch {
-                migrateOldCacheIfNeeded(context)
-                val thumbDir = getThumbDirectory(context)
+                migrateOldCacheIfNeeded(appContext)
+                val thumbDir = getThumbDirectory(appContext)
                 val opts = android.graphics.BitmapFactory.Options().apply {
                     inPreferredConfig = Bitmap.Config.RGB_565
                 }
-                val imageLoader = coil3.SingletonImageLoader.get(context)
-                val targetUris = uris.take(80)
+                val imageLoader = coil3.SingletonImageLoader.get(appContext)
+                val memCache = imageLoader.memoryCache ?: return@launch
+                val targetUris = uris.take(limit)
                 for (uri in targetUris) {
+                    val memKey = coil3.memory.MemoryCache.Key("video-thumb-v4:$uri")
+                    if (memCache[memKey] != null) continue
                     val key = getCacheKey(uri)
-                    var bmp = memoryCache.get(key)
-                    if (bmp == null || bmp.isRecycled) {
-                        val file = java.io.File(thumbDir, "$key.webp")
-                        if (file.exists() && file.length() > 0) {
-                            try {
-                                bmp = android.graphics.BitmapFactory.decodeFile(file.absolutePath, opts)
-                                if (bmp != null) {
-                                    memoryCache.put(key, bmp)
-                                }
-                            } catch (_: Throwable) {}
-                        }
-                    }
-                    if (bmp != null && !bmp.isRecycled) {
+                    val file = java.io.File(thumbDir, "$key.webp")
+                    if (file.exists() && file.length() > 0) {
                         try {
-                            imageLoader.memoryCache?.set(
-                                coil3.memory.MemoryCache.Key("video-thumb-v4:$uri"),
-                                coil3.memory.MemoryCache.Value(bmp.asImage())
-                            )
+                            val bmp = android.graphics.BitmapFactory.decodeFile(file.absolutePath, opts)
+                            if (bmp != null && !bmp.isRecycled) {
+                                memCache[memKey] = coil3.memory.MemoryCache.Value(bmp.asImage())
+                            }
                         } catch (_: Throwable) {}
                     }
                 }
@@ -113,22 +112,10 @@ class MediaStoreVideoFetcher(
         if (scheme != ContentResolver.SCHEME_CONTENT && scheme != ContentResolver.SCHEME_FILE) return null
 
         val cacheKey = getCacheKey(uri)
-
-        // 1. ULTRA-FAST PATH: Check in-memory LRU cache (0ms lookup, 0 disk I/O, 0 decode)
-        memoryCache.get(cacheKey)?.let { memBmp ->
-            if (!memBmp.isRecycled) {
-                return ImageFetchResult(
-                    image = memBmp.asImage(),
-                    isSampled = false,
-                    dataSource = DataSource.MEMORY
-                )
-            }
-        }
-
         val thumbDir = getThumbDirectory(context)
         val cacheFile = java.io.File(thumbDir, "$cacheKey.webp")
 
-        // 2. DISK PATH: Check persistent WebP disk cache, populate memory cache, return
+        // 1. DISK PATH: Check persistent WebP disk cache, return to Coil MemoryCache
         if (cacheFile.exists() && cacheFile.length() > 0) {
             try {
                 val opts = android.graphics.BitmapFactory.Options().apply {
@@ -137,7 +124,6 @@ class MediaStoreVideoFetcher(
                 val cachedBmp = android.graphics.BitmapFactory.decodeFile(cacheFile.absolutePath, opts)
                     ?: android.graphics.BitmapFactory.decodeFile(cacheFile.absolutePath)
                 if (cachedBmp != null) {
-                    memoryCache.put(cacheKey, cachedBmp)
                     return ImageFetchResult(
                         image = cachedBmp.asImage(),
                         isSampled = false,
@@ -147,7 +133,7 @@ class MediaStoreVideoFetcher(
             } catch (_: Exception) {}
         }
 
-        // 3. EXTRACTION:
+        // 2. EXTRACTION:
         // Try hardware-accelerated MediaStore thumbnail on Android Q+ (1-2ms lookup)
         var bitmap: Bitmap? = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uri.scheme == ContentResolver.SCHEME_CONTENT) {
@@ -164,7 +150,6 @@ class MediaStoreVideoFetcher(
         }
 
         if (bitmap != null) {
-            memoryCache.put(cacheKey, bitmap)
             try {
                 val tempFile = java.io.File(thumbDir, "${cacheKey}_tmp.webp")
                 java.io.FileOutputStream(tempFile).use { out ->
@@ -190,6 +175,9 @@ class MediaStoreVideoFetcher(
 
     class Factory : Fetcher.Factory<Uri> {
         override fun create(data: Uri, options: Options, imageLoader: ImageLoader): Fetcher? {
+            if (options.videoFrameOption == android.media.MediaMetadataRetriever.OPTION_CLOSEST) {
+                return null
+            }
             val scheme = data.scheme
             if (scheme == ContentResolver.SCHEME_CONTENT || scheme == ContentResolver.SCHEME_FILE) {
                 val path = data.path ?: ""

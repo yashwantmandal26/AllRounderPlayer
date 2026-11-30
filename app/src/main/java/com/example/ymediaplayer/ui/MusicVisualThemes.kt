@@ -8,6 +8,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -18,264 +19,288 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ymediaplayer.data.MusicItem
 import com.example.ymediaplayer.theme.LocalAppColors
 import kotlin.math.*
 
-/** Read animation state in drawing/layer blocks, keeping per-frame work out of composition. */
+/**
+ * Renders the Square Card or Circular Pulse Spectrum music player artwork.
+ * Reads live audio state inside draw/layer blocks to avoid per-frame recompositions.
+ */
 @Composable
 internal fun MusicVisualTheme(
     style: String, song: MusicItem, progress: Float,
     phase: () -> Float, spin: () -> Float, energy: () -> Float,
     bands: () -> FloatArray, waveform: () -> FloatArray,
-    cardSize: androidx.compose.ui.unit.Dp = 286.dp
+    cardSize: Dp = 286.dp,
+    bass: () -> Float = energy,
+    spectrum: () -> FloatArray = bands
 ) {
+    if (style.equals("SPECTRUM", ignoreCase = true)) {
+        CircularSpectrumVisualTheme(
+            song = song,
+            phase = phase,
+            bass = bass,
+            spectrum = spectrum,
+            cardSize = cardSize
+        )
+        return
+    }
+
     val c = LocalAppColors.current
-    val accent = c.accentBlue
-    val cyan = Color(0xFF56DDE5)
-    val violet = Color(0xFFA69AFF)
-    val ink = Color(0xFF101827)
-    val foreground = if (c.isDark) Color.White else ink
-    val rim = Brush.linearGradient(listOf(Color.White.copy(0.7f), accent.copy(0.2f), Color.White.copy(0.15f)))
-    val stageSize = if (style == "CARD") cardSize + 24.dp else 320.dp
-    val stageHeight = if (style == "CARD") cardSize + 24.dp else 290.dp
-    Box(Modifier.size(stageSize, stageHeight), contentAlignment = Alignment.Center) {
-        when (style) {
-            "CASSETTE" -> {
-                Column(Modifier.width(300.dp).height(198.dp)
-                    .graphicsLayer { rotationZ = sin(phase() * 0.4f) * 0.5f }
-                    .shadow(16.dp, RoundedCornerShape(20.dp))
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Brush.linearGradient(listOf(Color(0xFF344052), Color(0xFF111723))))
-                    .border(1.dp, rim, RoundedCornerShape(20.dp)).padding(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Album(song, Modifier.size(32.dp).clip(RoundedCornerShape(7.dp)))
-                        Column(Modifier.weight(1f).padding(start = 9.dp)) {
-                            Text("STUDIO / SIDE A", color = Color(0xFF92A4B9), fontSize = 8.sp, letterSpacing = 1.5.sp)
-                            Text(song.title, color = Color.White, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Text("C•90", color = Color(0xFFFFCE8C), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-                    Canvas(Modifier.fillMaxWidth().weight(1f).padding(vertical = 8.dp)) {
-                        val radius = size.height * 0.38f
-                        drawRoundRect(Color(0xFF080D15), cornerRadius = androidx.compose.ui.geometry.CornerRadius(14f,14f))
-                        val centers = listOf(Offset(size.width * 0.25f, center.y), Offset(size.width * 0.75f, center.y))
-                        drawLine(Color(0xFF88633E), centers[0], centers[1], radius * 0.5f)
-                        centers.forEachIndexed { index, point ->
-                            val fill = if (index == 0) 1f - progress * 0.45f else 0.55f + progress * 0.45f
-                            drawCircle(Color(0xFF755239), radius * fill, point)
-                            drawCircle(Color(0xFFB7A088), radius * fill, point, style = Stroke(1.dp.toPx()))
-                            drawCircle(Color(0xFF263448), radius * 0.52f, point)
-                            rotate(spin() * if (index == 0) 2f else 2.35f, point) {
-                                repeat(6) { spoke ->
-                                    rotate(spoke * 60f, point) {
-                                        drawLine(Color(0xFFD8E1EB), point + Offset(radius * 0.21f,0f),
-                                            point + Offset(radius * 0.44f,0f), 3.dp.toPx(), StrokeCap.Round)
-                                    }
-                                }
-                            }
-                            drawCircle(Color(0xFF070B10), radius * 0.16f, point)
-                        }
-                        repeat(4) { index ->
-                            val p = Offset(if(index % 2 == 0) 9f else size.width - 9f,
-                                if(index < 2) 9f else size.height - 9f)
-                            drawCircle(Color(0xFF7F8A99), 2.dp.toPx(), p)
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("ANALOG • STEREO", color = Color(0xFFB7C4D3), fontSize = 8.sp, letterSpacing = 1.sp)
-                        Canvas(Modifier.width(92.dp).height(10.dp)) {
-                            phase() // Invalidate the meter when the shared animation clock advances.
-                            val levels = bands()
-                            repeat(18) { i ->
-                                val value = levels.getOrElse(i * levels.size / 18) { 0f }.coerceIn(0f,1f)
-                                drawRoundRect((if(i > 14) Color(0xFFFF9C78) else cyan).copy(alpha = 0.2f + value * 0.8f),
-                                    Offset(i * size.width / 18, 0f), Size(size.width / 24, size.height))
-                            }
-                        }
-                    }
-                }
-            }
-            "CARD" -> {
-                val cardShape = RoundedCornerShape(24.dp)
-                val backCardShape = RoundedCornerShape(22.dp)
-                val rim3d = Brush.linearGradient(
-                    listOf(
-                        Color.White.copy(alpha = 0.55f),
-                        c.accentBlue.copy(alpha = 0.35f),
-                        c.accentGreen.copy(alpha = 0.35f),
-                        Color.Black.copy(alpha = 0.35f)
-                    )
-                )
-                Box(Modifier.size(cardSize + 24.dp), contentAlignment = Alignment.Center) {
-                    // Ambient radial glow behind the 3D card following app VIBGYOR color theme
-                    Box(
-                        Modifier
-                            .size(cardSize + 24.dp)
-                            .background(
-                                Brush.radialGradient(
-                                    listOf(
-                                        c.accentBlue.copy(alpha = 0.38f),
-                                        c.accentGreen.copy(alpha = 0.24f),
-                                        Color.Transparent
-                                    )
-                                ),
-                                CircleShape
-                            )
-                    )
-                    // 3D depth back-plate layer
-                    Box(
-                        Modifier
-                            .size(cardSize - 18.dp)
-                            .offset(y = 11.dp)
-                            .clip(backCardShape)
-                            .background(Color(0xFF141826).copy(alpha = 0.55f))
-                            .border(1.dp, Color.White.copy(alpha = 0.10f), backCardShape)
-                    )
-                    // Main big HD 3D square album card
-                    Box(
-                        Modifier
-                            .size(cardSize)
-                            .graphicsLayer {
-                                cameraDistance = 14f * density
-                                shadowElevation = 28.dp.toPx()
-                                shape = cardShape
-                                clip = false
-                            }
-                            .shadow(
-                                elevation = 28.dp,
-                                shape = cardShape,
-                                ambientColor = c.accentBlue.copy(alpha = 0.52f),
-                                spotColor = c.accentGreen.copy(alpha = 0.45f)
-                            )
-                            .clip(cardShape)
-                            .border(1.5.dp, rim3d, cardShape)
-                    ) {
-                        Album(song, Modifier.fillMaxSize(), highQuality = true)
-                        // Subtle top-left 3D glass sheen highlight
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .fillMaxHeight(0.32f)
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(
-                                            Color.White.copy(alpha = 0.14f),
-                                            Color.Transparent
-                                        )
-                                    )
-                                )
+    val stageSize = cardSize + 24.dp
+    val cardShape = RoundedCornerShape(24.dp)
+    val backCardShape = RoundedCornerShape(22.dp)
+    val rim3d = Brush.linearGradient(
+        listOf(
+            Color.White.copy(alpha = 0.55f),
+            c.accentBlue.copy(alpha = 0.35f),
+            c.accentGreen.copy(alpha = 0.35f),
+            Color.Black.copy(alpha = 0.35f)
+        )
+    )
+    Box(Modifier.size(stageSize, stageSize), contentAlignment = Alignment.Center) {
+        // Ambient radial glow behind the 3D card following app VIBGYOR color theme
+        Box(
+            Modifier
+                .size(stageSize)
+                .background(
+                    Brush.radialGradient(
+                        listOf(
+                            c.accentBlue.copy(alpha = 0.38f),
+                            c.accentGreen.copy(alpha = 0.24f),
+                            Color.Transparent
                         )
-                    }
+                    ),
+                    CircleShape
+                )
+        )
+        // 3D depth back-plate layer
+        Box(
+            Modifier
+                .size(cardSize - 18.dp)
+                .offset(y = 11.dp)
+                .clip(backCardShape)
+                .background(Color(0xFF141826).copy(alpha = 0.55f))
+                .border(1.dp, Color.White.copy(alpha = 0.10f), backCardShape)
+        )
+        // Main big HD 3D square album card
+        Box(
+            Modifier
+                .size(cardSize)
+                .graphicsLayer {
+                    cameraDistance = 14f * density
+                    shape = cardShape
+                    clip = false
                 }
-            }
-            else -> {
-                Canvas(Modifier.fillMaxSize()) {
-                    val t = phase()
-                    val e = energy().coerceIn(0f,1f)
-                    val r = size.minDimension * 0.34f
-                    val colors = listOf(accent, cyan, violet, accent)
-                    drawCircle(Brush.radialGradient(listOf(accent.copy(0.16f + e * 0.08f), Color.Transparent)), size.minDimension * 0.5f)
-                    when(style) {
-                        "SONIC_REACTOR" -> {
-                            val values = bands()
-                            repeat(72) { i ->
-                                val value = values.getOrElse(i * values.size / 72) { 0f }.coerceIn(0f,1f)
-                                val a = i * 2f * PI.toFloat() / 72 - PI.toFloat()/2
-                                val base = r * 0.89f
-                                val length = r * (0.07f + value * 0.38f)
-                                val direction = Offset(cos(a),sin(a))
-                                drawLine(lerp(accent, cyan, i / 72f), center + direction * base,
-                                    center + direction * (base + length), 2.dp.toPx(), StrokeCap.Round)
-                            }
-                            rotate(t * 12f) {
-                                repeat(3) { i -> drawArc(colors[i].copy(0.55f), i*120f, 64f, false,
-                                    center - Offset(r*0.81f,r*0.81f), Size(r*1.62f,r*1.62f), style = Stroke(1.dp.toPx())) }
-                            }
-                        }
-                        "WAVE" -> {
-                            val samples = waveform()
-                            repeat(4) { layer ->
-                                val path = Path()
-                                repeat(121) { i ->
-                                    val fraction = i / 120f
-                                    val sample = samples.getOrElse(i * samples.size / 121) { 0f }.coerceIn(-1f,1f)
-                                    val envelope = sin(fraction * PI.toFloat())
-                                    val wave = sin(fraction * PI.toFloat() * (3f + layer * 0.4f) + t * (1f + layer * 0.14f))
-                                    val y = size.height * (0.55f + layer * 0.035f) +
-                                        envelope * (wave * r * (0.16f + e * 0.25f) + sample * r * 0.28f)
-                                    if(i == 0) path.moveTo(0f,y) else path.lineTo(size.width * fraction,y)
-                                }
-                                val ribbon = Brush.horizontalGradient(
-                                    0f to Color.Transparent, 0.13f to colors[layer].copy(0.65f),
-                                    0.87f to colors[layer].copy(0.65f), 1f to Color.Transparent)
-                                drawPath(path, ribbon, alpha = 0.16f, style = Stroke((12-layer*2).dp.toPx(), cap = StrokeCap.Round))
-                                drawPath(path, ribbon, style = Stroke((1.8f-layer*0.25f).dp.toPx(), cap = StrokeCap.Round))
-                            }
-                        }
-                        "ECLIPSE" -> {
-                            val gold = Color(0xFFFFC780)
-                            drawCircle(Brush.radialGradient(listOf(Color.Transparent, gold.copy(0.05f), gold.copy(0.28f), Color.Transparent)), r * 1.32f)
-                            repeat(96) { i ->
-                                val a = i * 2f * PI.toFloat()/96
-                                val shimmer = 0.5f + 0.5f*sin(a*3f+t)
-                                val direction = Offset(cos(a), sin(a))
-                                drawLine(gold.copy(0.12f+shimmer*0.35f), center + direction*r*0.91f,
-                                    center + direction*r*(0.96f+shimmer*0.18f+e*0.08f), 1.dp.toPx())
-                            }
-                            rotate(t*9f) {
-                                drawOval(gold.copy(0.25f), center-Offset(r*1.35f,r*0.37f), Size(r*2.7f,r*0.74f), style=Stroke(1.dp.toPx()))
-                                drawCircle(gold,3.dp.toPx(),center+Offset(r*1.35f,0f))
-                            }
-                        }
-                        else -> { // Aurora Orb: flowing orbital bands around a stable artwork core.
-                            repeat(5) { layer ->
-                                rotate(t * (7f + layer*3f) + layer*34f) {
-                                    val rx = r * (1.0f + layer*0.035f)
-                                    val ry = r * (0.64f + layer*0.065f)
-                                    drawOval(Brush.sweepGradient(colors.map { it.copy(0.45f) }),
-                                        center-Offset(rx,ry),Size(rx*2,ry*2),style=Stroke((1.2f+layer*0.15f).dp.toPx()))
-                                }
-                            }
-                        }
-                    }
-                    if(style != "WAVE") repeat(12) { i ->
-                        val a = i*2f*PI.toFloat()/12+t*0.12f
-                        val d = r*(1.25f+0.09f*sin(i.toFloat()+t))
-                        drawCircle(colors[i%3].copy(0.22f), (0.7f+i%3*0.35f).dp.toPx(),center+Offset(cos(a)*d,sin(a)*d))
-                    }
-                }
-                val artSize = when(style) { "WAVE" -> 174.dp; "SONIC_REACTOR" -> 154.dp; "ECLIPSE" -> 170.dp; else -> 156.dp }
-                val shape = if(style == "WAVE") RoundedCornerShape(30.dp) else CircleShape
-                Box(Modifier.size(artSize).graphicsLayer {
-                    if(style == "WAVE") { translationY = -20.dp.toPx(); rotationZ = sin(phase()*0.5f)*1f }
-                }.shadow(16.dp,shape).clip(shape).border(1.5.dp,rim,shape)) {
-                    Album(song,Modifier.fillMaxSize())
-                }
-            }
+                .shadow(
+                    elevation = 28.dp,
+                    shape = cardShape,
+                    ambientColor = c.accentBlue.copy(alpha = 0.52f),
+                    spotColor = c.accentGreen.copy(alpha = 0.45f)
+                )
+                .clip(cardShape)
+                .border(1.5.dp, rim3d, cardShape)
+        ) {
+            Album(song, Modifier.fillMaxSize(), highQuality = true)
+            // Subtle top-left 3D glass sheen highlight
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.32f)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.14f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+            )
         }
     }
+}
+
+private const val RADIAL_BAR_COUNT = 84
+
+/**
+ * High-contrast circular audio spectrum visualizer:
+ * 84 tightly packed radial pill bars hugging a bass-reactive circular thumbnail
+ * with fluid ~0.1s wave envelope, zero frame-shadow overhead, and crisp baseline settle.
+ */
+@Composable
+private fun CircularSpectrumVisualTheme(
+    song: MusicItem,
+    phase: () -> Float,
+    bass: () -> Float,
+    spectrum: () -> FloatArray,
+    cardSize: Dp
+) {
+    val c = LocalAppColors.current
+    val stageSize = cardSize + 34.dp
+    val centerArtSize = cardSize * 0.54f
+
+    // Preallocated scratch buffers (zero heap allocations during 60/120Hz draw calls)
+    val rawRadial = remember { FloatArray(RADIAL_BAR_COUNT) }
+    val smoothRadial = remember { FloatArray(RADIAL_BAR_COUNT) }
+
+    val barCoreBase = if (c.isDark) Color.White else Color(0xFF0F172A)
+    val barHighlight = if (c.isDark) c.accentBlue else c.accentBlue
+    val barPeakGlow = if (c.isDark) c.accentGreen else c.accentGreen
+    val rimColor = if (c.isDark) Color.White.copy(alpha = 0.70f) else Color(0xFF0F172A).copy(alpha = 0.72f)
+
+    Box(Modifier.size(stageSize, stageSize), contentAlignment = Alignment.Center) {
+        // Bass-reactive ambient halo behind the circular spectrum
+        Box(
+            Modifier
+                .size(stageSize)
+                .graphicsLayer {
+                    val b = bass().coerceIn(0f, 1f)
+                    val s = 0.90f + b * 0.16f
+                    scaleX = s
+                    scaleY = s
+                    alpha = 0.36f + b * 0.64f
+                }
+                .background(
+                    Brush.radialGradient(
+                        listOf(
+                            c.accentBlue.copy(alpha = if (c.isDark) 0.42f else 0.24f),
+                            c.accentGreen.copy(alpha = if (c.isDark) 0.22f else 0.12f),
+                            Color.Transparent
+                        )
+                    ),
+                    CircleShape
+                )
+        )
+
+        // 96-bar radial audio spectrum canvas
+        Canvas(Modifier.fillMaxSize()) {
+            val spec = spectrum()
+            val bassAmt = bass().coerceIn(0f, 1f)
+            // Primary bass crown stays anchored near top-left (~10:30-11:00) with subtle organic sway
+            val rotOffset = -2.08f + sin(phase() * 0.65f) * 0.14f
+
+            val minSide = size.minDimension
+            val artRadius = (centerArtSize.toPx() * 0.5f) * (1f + bassAmt * 0.085f)
+            val baseRadius = artRadius + 3.5.dp.toPx()
+            val maxBarLen = ((minSide * 0.5f) - baseRadius - 3.dp.toPx()).coerceAtLeast(24.dp.toPx())
+            val minBarLen = 2.0.dp.toPx()
+            val strokePx = (minSide / 155f).coerceIn(1.8.dp.toPx(), 3.0.dp.toPx())
+            val glowStrokePx = strokePx * 2.15f
+
+            val cx = size.width * 0.5f
+            val cy = size.height * 0.5f
+
+            // Crisp outer hairline ring separating thumbnail and radial spectrum bars
+            drawCircle(
+                color = rimColor.copy(alpha = (0.35f + bassAmt * 0.45f).coerceIn(0f, 0.85f)),
+                radius = artRadius + 1.5.dp.toPx(),
+                center = Offset(cx, cy),
+                style = Stroke(width = 1.2.dp.toPx())
+            )
+
+            // Map 48 log-spectrum bins across 96 bars (symmetrical bass-to-treble flanks with slight right harmonic offset)
+            val halfBars = RADIAL_BAR_COUNT / 2
+            val specLen = spec.size.coerceAtLeast(1)
+            for (k in 0 until halfBars) {
+                val t = k.toFloat() / (halfBars - 1).coerceAtLeast(1)
+                val fPos = t * (specLen - 1)
+                val idx0 = fPos.toInt().coerceIn(0, specLen - 1)
+                val idx1 = (idx0 + 1).coerceIn(0, specLen - 1)
+                val frac = fPos - idx0
+                val primaryVal = (spec[idx0] * (1f - frac) + spec[idx1] * frac).coerceIn(0f, 1f)
+
+                val offsetIdx0 = (idx0 + 2).coerceIn(0, specLen - 1)
+                val offsetIdx1 = (idx1 + 2).coerceIn(0, specLen - 1)
+                val secondaryVal = (spec[offsetIdx0] * (1f - frac) + spec[offsetIdx1] * frac).coerceIn(0f, 1f)
+                val organicRight = (primaryVal * 0.72f + secondaryVal * 0.28f).coerceIn(0f, 1f)
+
+                rawRadial[k] = primaryVal
+                rawRadial[RADIAL_BAR_COUNT - 1 - k] = organicRight
+            }
+
+            // Single-pass light circular wrap smoothing preserves sharp beats while keeping liquid wave silhouette
+            for (i in 0 until RADIAL_BAR_COUNT) {
+                val p = rawRadial[(i - 1 + RADIAL_BAR_COUNT) % RADIAL_BAR_COUNT]
+                val n = rawRadial[(i + 1) % RADIAL_BAR_COUNT]
+                smoothRadial[i] = p * 0.16f + rawRadial[i] * 0.68f + n * 0.16f
+            }
+
+            val stepRad = (2.0 * PI / RADIAL_BAR_COUNT).toFloat()
+            for (i in 0 until RADIAL_BAR_COUNT) {
+                val amp = smoothRadial[i].coerceIn(0f, 1f)
+                // Keep quiet bars tight at minBarLen while transient peaks shoot dramatically outward
+                val shapedAmp = amp * (0.40f + 0.60f * amp)
+                val barLen = minBarLen + shapedAmp * maxBarLen
+                val angle = rotOffset + i * stepRad
+                val cosA = cos(angle)
+                val sinA = sin(angle)
+
+                val startPt = Offset(cx + cosA * baseRadius, cy + sinA * baseRadius)
+                val endPt = Offset(cx + cosA * (baseRadius + barLen), cy + sinA * (baseRadius + barLen))
+
+                if (shapedAmp > 0.06f) {
+                    val glowColor = lerpColor(barHighlight, barPeakGlow, shapedAmp)
+                        .copy(alpha = (0.14f + shapedAmp * 0.38f).coerceIn(0f, 0.55f))
+                    drawLine(
+                        color = glowColor,
+                        start = startPt,
+                        end = endPt,
+                        strokeWidth = glowStrokePx,
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                val coreColor = lerpColor(
+                    lerpColor(barHighlight, barCoreBase, 0.35f + shapedAmp * 0.65f),
+                    barCoreBase,
+                    0.35f
+                ).copy(alpha = (0.55f + shapedAmp * 0.45f).coerceIn(0.55f, 1f))
+                drawLine(
+                    color = coreColor,
+                    start = startPt,
+                    end = endPt,
+                    strokeWidth = strokePx,
+                    cap = StrokeCap.Round
+                )
+            }
+        }
+
+        // Center Circular Song Thumbnail pulsing crisply to sub-bass kicks (no per-frame shadow re-blur overhead)
+        Box(
+            Modifier
+                .size(centerArtSize)
+                .graphicsLayer {
+                    val b = bass().coerceIn(0f, 1f)
+                    val s = 1f + b * 0.085f
+                    scaleX = s
+                    scaleY = s
+                }
+                .clip(CircleShape)
+                .background(Color(0xFF0A0B10))
+                .border(1.6.dp, rimColor, CircleShape)
+        ) {
+            Album(song, Modifier.fillMaxSize(), highQuality = true)
+        }
+    }
+}
+
+private fun lerpColor(start: Color, end: Color, fraction: Float): Color {
+    val t = fraction.coerceIn(0f, 1f)
+    return Color(
+        red = start.red + (end.red - start.red) * t,
+        green = start.green + (end.green - start.green) * t,
+        blue = start.blue + (end.blue - start.blue) * t,
+        alpha = start.alpha + (end.alpha - start.alpha) * t
+    )
 }
 
 @Composable
 private fun Album(song: MusicItem, modifier: Modifier, highQuality: Boolean = false) {
     MusicAlbumArtImage(song.albumArtUri, modifier, seedText = song.title + song.artist, highQuality = highQuality)
-}
-
-@Composable
-private fun MiniSpectrum(color: Color, bands: () -> FloatArray, clock: () -> Float, modifier: Modifier) {
-    Canvas(modifier) {
-        clock()
-        val values = bands()
-        repeat(16) { i ->
-            val value = values.getOrElse(i * values.size / 16) { 0f }.coerceIn(0f,1f)
-            val height = size.height * (0.12f + value * 0.88f)
-            drawLine(color.copy(0.8f),Offset(i*size.width/16,center.y-height/2),
-                Offset(i*size.width/16,center.y+height/2),2.dp.toPx(),StrokeCap.Round)
-        }
-    }
 }
 
 @Composable
@@ -295,26 +320,31 @@ internal fun VinylRecordHighlights(spin: () -> Float, modifier: Modifier = Modif
             val dotRadius = r * 0.972f
             val dotCount = 36
             for (d in 0 until dotCount) {
-                val angle = (d * 2.0 * PI / dotCount).toFloat()
-                val p = Offset(center.x + cos(angle) * dotRadius, center.y + sin(angle) * dotRadius)
+                val angle = (d * 360f / dotCount) * (Math.PI / 180.0)
+                val dx = center.x + (dotRadius * cos(angle)).toFloat()
+                val dy = center.y + (dotRadius * sin(angle)).toFloat()
                 drawCircle(
-                    color = Color.White.copy(alpha = if (d % 3 == 0) 0.48f else 0.20f),
-                    radius = if (d % 3 == 0) 1.7.dp.toPx() else 1.05.dp.toPx(),
-                    center = p
+                    color = Color.White.copy(if (d % 3 == 0) 0.26f else 0.11f),
+                    radius = if (d % 3 == 0) 1.5.dp.toPx() else 0.9.dp.toPx(),
+                    center = Offset(dx, dy)
                 )
             }
         }
-        drawCircle(Color(0xFF9DA9BA).copy(0.48f), r - 1.dp.toPx(), style = Stroke(1.2.dp.toPx()))
-        rotate(spin() * 0.08f) {
-            drawArc(
-                Brush.sweepGradient(listOf(Color.Transparent, Color.White.copy(0.18f), Color.Transparent, Color.White.copy(0.05f), Color.Transparent)),
-                0f, 360f, false, style = Stroke(1.5.dp.toPx())
-            )
-            drawArc(
-                Color.White.copy(0.075f), 218f, 58f, false,
-                Offset(r * 0.08f, r * 0.08f), Size(r * 1.84f, r * 1.84f),
-                style = Stroke(r * 0.22f)
-            )
-        }
+        // Soft overhead studio lighting reflection cone across the lacquer grooves
+        drawArc(
+            Brush.sweepGradient(
+                listOf(
+                    Color.Transparent,
+                    Color.White.copy(0.08f),
+                    Color.Transparent,
+                    Color.White.copy(0.05f),
+                    Color.Transparent
+                )
+            ),
+            0f,
+            360f,
+            false,
+            style = Stroke(r * 0.34f)
+        )
     }
 }

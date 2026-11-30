@@ -26,9 +26,11 @@ innertubex = "v0.7.0"
 newpipeExtractor = "v0.26.3"
 libtorrent4j = "2.1.0-39"
 androidxBrowser = "1.8.0"
+backdrop = "2.0.1"
 
 [libraries]
 androidx-browser = { module = "androidx.browser:browser", version.ref = "androidxBrowser" }
+kyant-backdrop = { module = "io.github.kyant0:backdrop", version.ref = "backdrop" }
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "androidxCore" }
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "androidxActivity" }
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "androidxComposeBom" }

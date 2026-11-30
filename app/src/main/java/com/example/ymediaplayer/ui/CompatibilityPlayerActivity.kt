@@ -57,6 +57,7 @@ class CompatibilityPlayerActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        DisplayRefreshRateHelper.applyWindowRefreshRate(this)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).apply {
             hide(WindowInsetsCompat.Type.systemBars())
@@ -222,7 +223,7 @@ class CompatibilityPlayerActivity : Activity() {
                         startPlayback(uri, forceSoftware = true, startPositionMs = resumeAt)
                     } else {
                         status.text = "The readable portion of this file could not be recovered"
-                        Toast.makeText(this, status.text, Toast.LENGTH_LONG).show()
+                        AppToast.showLong(this, status.text)
                     }
                 }
                 MediaPlayer.Event.EndReached -> {
@@ -231,6 +232,11 @@ class CompatibilityPlayerActivity : Activity() {
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        DisplayRefreshRateHelper.applyWindowRefreshRate(this)
     }
 
     override fun onPause() {

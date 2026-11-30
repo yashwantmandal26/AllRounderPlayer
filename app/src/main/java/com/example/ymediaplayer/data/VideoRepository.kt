@@ -61,6 +61,9 @@ class VideoRepository(private val context: Context) {
         private var memoryCachedFolders: List<VideoFolder>? = null
         @Volatile
         private var lastCacheTime: Long = 0L
+        @Volatile
+        private var lastMediaStoreVersion: String? = null
+        private val diskCacheLoadLock = Any()
 
         private val json = Json {
             ignoreUnknownKeys = true
@@ -68,13 +71,13 @@ class VideoRepository(private val context: Context) {
             coerceInputValues = true
         }
 
-        val videoDimensionsCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Int>>()
+        private val videoDimensionsCache = android.util.LruCache<String, Pair<Int, Int>>(512)
 
-        fun getCachedVideoDimensions(uriString: String): Pair<Int, Int>? = videoDimensionsCache[uriString]
+        fun getCachedVideoDimensions(uriString: String): Pair<Int, Int>? = videoDimensionsCache.get(uriString)
 
         @androidx.annotation.WorkerThread
         fun getVideoDimensions(uriString: String): Pair<Int, Int>? {
-            videoDimensionsCache[uriString]?.let { return it }
+            videoDimensionsCache.get(uriString)?.let { return it }
             try {
                 val mmr = android.media.MediaMetadataRetriever()
                 try {
@@ -91,7 +94,7 @@ class VideoRepository(private val context: Context) {
                     val effH = if (rot == 90 || rot == 270) w else h
                     if (effW > 0 && effH > 0) {
                         val pair = Pair(effW, effH)
-                        videoDimensionsCache[uriString] = pair
+                        videoDimensionsCache.put(uriString, pair)
                         return pair
                     }
                 } finally {
@@ -103,13 +106,31 @@ class VideoRepository(private val context: Context) {
 
         fun cacheVideoDimensions(uriString: String, width: Int, height: Int) {
             if (width > 0 && height > 0) {
-                videoDimensionsCache[uriString] = Pair(width, height)
+                videoDimensionsCache.put(uriString, Pair(width, height))
             }
+        }
+
+        fun getMemoryCachedFolders(): List<VideoFolder>? = memoryCachedFolders
+
+        private fun readMediaStoreVersion(context: Context): String? = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                MediaStore.getVersion(context, MediaStore.VOLUME_EXTERNAL)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaStore.getVersion(context)
+            }
+        }.getOrNull()
+
+        fun hasMediaStoreChanged(context: Context): Boolean {
+            val recorded = lastMediaStoreVersion ?: return true
+            val current = readMediaStoreVersion(context) ?: return true
+            return recorded != current
         }
 
         fun invalidateCache() {
             memoryCachedFolders = null
             lastCacheTime = 0L
+            lastMediaStoreVersion = null
         }
 
         val SUPPORTED_VIDEO_EXTENSIONS = setOf(
@@ -125,41 +146,47 @@ class VideoRepository(private val context: Context) {
      */
     fun getCachedFoldersSync(): List<VideoFolder>? {
         memoryCachedFolders?.let { return it }
-        try {
-            val file = java.io.File(context.filesDir, "video_folders_cache.json")
-            if (file.exists() && file.length() > 0) {
-                val raw = file.readText()
-                val diskFolders = json.decodeFromString<List<DiskVideoFolder>>(raw)
-                val mapped = diskFolders.map { f ->
-                    VideoFolder(
-                        id = f.id,
-                        name = f.name,
-                        videos = f.videos.map { v ->
-                            VideoItem(
-                                id = v.id,
-                                uri = Uri.parse(v.uriString),
-                                title = v.title,
-                                duration = v.duration,
-                                size = v.size,
-                                bucketId = v.bucketId,
-                                bucketName = v.bucketName,
-                                relativePath = v.relativePath,
-                                dateAdded = v.dateAdded,
-                                width = v.width,
-                                height = v.height
-                            )
-                        }
-                    )
+        synchronized(diskCacheLoadLock) {
+            memoryCachedFolders?.let { return it }
+            try {
+                val file = java.io.File(context.filesDir, "video_folders_cache.json")
+                if (file.exists() && file.length() > 0) {
+                    val raw = file.readText()
+                    val diskFolders = json.decodeFromString<List<DiskVideoFolder>>(raw)
+                    val mapped = diskFolders.map { f ->
+                        VideoFolder(
+                            id = f.id,
+                            name = f.name,
+                            videos = f.videos.map { v ->
+                                VideoItem(
+                                    id = v.id,
+                                    uri = Uri.parse(v.uriString),
+                                    title = v.title,
+                                    duration = v.duration,
+                                    size = v.size,
+                                    bucketId = v.bucketId,
+                                    bucketName = v.bucketName,
+                                    relativePath = v.relativePath,
+                                    dateAdded = v.dateAdded,
+                                    width = v.width,
+                                    height = v.height
+                                )
+                            }
+                        )
+                    }
+                    if (mapped.isNotEmpty()) {
+                        memoryCachedFolders = mapped
+                        lastCacheTime = 0L
+                        return mapped
+                    }
                 }
-                if (mapped.isNotEmpty()) {
-                    memoryCachedFolders = mapped
-                    lastCacheTime = 0L
-                    return mapped
-                }
-            }
-        } catch (_: Exception) {}
-        return null
+            } catch (_: Exception) {}
+            return null
+        }
     }
+
+    suspend fun getCachedFolders(): List<VideoFolder>? =
+        memoryCachedFolders ?: withContext(Dispatchers.IO) { getCachedFoldersSync() }
 
     fun getCachedFolderByIdSync(folderId: String): VideoFolder? {
         return getCachedFoldersSync()?.find { it.id == folderId }
@@ -174,6 +201,7 @@ class VideoRepository(private val context: Context) {
         if (!forceRefresh && cached != null && (now - lastCacheTime < 15_000L)) {
             return@withContext cached
         }
+        val scanVersion = readMediaStoreVersion(context)
 
         val videos = mutableListOf<VideoItem>()
 
@@ -233,7 +261,7 @@ class VideoRepository(private val context: Context) {
                 )
 
                 if (width > 0 && height > 0) {
-                    videoDimensionsCache[contentUri.toString()] = Pair(width, height)
+                    videoDimensionsCache.put(contentUri.toString(), Pair(width, height))
                 }
 
                 videos.add(
@@ -316,8 +344,9 @@ class VideoRepository(private val context: Context) {
 
         memoryCachedFolders = folders
         lastCacheTime = now
+        lastMediaStoreVersion = scanVersion
 
-        // Persist to disk cache asynchronously so next app open is 100% instantaneous
+        // Persist to disk cache atomically so next app open is fast without torn reads
         try {
             val diskFolders = folders.map { f ->
                 DiskVideoFolder(
@@ -342,7 +371,12 @@ class VideoRepository(private val context: Context) {
             }
             val raw = json.encodeToString(diskFolders)
             val cacheFile = java.io.File(context.filesDir, "video_folders_cache.json")
-            cacheFile.writeText(raw)
+            val tmpFile = java.io.File(context.filesDir, "video_folders_cache.json.tmp")
+            tmpFile.writeText(raw)
+            if (!tmpFile.renameTo(cacheFile)) {
+                cacheFile.writeText(raw)
+                tmpFile.delete()
+            }
         } catch (_: Exception) {}
 
         folders

@@ -2,6 +2,9 @@ package com.example.ymediaplayer.data.online
 
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -21,6 +24,7 @@ import kotlinx.coroutines.launch
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -52,7 +56,8 @@ data class DownloadedSongMeta(
     val album: String,
     val durationMs: Long,
     val sizeBytes: Long,
-    val artworkPath: String
+    val artworkPath: String,
+    val addedAtEpochSec: Long = 0L
 )
 
 internal data class AudioDownloadFormat(
@@ -126,9 +131,55 @@ object OnlineMusicDownloader {
             .distinctBy { it.absolutePath }
     }
 
+    @Volatile
+    private var metadataListCache: List<DownloadedSongMeta>? = null
+    @Volatile
+    private var metadataByCanonicalPathCache: Map<String, DownloadedSongMeta>? = null
+    @Volatile
+    private var metadataByFileNameCache: Map<String, DownloadedSongMeta>? = null
+    @Volatile
+    private var metadataBySourceUriCache: Map<String, DownloadedSongMeta>? = null
+    @Volatile
+    private var metadataByContentUriCache: Map<String, DownloadedSongMeta>? = null
+
+    private fun ensureMetadataLoaded(context: Context): List<DownloadedSongMeta> {
+        metadataListCache?.let { return it }
+        synchronized(this) {
+            metadataListCache?.let { return it }
+            val loaded = readAllMetadataFromPrefs(context)
+            rebuildMetadataIndexesLocked(loaded)
+            return loaded
+        }
+    }
+
+    private fun rebuildMetadataIndexesLocked(list: List<DownloadedSongMeta>) {
+        metadataListCache = list
+        val byPath = HashMap<String, DownloadedSongMeta>(list.size * 2)
+        val byName = HashMap<String, DownloadedSongMeta>(list.size * 2)
+        val byUri = HashMap<String, DownloadedSongMeta>(list.size * 2)
+        val byContent = HashMap<String, DownloadedSongMeta>(list.size * 2)
+        for (item in list) {
+            if (item.sourceUri.isNotBlank()) byUri.putIfAbsent(item.sourceUri, item)
+            if (item.fileName.isNotBlank()) byName.putIfAbsent(item.fileName.lowercase(), item)
+            if (item.contentUri.isNotBlank()) byContent.putIfAbsent(item.contentUri, item)
+            if (item.filePath.isNotBlank()) {
+                val savedNorm = runCatching { File(item.filePath).canonicalPath }.getOrDefault(item.filePath).lowercase()
+                byPath.putIfAbsent(savedNorm, item)
+            }
+        }
+        metadataByCanonicalPathCache = byPath
+        metadataByFileNameCache = byName
+        metadataBySourceUriCache = byUri
+        metadataByContentUriCache = byContent
+    }
+
+    fun getAllDownloadedMetadata(context: Context): List<DownloadedSongMeta> =
+        ensureMetadataLoaded(context).toList()
+
     fun isDownloaded(context: Context, song: MusicItem): Boolean {
+        ensureMetadataLoaded(context)
         val key = song.uri.toString()
-        val recorded = readAllMetadata(context).firstOrNull { it.sourceUri == key }
+        val recorded = metadataBySourceUriCache?.get(key)
         if (recorded != null) {
             if (recorded.filePath.isNotBlank() && File(recorded.filePath).let { it.exists() && it.length() > 0L }) {
                 return true
@@ -148,14 +199,14 @@ object OnlineMusicDownloader {
         }
     }
 
-    fun findMetadataForFile(context: Context, file: File): DownloadedSongMeta? {
-        val normPath = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
-        val all = readAllMetadata(context)
-        return all.firstOrNull {
-            val savedNorm = runCatching { File(it.filePath).canonicalPath }.getOrDefault(it.filePath)
-            savedNorm.equals(normPath, ignoreCase = true) ||
-                it.fileName.equals(file.name, ignoreCase = true)
+    fun findMetadataForFile(context: Context, file: File, contentUri: String? = null): DownloadedSongMeta? {
+        ensureMetadataLoaded(context)
+        if (!contentUri.isNullOrBlank()) {
+            metadataByContentUriCache?.get(contentUri)?.let { return it }
         }
+        val normPath = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath).lowercase()
+        return metadataByCanonicalPathCache?.get(normPath)
+            ?: metadataByFileNameCache?.get(file.name.lowercase())
     }
 
     fun enqueueDownload(
@@ -233,8 +284,40 @@ object OnlineMusicDownloader {
                     throw IOException("Downloaded audio file is empty")
                 }
 
-                val artworkPath = downloadArtworkToAppFiles(appContext, uriKey, song.albumArtUri)
-                val savedLocation = persistAudioToOfflineMusic(appContext, validTemp, fileName, format.mimeType)
+                val artSourceUri = song.artworkUri ?: song.albumArtUri
+                val (artworkPath, artworkBytes) = downloadAndNormalizeArtwork(appContext, uriKey, artSourceUri)
+                val albumLabel = song.album.takeIf {
+                    it.isNotBlank() && !it.equals("Unknown Album", ignoreCase = true)
+                } ?: "AllRounder Offline Music"
+                val artistLabel = song.artist.takeIf {
+                    it.isNotBlank() && !it.equals("<unknown>", ignoreCase = true)
+                } ?: "Unknown Artist"
+
+                val resolvedDurationMs = song.duration.takeIf { it > 0L } ?: run {
+                    val mmr = MediaMetadataRetriever()
+                    try {
+                        mmr.setDataSource(validTemp.absolutePath)
+                        mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                    } catch (_: Exception) {
+                        0L
+                    } finally {
+                        runCatching { mmr.release() }
+                    }
+                }
+
+                // Embed Title, Artist, Album, and Cover Art directly into the audio container (M4A/MP3)
+                runCatching {
+                    AudioFileTagWriter.embedMetadata(
+                        audioFile = validTemp,
+                        title = song.title,
+                        artist = artistLabel,
+                        album = albumLabel,
+                        artworkBytes = artworkBytes
+                    )
+                }
+
+                val savedLocation = persistAudioToOfflineMusic(appContext, validTemp, fileName, format.mimeType, song.title)
+                val nowSec = System.currentTimeMillis() / 1000L
 
                 val meta = DownloadedSongMeta(
                     sourceUri = uriKey,
@@ -242,11 +325,12 @@ object OnlineMusicDownloader {
                     filePath = savedLocation.filePath,
                     contentUri = savedLocation.contentUri,
                     title = song.title,
-                    artist = song.artist,
-                    album = song.album,
-                    durationMs = song.duration,
+                    artist = artistLabel,
+                    album = albumLabel,
+                    durationMs = resolvedDurationMs,
                     sizeBytes = validTemp.length(),
-                    artworkPath = artworkPath
+                    artworkPath = artworkPath,
+                    addedAtEpochSec = nowSec
                 )
                 saveMetadata(appContext, meta)
                 MusicRepository.invalidateCache()
@@ -283,7 +367,8 @@ object OnlineMusicDownloader {
         context: Context,
         sourceTempFile: File,
         desiredFileName: String,
-        mimeType: String
+        mimeType: String,
+        displayTitle: String
     ): SavedAudioLocation {
         // 1. Direct write into Downloads/AllRounderPlayer/Offline Music when OS permissions allow it.
         val publicDir = getPublicOfflineMusicDir()
@@ -310,6 +395,7 @@ object OnlineMusicDownloader {
             val relPath = "${Environment.DIRECTORY_DOWNLOADS}/$APP_FOLDER_NAME/$OFFLINE_MUSIC_SUBFOLDER"
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, desiredFileName)
+                if (displayTitle.isNotBlank()) put(MediaStore.Downloads.TITLE, displayTitle)
                 put(MediaStore.Downloads.MIME_TYPE, mimeType)
                 put(MediaStore.Downloads.RELATIVE_PATH, relPath)
                 put(MediaStore.Downloads.IS_PENDING, 1)
@@ -330,6 +416,7 @@ object OnlineMusicDownloader {
                     values.put(MediaStore.Downloads.IS_PENDING, 0)
                     cr.update(insertedUri, values, null, null)
 
+                    var resolvedFileName = desiredFileName
                     var resolvedPath = File(publicDir, desiredFileName).absolutePath
                     runCatching {
                         cr.query(insertedUri, arrayOf(MediaStore.Downloads.DATA, MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use { c ->
@@ -339,13 +426,18 @@ object OnlineMusicDownloader {
                                     val p = c.getString(dataIdx)
                                     if (!p.isNullOrBlank()) resolvedPath = p
                                 }
+                                val nameIdx = c.getColumnIndex(MediaStore.Downloads.DISPLAY_NAME)
+                                if (nameIdx >= 0) {
+                                    val n = c.getString(nameIdx)
+                                    if (!n.isNullOrBlank()) resolvedFileName = n
+                                }
                             }
                         }
                     }
                     if (resolvedPath.isNotBlank() && File(resolvedPath).exists()) {
                         MediaScannerConnection.scanFile(context, arrayOf(resolvedPath), arrayOf(mimeType), null)
                     }
-                    return SavedAudioLocation(desiredFileName, resolvedPath, insertedUri.toString())
+                    return SavedAudioLocation(resolvedFileName, resolvedPath, insertedUri.toString())
                 } catch (_: Exception) {
                     runCatching { cr.delete(insertedUri, null, null) }
                 }
@@ -366,28 +458,69 @@ object OnlineMusicDownloader {
         return SavedAudioLocation(fallbackDest.name, fallbackDest.absolutePath, Uri.fromFile(fallbackDest).toString())
     }
 
-    private fun downloadArtworkToAppFiles(context: Context, uriKey: String, artUri: Uri?): String {
-        if (artUri == null) return ""
-        val url = artUri.toString()
-        if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
-            return if (artUri.scheme == "file" && !artUri.path.isNullOrBlank()) artUri.path.orEmpty() else ""
+    private fun downloadAndNormalizeArtwork(
+        context: Context,
+        uriKey: String,
+        artUri: Uri?
+    ): Pair<String, ByteArray?> {
+        if (artUri == null) return "" to null
+        val dir = File(context.filesDir, "offline_music_art").apply { mkdirs() }
+        val target = File(dir, "${sha256(uriKey)}.jpg")
+        if (target.isFile && target.length() > 0L) {
+            val cachedBytes = runCatching { target.readBytes() }.getOrNull()
+            if (cachedBytes != null && cachedBytes.isNotEmpty()) return target.absolutePath to cachedBytes
         }
-        return runCatching {
-            val dir = File(context.filesDir, "offline_music_art").apply { mkdirs() }
-            val target = File(dir, "${sha256(uriKey)}.jpg")
-            if (target.isFile && target.length() > 0L) return target.absolutePath
-            val req = Request.Builder().url(url).build()
-            OnlineStreamResolver.sharedMediaHttpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return ""
-                val bytes = resp.body.bytes()
-                if (bytes.isEmpty()) return ""
-                FileOutputStream(target).use { it.write(bytes) }
-                target.absolutePath
+
+        val url = artUri.toString()
+        val rawBytes: ByteArray? = runCatching {
+            when {
+                url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true) -> {
+                    val req = Request.Builder().url(url).build()
+                    OnlineStreamResolver.sharedMediaHttpClient.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) resp.body.bytes() else null
+                    }
+                }
+                artUri.scheme == "file" && !artUri.path.isNullOrBlank() -> {
+                    val f = File(artUri.path!!)
+                    if (f.isFile && f.length() > 0L) f.readBytes() else null
+                }
+                artUri.scheme == "content" -> {
+                    context.contentResolver.openInputStream(artUri)?.use { it.readBytes() }
+                }
+                else -> null
             }
-        }.getOrDefault("")
+        }.getOrNull()
+
+        if (rawBytes == null || rawBytes.isEmpty()) return "" to null
+
+        val jpegBytes = normalizeToBaselineJpeg(rawBytes) ?: rawBytes
+        return runCatching {
+            FileOutputStream(target).use { it.write(jpegBytes) }
+            target.absolutePath to jpegBytes
+        }.getOrDefault("" to jpegBytes)
     }
 
-    private fun readAllMetadata(context: Context): List<DownloadedSongMeta> {
+    private fun normalizeToBaselineJpeg(rawBytes: ByteArray): ByteArray? {
+        return runCatching {
+            val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null
+            val maxDim = 720
+            val w = decoded.width
+            val h = decoded.height
+            val scaled = if (w > maxDim || h > maxDim) {
+                val scale = minOf(maxDim.toFloat() / w.coerceAtLeast(1), maxDim.toFloat() / h.coerceAtLeast(1))
+                Bitmap.createScaledBitmap(decoded, (w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1), true)
+            } else {
+                decoded
+            }
+            val out = ByteArrayOutputStream(32 * 1024)
+            scaled.compress(Bitmap.CompressFormat.JPEG, 90, out)
+            if (scaled !== decoded) scaled.recycle()
+            decoded.recycle()
+            out.toByteArray().takeIf { it.isNotEmpty() }
+        }.getOrNull()
+    }
+
+    private fun readAllMetadataFromPrefs(context: Context): List<DownloadedSongMeta> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val raw = prefs.getString(KEY_RECORDS, null) ?: return emptyList()
         return runCatching {
@@ -408,7 +541,8 @@ object OnlineMusicDownloader {
                             album = obj.optString("album"),
                             durationMs = obj.optLong("durationMs", 0L),
                             sizeBytes = obj.optLong("sizeBytes", 0L),
-                            artworkPath = obj.optString("artworkPath")
+                            artworkPath = obj.optString("artworkPath"),
+                            addedAtEpochSec = obj.optLong("addedAtEpochSec", 0L)
                         )
                     )
                 }
@@ -418,8 +552,9 @@ object OnlineMusicDownloader {
 
     @Synchronized
     private fun saveMetadata(context: Context, meta: DownloadedSongMeta) {
-        val existing = readAllMetadata(context).filterNot { it.sourceUri == meta.sourceUri }
+        val existing = ensureMetadataLoaded(context).filterNot { it.sourceUri == meta.sourceUri }
         val updated = listOf(meta) + existing
+        rebuildMetadataIndexesLocked(updated)
         val arr = JSONArray()
         updated.forEach { item ->
             arr.put(
@@ -434,6 +569,7 @@ object OnlineMusicDownloader {
                     put("durationMs", item.durationMs)
                     put("sizeBytes", item.sizeBytes)
                     put("artworkPath", item.artworkPath)
+                    put("addedAtEpochSec", item.addedAtEpochSec)
                 }
             )
         }

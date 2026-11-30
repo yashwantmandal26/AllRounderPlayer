@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -116,7 +117,7 @@ fun TorrentSourcesBottomSheet(
                 }
                 DownloadSitesManager.openInBrowser(context, result.searchUrl)
             } catch (e: Exception) {
-                Toast.makeText(context, "Could not open ${site.name}: ${e.message}", Toast.LENGTH_SHORT).show()
+                com.example.ymediaplayer.ui.AppToast.show(context, "Could not open ${site.name}: ${e.message}")
             } finally {
                 resolvingSiteId = null
             }
@@ -653,7 +654,7 @@ fun TorrentSourcesBottomSheet(
                             onCopyMagnet = {
                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 clipboard.setPrimaryClip(ClipData.newPlainText("Magnet", source.magnet))
-                                Toast.makeText(context, "Magnet Link Copied!", Toast.LENGTH_SHORT).show()
+                                com.example.ymediaplayer.ui.AppToast.show(context, "Magnet Link Copied!")
                             },
                             onOpenExternal = {
                                 try {
@@ -662,7 +663,7 @@ fun TorrentSourcesBottomSheet(
                                     }
                                     context.startActivity(intent)
                                 } catch (e: Exception) {
-                                    Toast.makeText(context, "No external torrent client found", Toast.LENGTH_SHORT).show()
+                                    com.example.ymediaplayer.ui.AppToast.show(context, "No external torrent client found")
                                 }
                             }
                         )
@@ -1222,7 +1223,7 @@ private fun TorrentSourceCard(
 private fun TorrentSourceSkeletonCard() {
     val c = LocalAppColors.current
     val infiniteTransition = rememberInfiniteTransition(label = "skeleton")
-    val alpha by infiniteTransition.animateFloat(
+    val alphaState = infiniteTransition.animateFloat(
         initialValue = 0.25f,
         targetValue = 0.65f,
         animationSpec = infiniteRepeatable(
@@ -1240,7 +1241,7 @@ private fun TorrentSourceSkeletonCard() {
             .border(1.dp, c.glassBorder, RoundedCornerShape(14.dp))
             .padding(12.dp)
     ) {
-        Column {
+        Column(modifier = Modifier.graphicsLayer { alpha = alphaState.value }) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1249,26 +1250,26 @@ private fun TorrentSourceSkeletonCard() {
                     modifier = Modifier
                         .size(width = 54.dp, height = 20.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(c.textSecondary.copy(alpha = alpha * 0.45f))
+                        .background(c.textSecondary.copy(alpha = 0.45f))
                 )
                 Box(
                     modifier = Modifier
                         .size(width = 60.dp, height = 16.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(c.textSecondary.copy(alpha = alpha * 0.35f))
+                        .background(c.textSecondary.copy(alpha = 0.35f))
                 )
                 Box(
                     modifier = Modifier
                         .size(width = 40.dp, height = 16.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(c.textSecondary.copy(alpha = alpha * 0.35f))
+                        .background(c.textSecondary.copy(alpha = 0.35f))
                 )
                 Spacer(Modifier.weight(1f))
                 Box(
                     modifier = Modifier
                         .size(width = 65.dp, height = 14.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(c.textSecondary.copy(alpha = alpha * 0.3f))
+                        .background(c.textSecondary.copy(alpha = 0.3f))
                 )
             }
             Spacer(Modifier.height(10.dp))
@@ -1277,7 +1278,7 @@ private fun TorrentSourceSkeletonCard() {
                     .fillMaxWidth(0.85f)
                     .height(14.dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(c.textSecondary.copy(alpha = alpha * 0.3f))
+                    .background(c.textSecondary.copy(alpha = 0.3f))
             )
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1286,14 +1287,14 @@ private fun TorrentSourceSkeletonCard() {
                         .weight(1f)
                         .height(34.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(c.accentBlue.copy(alpha = alpha * 0.25f))
+                        .background(c.accentBlue.copy(alpha = 0.25f))
                 )
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .height(34.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(c.textSecondary.copy(alpha = alpha * 0.2f))
+                        .background(c.textSecondary.copy(alpha = 0.2f))
                 )
             }
         }

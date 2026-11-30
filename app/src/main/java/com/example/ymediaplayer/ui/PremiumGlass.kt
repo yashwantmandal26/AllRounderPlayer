@@ -28,29 +28,47 @@ internal class PremiumBackdrop(val layer: GraphicsLayer) {
 }
 internal val LocalPremiumBackdrop = staticCompositionLocalOf<PremiumBackdrop?> { null }
 
-/** A single, opaque material keeps underlying shadows and recorded layers out of card labels. */
+/** Sculpted 3D opaque card material keeping underlying layers and seams out of folder labels. */
 internal fun Modifier.liquidFolderGlass(radius: Dp): Modifier = composed {
     val c = LocalAppColors.current
     val shape = RoundedCornerShape(radius)
     clip(shape).drawWithCache {
-        val base = if (c.isMatte) c.cardBg else if (c.isDark) Color(0xFF242936) else Color(0xFFF8FAFD)
-        // Composite the tint once, rather than stacking transparent passes over live content.
-        val material = Brush.linearGradient(
-            listOf(
-                Color.White.copy(alpha = if (c.isDark) 0.045f else 0.55f).compositeOver(base),
-                c.accentBlue.copy(alpha = if (c.isDark) 0.025f else 0.035f).compositeOver(base),
-                base
-            ),
-            start = Offset.Zero, end = Offset(size.width, size.height * 2f)
+        val base = if (c.isMatte) c.cardBg else c.cardBg
+        val topHighlight = if (c.isDark) {
+            Color.White.copy(alpha = 0.09f).compositeOver(c.cardBgElevated)
+        } else {
+            Color.White
+        }
+        val midSurface = if (c.isDark) {
+            c.accentBlue.copy(alpha = 0.03f).compositeOver(c.cardBgElevated)
+        } else {
+            Color(0xFFFAFBFD)
+        }
+        val bottomDepth = if (c.isDark) {
+            Color.Black.copy(alpha = 0.24f).compositeOver(base)
+        } else {
+            Color(0xFFF1F5FA)
+        }
+        val material = Brush.verticalGradient(
+            0f to topHighlight,
+            0.38f to midSurface,
+            1f to bottomDepth
         )
         onDrawBehind {
             if (c.isMatte) drawRect(base) else drawRect(material)
         }
-    }.border(1.dp, Brush.verticalGradient(listOf(
-        c.cardBorderHighlight.copy(alpha = if (c.isMatte) 0.20f else 0.38f),
-        c.glassBorder.copy(alpha = 0.45f),
-        c.cardBorderShadow.copy(alpha = 0.30f)
-    )), shape)
+    }.border(
+        width = if (c.isMatte) 1.dp else 1.4.dp,
+        brush = Brush.verticalGradient(
+            listOf(
+                if (c.isMatte) c.cardBorderHighlight.copy(alpha = 0.25f)
+                else if (c.isDark) Color.White.copy(alpha = 0.28f) else Color.White,
+                c.glassBorder.copy(alpha = if (c.isDark) 0.72f else 0.90f),
+                c.cardBorderShadow.copy(alpha = if (c.isDark) 0.85f else 0.55f)
+            )
+        ),
+        shape = shape
+    )
 }
 
 /** Identical search surface across all three home tabs, outside the backdrop feedback path. */
@@ -76,9 +94,13 @@ internal fun Modifier.premiumGlass(useBackdrop: Boolean = true): Modifier = comp
     val source = LocalPremiumBackdrop.current.takeIf { useBackdrop && !colors.isMatte }
     val tint = if (colors.isDark) Color(0xFF151A26) else Color(0xFFF5F9FF)
     if (source == null || Build.VERSION.SDK_INT < 31) {
-        return@composed drawBehind {
-            drawRect(tint.copy(alpha = if (colors.isMatte) 1f else 0.88f))
-            drawRect(Brush.verticalGradient(listOf(colors.accentBlue.copy(alpha = 0.06f), Color.Transparent)))
+        return@composed drawWithCache {
+            val sheen = Brush.verticalGradient(listOf(colors.accentBlue.copy(alpha = 0.06f), Color.Transparent))
+            val bgColor = tint.copy(alpha = if (colors.isMatte) 1f else 0.88f)
+            onDrawBehind {
+                drawRect(bgColor)
+                drawRect(sheen)
+            }
         }
     }
     val background = rememberGraphicsLayer()
@@ -90,15 +112,21 @@ internal fun Modifier.premiumGlass(useBackdrop: Boolean = true): Modifier = comp
             radius, radius, android.graphics.Shader.TileMode.CLAMP
         ).asComposeRenderEffect()
     }
-    onGloballyPositioned { position = it.positionOnScreen() }.drawWithContent {
+    LaunchedEffect(background, blur) {
         background.renderEffect = blur
-        background.record {
-            val offset = source.position - position
-            translate(offset.x, offset.y) { drawLayer(source.layer) }
+    }
+    onGloballyPositioned { position = it.positionOnScreen() }.drawWithCache {
+        val sheen = Brush.verticalGradient(listOf(colors.accentBlue.copy(alpha = 0.06f), Color.Transparent))
+        val glassTint = tint.copy(alpha = 0.78f)
+        onDrawWithContent {
+            background.record {
+                val offset = source.position - position
+                translate(offset.x, offset.y) { drawLayer(source.layer) }
+            }
+            drawLayer(background)
+            drawRect(glassTint)
+            drawRect(sheen)
+            drawContent()
         }
-        drawLayer(background)
-        drawRect(tint.copy(alpha = 0.78f))
-        drawRect(Brush.verticalGradient(listOf(colors.accentBlue.copy(alpha = 0.06f), Color.Transparent)))
-        drawContent()
     }
 }

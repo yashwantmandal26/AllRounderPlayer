@@ -119,7 +119,7 @@ internal fun MusicHapticsControl(
                         val nextEnabled = !enabled
                         view.performHaptic(HapticType.LIGHT)
                         MusicService.setMusicHapticsEnabled(context, nextEnabled)
-                        if (fallback && nextEnabled) Toast.makeText(context, "Haptics resume with standard playback", Toast.LENGTH_SHORT).show()
+                        if (fallback && nextEnabled) AppToast.show(context, "Haptics resume with standard playback")
                         else onToggleFeedback(nextEnabled, routeLabel)
                     },
                     onLongClickLabel = "Tune music haptics",

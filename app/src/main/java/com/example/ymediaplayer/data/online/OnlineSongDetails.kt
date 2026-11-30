@@ -88,7 +88,7 @@ object OnlineSongDetailsFetcher {
                 playCountText = if (localPlays > 0) "$localPlays local plays" else "",
                 sourceLabel = "JioSaavn · 320kbps AAC",
                 artists = credits,
-                artworkUrl = song.albumArtUri.toString()
+                artworkUrl = song.albumArtUri.toString().takeIf { it.isNotBlank() }
             )
         }
         parseJioSaavnDetails(raw, song, localPlays, "JioSaavn · 320kbps AAC")
@@ -131,7 +131,7 @@ object OnlineSongDetailsFetcher {
                 durationMs = if (song.duration > 0L) song.duration else base.durationMs,
                 playCountText = viewsText,
                 sourceLabel = "YouTube Music",
-                artworkUrl = song.albumArtUri.toString() ?: base.artworkUrl
+                artworkUrl = song.albumArtUri.toString().takeIf { it.isNotBlank() } ?: base.artworkUrl
             )
         }
 
@@ -153,7 +153,7 @@ object OnlineSongDetailsFetcher {
             },
             sourceLabel = "YouTube Music",
             artists = enrichedArtists,
-            artworkUrl = song.albumArtUri?.toString()
+            artworkUrl = song.albumArtUri.toString().takeIf { it.isNotBlank() }
         )
     }
 
@@ -299,7 +299,7 @@ object OnlineSongDetailsFetcher {
         return url
             .replace(Regex("=w\\d+-h\\d+[^?]*"), "=w544-h544-l90-rj")
             .replace(Regex("=s\\d+(-[a-z0-9-]+)?"), "=s544-c-k-c0x00ffffff-no-rj")
-            .replace(Regex("50x50|150x150"), "500x500")
+            .replace(Regex("50x50|100x100|150x150|200x200|250x250"), "500x500")
             .replace(Regex("^http://"), "https://")
     }
 

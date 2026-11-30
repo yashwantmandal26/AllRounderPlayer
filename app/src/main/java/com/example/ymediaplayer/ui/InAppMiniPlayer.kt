@@ -25,6 +25,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -96,10 +97,15 @@ fun InAppMiniPlayer(
     }
     val minOffsetX = with(density) { -(windowSize.width - miniWidth.toPx() - 32.dp.toPx()).coerceAtLeast(0f) }
     val minOffsetY = with(density) { -(windowSize.height - miniHeight.toPx() - 128.dp.toPx()).coerceAtLeast(0f) }
+    val latestMinOffsetX by rememberUpdatedState(minOffsetX)
+    val latestMinOffsetY by rememberUpdatedState(minOffsetY)
 
     Box(
         modifier = modifier
-            .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+            .graphicsLayer {
+                translationX = offsetX
+                translationY = offsetY
+            }
             .padding(end = 16.dp, bottom = 80.dp)
             .width(miniWidth)
             .height(miniHeight)
@@ -110,8 +116,8 @@ fun InAppMiniPlayer(
             .pointerInput(Unit) {
                 detectDragGestures { change, dragAmount ->
                     change.consume()
-                    offsetX = (offsetX + dragAmount.x).coerceIn(minOffsetX, 0f)
-                    offsetY = (offsetY + dragAmount.y).coerceIn(minOffsetY, 0f)
+                    offsetX = (offsetX + dragAmount.x).coerceIn(latestMinOffsetX, 0f)
+                    offsetY = (offsetY + dragAmount.y).coerceIn(latestMinOffsetY, 0f)
                 }
             }
             .clickable {
@@ -207,9 +213,14 @@ fun InAppMiniPlayer(
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.Center)
         ) {
+            val miniVideoBounce = rememberPlayPauseBounceScale(isPlaying)
             Box(
                 modifier = Modifier
                     .size(48.dp)
+                    .graphicsLayer {
+                        scaleX = miniVideoBounce
+                        scaleY = miniVideoBounce
+                    }
                     .holdActionHint(forceDarkSurface = true) { if (isPlaying) "Pause mini video" else "Resume mini video" }
                     .clickable {
                         VideoPlaybackManager.togglePlayPause()
@@ -217,11 +228,12 @@ fun InAppMiniPlayer(
                     },
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                AnimatedPlayPauseIcon(
+                    icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                     contentDescription = if (isPlaying) "Pause" else "Play",
                     tint = Color.White,
-                    modifier = Modifier.size(28.dp)
+                    iconSize = 28.dp,
+                    ringColor = Color.White
                 )
             }
         }

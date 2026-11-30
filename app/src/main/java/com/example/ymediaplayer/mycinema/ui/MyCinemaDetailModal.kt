@@ -70,6 +70,7 @@ import com.example.ymediaplayer.mycinema.data.DownloadSite
 import com.example.ymediaplayer.mycinema.data.DownloadSitesManager
 import com.example.ymediaplayer.mycinema.data.currentCinemaDateIso
 import com.example.ymediaplayer.theme.LocalAppColors
+import com.example.ymediaplayer.ui.rememberAdaptiveLayout
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.net.URLEncoder
@@ -86,6 +87,7 @@ fun MyCinemaDetailModal(
 ) {
     val context = LocalContext.current
     val c = LocalAppColors.current
+    val adaptive = rememberAdaptiveLayout()
     val appPreferences = remember(context) { com.example.ymediaplayer.data.AppPreferences(context) }
     val itemKey = remember(item.id, item.isSeries) { "${if (item.isSeries) "tv" else "movie"}_${item.id}" }
     var currentDate by remember { mutableStateOf(currentCinemaDateIso()) }
@@ -165,6 +167,8 @@ fun MyCinemaDetailModal(
         // Scrollable content
         Column(
             modifier = Modifier
+                .align(Alignment.TopCenter)
+                .widthIn(max = 860.dp)
                 .fillMaxSize()
                 .statusBarsPadding()
                 .verticalScroll(rememberScrollState())
@@ -173,7 +177,7 @@ fun MyCinemaDetailModal(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = adaptive.horizontalGutter, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -214,20 +218,28 @@ fun MyCinemaDetailModal(
             }
 
             // Space down to position content nicely over the lower backdrop
-            Spacer(Modifier.height(180.dp))
+            Spacer(
+                Modifier.height(
+                    when {
+                        adaptive.isShortHeight -> 110.dp
+                        adaptive.isTablet -> 220.dp
+                        else -> 180.dp
+                    }
+                )
+            )
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
+                    .padding(horizontal = if (adaptive.isCompactNarrow) 16.dp else 20.dp)
             ) {
                 // Title
                 Text(
                     text = item.displayName,
                     color = Color.White,
-                    fontSize = 28.sp,
+                    fontSize = if (adaptive.isCompactNarrow) 24.sp else 28.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    lineHeight = 34.sp
+                    lineHeight = if (adaptive.isCompactNarrow) 30.sp else 34.sp
                 )
 
                 Spacer(Modifier.height(10.dp))
@@ -539,11 +551,10 @@ fun MyCinemaDetailModal(
                         OutlinedButton(
                             onClick = {
                                 isBookmarked = appPreferences.toggleCinemaWatchlist(item)
-                                Toast.makeText(
+                                com.example.ymediaplayer.ui.AppToast.show(
                                     context,
-                                    if (isBookmarked) "Added to Watchlist (Reminder set)" else "Removed from Watchlist",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                    if (isBookmarked) "Added to Watchlist (Reminder set)" else "Removed from Watchlist"
+                                )
                             },
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, if (isBookmarked) Color(0xFFFFC107) else Color.White.copy(alpha = 0.25f)),
@@ -677,11 +688,10 @@ fun MyCinemaDetailModal(
                     Surface(
                         onClick = {
                             isBookmarked = appPreferences.toggleCinemaWatchlist(item)
-                            Toast.makeText(
+                            com.example.ymediaplayer.ui.AppToast.show(
                                 context,
-                                if (isBookmarked) "Added to Watchlist" else "Removed from Watchlist",
-                                Toast.LENGTH_SHORT
-                            ).show()
+                                if (isBookmarked) "Added to Watchlist" else "Removed from Watchlist"
+                            )
                         },
                         shape = RoundedCornerShape(12.dp),
                         color = if (isBookmarked) Color(0xFFFFC107).copy(alpha = 0.20f) else Color.White.copy(alpha = 0.08f),
@@ -718,11 +728,11 @@ fun MyCinemaDetailModal(
                     Surface(
                         onClick = {
                             isFavorite = appPreferences.toggleCinemaFavorite(item)
-                            Toast.makeText(
-                                context,
-                                if (isFavorite) "Added to Favorites" else "Removed from Favorites",
-                                Toast.LENGTH_SHORT
-                            ).show()
+                            if (isFavorite) {
+                                com.example.ymediaplayer.ui.AppHeartFeedback.trigger()
+                            } else {
+                                com.example.ymediaplayer.ui.AppToast.show(context, "Removed from Favorites")
+                            }
                         },
                         shape = RoundedCornerShape(12.dp),
                         color = if (isFavorite) Color(0xFFE50914).copy(alpha = 0.20f) else Color.White.copy(alpha = 0.08f),
@@ -1163,7 +1173,7 @@ private fun DirectDownloadSitesCard(
                 }
                 DownloadSitesManager.openInBrowser(context, result.searchUrl)
             } catch (e: Exception) {
-                Toast.makeText(context, "Could not open ${site.name}: ${e.message}", Toast.LENGTH_SHORT).show()
+                com.example.ymediaplayer.ui.AppToast.show(context, "Could not open ${site.name}: ${e.message}")
             } finally {
                 resolvingSiteId = null
             }
@@ -1543,7 +1553,7 @@ private fun launchAppOrWeb(context: Context, url: String) {
         }
         context.startActivity(intent)
     } catch (_: Exception) {
-        Toast.makeText(context, "Could not open link", Toast.LENGTH_SHORT).show()
+        com.example.ymediaplayer.ui.AppToast.show(context, "Could not open link")
     }
 }
 
@@ -1565,7 +1575,7 @@ private fun launchBrowserUrl(context: Context, url: String) {
             }
             context.startActivity(fallbackIntent)
         } catch (_: Exception) {
-            Toast.makeText(context, "Could not open browser", Toast.LENGTH_SHORT).show()
+            com.example.ymediaplayer.ui.AppToast.show(context, "Could not open browser")
         }
     }
 }
@@ -1879,7 +1889,7 @@ private fun TopCastSection(
                                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 context.startActivity(intent)
                             } catch (e: Exception) {
-                                Toast.makeText(context, "Could not open browser", Toast.LENGTH_SHORT).show()
+                                com.example.ymediaplayer.ui.AppToast.show(context, "Could not open browser")
                             }
                         }
                 ) {
@@ -2112,7 +2122,7 @@ private fun FullscreenImageGallery(
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
                                     val clip = android.content.ClipData.newPlainText("Image URL", currentImage.fullImageUrl)
                                     cm?.setPrimaryClip(clip)
-                                    Toast.makeText(context, "Image link copied to clipboard", Toast.LENGTH_SHORT).show()
+                                    com.example.ymediaplayer.ui.AppToast.show(context, "Image link copied to clipboard")
                                 }
                             },
                             modifier = Modifier.size(36.dp)
@@ -2275,7 +2285,7 @@ private fun saveImageToGallery(
     scope.launch(Dispatchers.IO) {
         try {
             withContext(Dispatchers.Main) {
-                Toast.makeText(context, "Saving photo to gallery...", Toast.LENGTH_SHORT).show()
+                com.example.ymediaplayer.ui.AppToast.show(context, "Saving photo to gallery...")
             }
             val conn = java.net.URL(imageUrl).openConnection() as java.net.HttpURLConnection
             conn.connectTimeout = 10000
@@ -2310,11 +2320,11 @@ private fun saveImageToGallery(
             }
 
             withContext(Dispatchers.Main) {
-                Toast.makeText(context, "Saved to Gallery (Pictures/AllRounderPlayer)", Toast.LENGTH_SHORT).show()
+                com.example.ymediaplayer.ui.AppToast.show(context, "Saved to Gallery (Pictures/AllRounderPlayer)")
             }
         } catch (e: Exception) {
             withContext(Dispatchers.Main) {
-                Toast.makeText(context, "Failed to save: ${e.message}", Toast.LENGTH_SHORT).show()
+                com.example.ymediaplayer.ui.AppToast.show(context, "Failed to save: ${e.message}")
             }
         }
     }
@@ -2666,11 +2676,10 @@ private fun EpisodeCardItem(
                         IconButton(
                             onClick = {
                                 val newWatched = appPrefs.toggleEpisodeCompleted(item.id, episode.seasonNumber, episode.episodeNumber)
-                                Toast.makeText(
+                                com.example.ymediaplayer.ui.AppToast.show(
                                     context,
-                                    if (newWatched) "Marked ${episode.episodeCode} as Watched" else "Marked ${episode.episodeCode} as Unwatched",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                    if (newWatched) "Marked ${episode.episodeCode} as Watched" else "Marked ${episode.episodeCode} as Unwatched"
+                                )
                             },
                             modifier = Modifier.size(28.dp)
                         ) {

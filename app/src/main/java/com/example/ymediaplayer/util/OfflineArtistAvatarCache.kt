@@ -7,8 +7,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
@@ -18,8 +19,9 @@ import java.util.concurrent.TimeUnit
 
 /** Caches artist portraits from the network, with embedded track artwork as an offline fallback. */
 object OfflineArtistAvatarCache {
+    private val whitespaceRegex = Regex("\\s+")
     private val httpClient by lazy {
-        OkHttpClient.Builder()
+        com.example.ymediaplayer.data.online.OnlineStreamResolver.sharedMediaHttpClient.newBuilder()
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
             .callTimeout(8, TimeUnit.SECONDS)
@@ -72,6 +74,7 @@ object OfflineArtistAvatarCache {
         if (!directory.exists() && !directory.mkdirs()) return@withContext emptyMap()
 
         coroutineScope {
+            val semaphore = Semaphore(4)
             artists.map { (artist, _) ->
                 async {
                     val cleanName = artist.trim()
@@ -81,8 +84,11 @@ object OfflineArtistAvatarCache {
 
                     val imageFile = File(directory, "online-${cleanName.lowercase().sha256()}.img")
                     if (!imageFile.isFile || imageFile.length() == 0L) {
-                        val imageUrl = findArtistImageUrl(cleanName) ?: return@async null
-                        val imageBytes = downloadImage(imageUrl) ?: return@async null
+                        val (imageUrl, imageBytes) = semaphore.withPermit {
+                            val url = findArtistImageUrl(cleanName) ?: return@withPermit null to null
+                            url to downloadImage(url)
+                        }
+                        if (imageUrl == null || imageBytes == null) return@async null
                         val temporary = File(directory, "${imageFile.name}.tmp")
                         try {
                             temporary.outputStream().use { it.write(imageBytes) }
@@ -221,7 +227,7 @@ object OfflineArtistAvatarCache {
     }
 
     private fun String.normalizedForMatching(): String =
-        lowercase().filter { it.isLetterOrDigit() || it.isWhitespace() }.trim().replace(Regex("\\s+"), " ")
+        lowercase().filter { it.isLetterOrDigit() || it.isWhitespace() }.trim().replace(whitespaceRegex, " ")
 
     private fun String.sha256(): String {
         val bytes = MessageDigest.getInstance("SHA-256").digest(toByteArray(Charsets.UTF_8))

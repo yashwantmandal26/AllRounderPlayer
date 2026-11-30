@@ -82,6 +82,9 @@ class MusicService : MediaSessionService() {
     private var routeRecoveryJob: Job? = null
     private var playbackVerifyJob: Job? = null
     private var artworkJob: Job? = null
+    private var notifArtJob: Job? = null
+    @Volatile private var cachedNotifArtKey: String? = null
+    @Volatile private var cachedNotifArtBitmap: android.graphics.Bitmap? = null
     private var lastReadyAtMs = 0L
     private var routeGeneration = 0L
     @Volatile private var routeNeedsRebind = false
@@ -298,6 +301,17 @@ class MusicService : MediaSessionService() {
             androidx.compose.runtime.mutableLongStateOf(0L)
         var playbackStatusMessage: androidx.compose.runtime.MutableState<String?> =
             androidx.compose.runtime.mutableStateOf(null)
+
+        @Volatile
+        var isVolumeMutedByZeroSlider: Boolean = false
+
+        fun setZeroVolumeMuted(muted: Boolean) {
+            isVolumeMutedByZeroSlider = muted
+            playerInstance?.volume = if (muted) 0f else 1f
+            if (isUsingFallbackEngine.value) {
+                serviceInstance?.setVlcFallbackVolumeFactor(if (muted) 0f else 1f)
+            }
+        }
 
         fun getPlaybackPositionMs(): Long = if (isUsingFallbackEngine.value) {
             fallbackPositionMs.longValue.coerceAtLeast(0L)
@@ -710,7 +724,10 @@ class MusicService : MediaSessionService() {
             }, currentSongIndex, 0L)
             serviceInstance?.routeNeedsRebind = false
             player.prepare()
-            player.volume = 1f
+            val amVol = (context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager)
+                ?.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) ?: 1
+            if (amVol > 0) isVolumeMutedByZeroSlider = false
+            player.volume = if (isVolumeMutedByZeroSlider) 0f else 1f
             player.play()
             (player as? ExoPlayer)?.let { exo ->
                 serviceInstance?.syncExoPlaybackState(exo)
@@ -872,9 +889,9 @@ class MusicService : MediaSessionService() {
                 enableAudioTrackPlaybackParams: Boolean
             ): androidx.media3.exoplayer.audio.AudioSink {
                 val audioTrackBufferSizeProvider = androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider.Builder()
-                    .setMinPcmBufferDurationUs(80_000)
-                    .setMaxPcmBufferDurationUs(160_000)
-                    .setPcmBufferMultiplicationFactor(3)
+                    .setMinPcmBufferDurationUs(60_000)
+                    .setMaxPcmBufferDurationUs(120_000)
+                    .setPcmBufferMultiplicationFactor(2)
                     .build()
                 val sink = androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
                     // Media3's float-output path skips custom processors; keep modes in the PCM16 path.
@@ -1379,9 +1396,26 @@ class MusicService : MediaSessionService() {
         try {
             val artUri = nowPlayingArtUri.value ?: currentMusicItem.value?.albumArtUri
             val songUri = currentMusicItem.value?.uri
-            val bitmap = MediaArtworkHelper.getAudioArtworkBitmap(this, songUri, artUri)
-            if (bitmap != null) {
-                builder.setLargeIcon(bitmap)
+            val artKey = "${songUri}|${artUri}"
+            if (cachedNotifArtKey == artKey) {
+                cachedNotifArtBitmap?.takeIf { !it.isRecycled }?.let { builder.setLargeIcon(it) }
+            } else {
+                notifArtJob?.cancel()
+                notifArtJob = serviceScope.launch(Dispatchers.IO) {
+                    val bitmap = runCatching {
+                        MediaArtworkHelper.getAudioArtworkBitmap(applicationContext, songUri, artUri)
+                    }.getOrNull()
+                    withContext(Dispatchers.Main) {
+                        val curKey = "${currentMusicItem.value?.uri}|${nowPlayingArtUri.value ?: currentMusicItem.value?.albumArtUri}"
+                        if (curKey == artKey) {
+                            cachedNotifArtKey = artKey
+                            cachedNotifArtBitmap = bitmap
+                            if (bitmap != null) {
+                                updateForegroundNotification()
+                            }
+                        }
+                    }
+                }
             }
         } catch (_: Throwable) {}
 
@@ -1918,6 +1952,8 @@ class MusicService : MediaSessionService() {
         unregisterMusicAudioRouteCallback()
         abandonMusicAudioFocus()
         serviceScope.cancel()
+        cachedNotifArtBitmap = null
+        cachedNotifArtKey = null
         pendingSong = null
         hapticPreferences.unregisterOnSharedPreferenceChangeListener(hapticPreferenceListener)
         musicHaptics?.release()

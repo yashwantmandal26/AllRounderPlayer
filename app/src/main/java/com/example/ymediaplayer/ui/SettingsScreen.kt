@@ -6,9 +6,6 @@ import androidx.compose.animation.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.text.BasicTextField
@@ -33,6 +30,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -53,15 +51,8 @@ import com.example.ymediaplayer.update.UpdateManager
 import kotlinx.coroutines.launch
 
 enum class SettingsCategory(val displayName: String, val icon: ImageVector) {
-    ALL("All", Icons.Rounded.Apps),
-    PLAYBACK("Playback", Icons.Rounded.PlayCircleOutline),
-    GESTURES("Gestures", Icons.Rounded.TouchApp),
-    HAPTICS("Haptics", Icons.Rounded.Vibration),
-    SUBTITLES("Subtitles", Icons.Rounded.Subtitles),
-    APPEARANCE("Appearance", Icons.Rounded.ColorLens),
-    LIBRARY("Library", Icons.Rounded.FolderOpen),
-    MUSIC("Music", Icons.Rounded.MusicNote),
-    STORAGE("Storage", Icons.Rounded.Storage)
+    BASIC("Basic Settings", Icons.Rounded.Tune),
+    ADVANCE("Advance Settings", Icons.Rounded.AutoAwesome)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -74,6 +65,7 @@ fun SettingsScreen(
     val appPreferences = remember { AppPreferences(context) }
     val themeController = LocalThemeController.current
     val c = LocalAppColors.current
+    val adaptive = rememberAdaptiveLayout()
     val scope = rememberCoroutineScope()
     val currentVersionName = remember { UpdateManager.getCurrentVersionName(context) }
     var autoCheckUpdates by remember { mutableStateOf(appPreferences.isAutoCheckUpdatesEnabled()) }
@@ -136,39 +128,25 @@ fun SettingsScreen(
     // ─── Search & Category Navigation States ──────────────────────────────────
     val initialSettingsCat = remember(initialCategory) {
         when (initialCategory?.lowercase()) {
-            "music" -> SettingsCategory.MUSIC
-            "playback" -> SettingsCategory.PLAYBACK
-            "gestures" -> SettingsCategory.GESTURES
-            "haptics" -> SettingsCategory.HAPTICS
-            "subtitles" -> SettingsCategory.SUBTITLES
-            "appearance" -> SettingsCategory.APPEARANCE
-            "library" -> SettingsCategory.LIBRARY
-            "storage" -> SettingsCategory.STORAGE
-            else -> SettingsCategory.ALL
+            "advance", "advanced", "music", "haptics", "storage", "subtitles" -> SettingsCategory.ADVANCE
+            else -> SettingsCategory.BASIC
         }
     }
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf(initialSettingsCat) }
     val pagerState = rememberPagerState(initialPage = initialSettingsCat.ordinal) { SettingsCategory.entries.size }
-    val categoryRowState = rememberLazyListState()
-
-    LaunchedEffect(initialSettingsCat) {
-        if (initialSettingsCat != SettingsCategory.ALL) {
-            categoryRowState.scrollToItem(initialSettingsCat.ordinal)
-        }
-    }
 
     LaunchedEffect(pagerState.settledPage) {
         val settledCat = SettingsCategory.entries.getOrNull(pagerState.settledPage) ?: return@LaunchedEffect
         if (selectedCategory != settledCat) {
             selectedCategory = settledCat
-            categoryRowState.animateScrollToItem(pagerState.settledPage)
         }
     }
 
-    // ─── Appearance States ────────────────────────────────────────────────────
+    // ─── Appearance & Display States ──────────────────────────────────────────
     var currentThemeMode by remember { mutableStateOf(themeController.mode) }
     var currentColorTheme by remember { mutableStateOf(themeController.colorTheme) }
+    var appLandscapeEnabled by remember { mutableStateOf(appPreferences.isAppLandscapeOrientationEnabled()) }
     var ambientGlowStrength by remember { mutableFloatStateOf(appPreferences.getAmbientGlowStrength()) }
     var ambientGlowSpread by remember { mutableFloatStateOf(appPreferences.getAmbientGlowSpread()) }
     var ambientGlowSaturation by remember { mutableFloatStateOf(appPreferences.getAmbientGlowSaturation()) }
@@ -206,46 +184,24 @@ fun SettingsScreen(
     var musicSoundMode by remember { mutableStateOf(appPreferences.getMusicSoundMode()) }
 
     val glowVersion = appPreferences.lastProgressUpdate.longValue
-    val satBlue = remember(c.accentBlue, ambientGlowSaturation) { c.accentBlue.adjustSaturation(ambientGlowSaturation) }
-    val satGreen = remember(c.accentGreen, ambientGlowSaturation) { c.accentGreen.adjustSaturation(ambientGlowSaturation) }
-    val coreAlpha = when {
-        c.isDark && c.baseBackground == Color(0xFF000000) -> 0.70f * ambientGlowStrength
-        c.isDark -> 0.55f * ambientGlowStrength
-        else -> 0.45f * ambientGlowStrength
-    }.coerceIn(0f, 0.98f)
-    val midAlpha = (coreAlpha * 0.60f).coerceIn(0f, 0.85f)
-    val edgeAlpha = (coreAlpha * 0.28f).coerceIn(0f, 0.45f)
-    val secAlpha = (coreAlpha * 0.48f).coerceIn(0f, 0.65f)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(c.baseBackground)
             .drawBehind {
-                if (coreAlpha > 0.01f) {
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                satBlue.copy(alpha = coreAlpha),
-                                satBlue.copy(alpha = midAlpha),
-                                satBlue.copy(alpha = edgeAlpha),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.5f, size.height * 0.25f),
-                            radius = size.width * (1.10f * ambientGlowSpread).coerceIn(0.5f, 3.8f)
-                        )
-                    )
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                satGreen.copy(alpha = secAlpha),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.88f, size.height * 0.75f),
-                            radius = size.width * (0.95f * ambientGlowSpread).coerceIn(0.4f, 3.2f)
-                        )
-                    )
-                }
+                drawAmbientBackdropGlow(
+                    isDark = c.isDark,
+                    isMatte = c.isMatte,
+                    baseBackground = c.baseBackground,
+                    accentPrimary = c.accentBlue,
+                    accentSecondary = c.accentGreen,
+                    glowStrength = ambientGlowStrength,
+                    glowSpread = ambientGlowSpread,
+                    glowSaturation = ambientGlowSaturation,
+                    secondaryCenterXFraction = 0.88f,
+                    secondaryCenterYFraction = 0.75f
+                )
             }
     ) {
         Scaffold(
@@ -260,13 +216,15 @@ fun SettingsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .padding(top = 8.dp, bottom = 4.dp)
+                        .padding(top = 8.dp, bottom = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                 // Row 1: Header Bar
                 Box(
                     modifier = Modifier
+                        .widthIn(max = adaptive.settingsMaxWidth)
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 2.dp)
+                        .padding(horizontal = adaptive.horizontalGutter, vertical = 2.dp)
                 ) {
                     Row(
                         modifier = Modifier
@@ -309,8 +267,9 @@ fun SettingsScreen(
                 // Row 2: Search Input Bar
                 Box(
                     modifier = Modifier
+                        .widthIn(max = adaptive.settingsMaxWidth)
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .padding(horizontal = adaptive.horizontalGutter, vertical = 4.dp)
                         .shadow(
                             elevation = 8.dp,
                             shape = RoundedCornerShape(16.dp),
@@ -386,24 +345,31 @@ fun SettingsScreen(
                     }
                 }
 
-                // Row 3: Horizontal Category Navigation Chips
-                LazyRow(
-                    state = categoryRowState,
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                // Row 3: Clean 2-Category Segmented Switcher (Basic Settings / Advance Settings)
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = adaptive.settingsMaxWidth)
+                        .fillMaxWidth()
+                        .padding(horizontal = adaptive.horizontalGutter, vertical = 6.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (c.isMatte) c.cardBgElevated else c.glassBg)
+                        .border(1.dp, c.glassBorder, RoundedCornerShape(16.dp))
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(SettingsCategory.entries) { cat ->
+                    SettingsCategory.entries.forEach { cat ->
                         val isSelected = selectedCategory == cat && searchQuery.isBlank()
-                        val chipBg = if (isSelected) primaryAccent.copy(alpha = 0.22f) else if (c.isMatte) c.cardBgElevated else c.glassBg
-                        val chipBorder = if (isSelected) primaryAccent else c.glassBorder
+                        val tabBg = if (isSelected) primaryAccent.copy(alpha = 0.22f) else Color.Transparent
+                        val tabBorder = if (isSelected) primaryAccent else Color.Transparent
                         val textColor = if (isSelected) primaryAccent else c.textSecondary
 
                         Row(
                             modifier = Modifier
+                                .weight(1f)
+                                .testTag(if (cat == SettingsCategory.BASIC) "settings_tab_basic" else "settings_tab_advance")
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(chipBg)
-                                .border(1.dp, chipBorder, RoundedCornerShape(12.dp))
+                                .background(tabBg)
+                                .border(1.2.dp, tabBorder, RoundedCornerShape(12.dp))
                                 .clickable {
                                     selectedCategory = cat
                                     if (searchQuery.isNotEmpty()) searchQuery = ""
@@ -411,21 +377,24 @@ fun SettingsScreen(
                                         pagerState.animateScrollToPage(cat.ordinal)
                                     }
                                 }
-                                .padding(horizontal = 11.dp, vertical = 7.dp),
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.Center
                         ) {
                             Icon(
                                 imageVector = cat.icon,
                                 contentDescription = null,
-                                tint = if (isSelected) primaryAccent else c.textSecondary,
-                                modifier = Modifier.size(14.dp)
+                                tint = textColor,
+                                modifier = Modifier.size(16.dp)
                             )
+                            Spacer(Modifier.width(6.dp))
                             Text(
                                 text = cat.displayName,
-                                fontSize = 12.sp,
+                                fontSize = if (adaptive.isCompactNarrow) 12.5.sp else 13.5.sp,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                color = textColor
+                                color = textColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -443,107 +412,133 @@ fun SettingsScreen(
                 return title.contains(q, ignoreCase = true) || subtitle.contains(q, ignoreCase = true)
             }
 
-            val showPlayback = (q.isBlank() && (currentCat == SettingsCategory.ALL || currentCat == SettingsCategory.PLAYBACK)) ||
-                    (q.isNotBlank() && (
-                        "Playback & Video Engine".contains(q, ignoreCase = true) ||
-                        itemMatches("Resume Playback", "Always auto-resume Start Over") ||
-                        itemMatches("Remember Playback Speed", "Preserve custom playback speed") ||
-                        itemMatches("Double-Tap Seek Step", "seconds") ||
-                        itemMatches("Auto Picture-in-Picture", "floating PiP window") ||
-                        itemMatches("Background Audio Play", "audio app minimized") ||
-                        itemMatches("Auto-Play Next in Playlist", "next video finishes") ||
-                        itemMatches("Remember Playlist Queue", "queue order remember") ||
-                        itemMatches("Controls Auto-Hide Timeout", "seconds Never auto-hide") ||
-                        itemMatches("Default Video Fit Mode", "Fit to Screen Zoom Crop Fixed Width Stretch Fill") ||
-                        itemMatches("Hardware Acceleration", "GPU decoders 4K 60fps") ||
-                        itemMatches("Keep Screen Awake", "display sleeping") ||
-                        itemMatches("Play During Phone Calls", "video music phone calls")
+            fun sectionMatches(sectionTitle: String, vararg items: Pair<String, String>): Boolean {
+                if (sectionTitle.contains(q, ignoreCase = true)) return true
+                return items.any { (t, s) -> itemMatches(t, s) }
+            }
+
+            // ── Basic Settings Sections ───────────────────────────────────────
+            val showBasicDisplay = (q.isBlank() && currentCat == SettingsCategory.BASIC) ||
+                    (q.isNotBlank() && sectionMatches(
+                        "Display & Orientation",
+                        "Theme Mode" to "Dark Clean Light OLED Black System",
+                        "Color Accent Theme" to "White Violet Indigo Blue Green Yellow Orange Red Pink Accent",
+                        "App Landscape Mode" to "landscape orientation rotation portrait whole app",
+                        "Default Starting Tab" to "Video MYCinema Music home tab screen"
                     ))
 
-            val showGestures = (q.isBlank() && (currentCat == SettingsCategory.ALL || currentCat == SettingsCategory.GESTURES)) ||
-                    (q.isNotBlank() && (
-                        "Gestures & Touch Controls".contains(q, ignoreCase = true) ||
-                        itemMatches("Left Swipe: Screen Brightness", "brightness") ||
-                        itemMatches("Right Swipe: Media Volume", "volume") ||
-                        itemMatches("Horizontal Seek Swipe", "scrub timeline preview") ||
-                        itemMatches("Center Double-Tap: Play / Pause", "toggles playback") ||
-                        itemMatches("Press & Hold Speed Boost", "speed boost hold 2x") ||
-                        itemMatches("Haptic Vibration Feedback", "Tactile feedback sliders vibration")
+            val showBasicPlayback = (q.isBlank() && currentCat == SettingsCategory.BASIC) ||
+                    (q.isNotBlank() && sectionMatches(
+                        "Playback & Music Basics",
+                        "Resume Playback" to "Always auto-resume Start Over beginning",
+                        "Auto-Play Next in Playlist" to "Automatically play next track video",
+                        "Background Audio Play" to "Continue playing audio minimized",
+                        "Double-Tap Seek Step" to "seconds skip",
+                        "Controls Auto-Hide Timeout" to "seconds Never auto-hide",
+                        "Now Playing Screen Style" to "Square Card DJ Disc Full Backdrop artwork"
                     ))
 
-            val showSubtitles = (q.isBlank() && (currentCat == SettingsCategory.ALL || currentCat == SettingsCategory.SUBTITLES)) ||
-                    (q.isNotBlank() && (
-                        "Subtitles & Styling".contains(q, ignoreCase = true) ||
-                        itemMatches("Subtitle Font Size", "size sp") ||
-                        itemMatches("Subtitle Text Color", "color text White Yellow Cyan Neon") ||
-                        itemMatches("Subtitle Background Box", "background box overlay toggle without") ||
-                        itemMatches("Subtitle Background Style", "Semi-transparent Solid Deep Black Frosted Dark Glass Blur Slate Blue Amber") ||
-                        itemMatches("Text Outline & Shadow", "Drop Shadow Bold Outline")
+            val showBasicGestures = (q.isBlank() && currentCat == SettingsCategory.BASIC) ||
+                    (q.isNotBlank() && sectionMatches(
+                        "Quick Touch Gestures",
+                        "Left Swipe: Screen Brightness" to "Vertical swipe left brightness",
+                        "Right Swipe: Media Volume" to "Vertical swipe right volume",
+                        "Horizontal Seek Swipe" to "scrub timeline preview",
+                        "Center Double-Tap: Play / Pause" to "toggles playback",
+                        "Haptic Vibration Feedback" to "Tactile feedback sliders touch"
                     ))
 
-            val showAppearance = (q.isBlank() && (currentCat == SettingsCategory.ALL || currentCat == SettingsCategory.APPEARANCE)) ||
-                    (q.isNotBlank() && (
-                        "Appearance & Themes".contains(q, ignoreCase = true) ||
-                        itemMatches("Theme Mode", "Dark Light OLED Black System") ||
-                        itemMatches("Color Accent Theme", "Cyber Neon Amber Emerald Rose Sapphire") ||
-                        itemMatches("Ambient Gradient Glow", "Subtle Vibrant Neon Boost glow gradient") ||
-                        itemMatches("Card Corner Style", "Sleek Modern Extra corners") ||
-                        itemMatches("Dynamic Video Ambient Mode", "soft lighting halo video")
+            val showBasicLibrary = (q.isBlank() && currentCat == SettingsCategory.BASIC) ||
+                    (q.isNotBlank() && sectionMatches(
+                        "Library & Updates",
+                        "Default Media View" to "Grid List Detailed",
+                        "Default Sort Order" to "Sort Name Date Size",
+                        "Show Continue Watching" to "in-progress videos carousel",
+                        "Continue Watching Limit" to "limit videos",
+                        "Show Recently Added Feed" to "newest added videos",
+                        "Confirm File Deletions" to "warning dialog delete bin",
+                        "Check for Updates" to "update version release latest github"
                     ))
 
-            val showLibrary = (q.isBlank() && (currentCat == SettingsCategory.ALL || currentCat == SettingsCategory.LIBRARY)) ||
-                    (q.isNotBlank() && (
-                        "Library & Folders".contains(q, ignoreCase = true) ||
-                        itemMatches("Default Starting Tab", "Video MYCinema Music home tab screen") ||
-                        itemMatches("Default Media View", "Grid List Detailed") ||
-                        itemMatches("Default Sort Order", "Sort Name Date Size") ||
-                        itemMatches("Show Continue Watching", "in-progress videos carousel") ||
-                        itemMatches("Continue Watching Limit", "limit videos") ||
-                        itemMatches("Show Recently Added Feed", "newest added videos") ||
-                        itemMatches("Exclude Short Clips", "Hide clips shorter than") ||
-                        itemMatches("Exclude Hidden Folders", "nomedia hidden dot") ||
-                        itemMatches("Confirm File Deletions", "warning dialog delete bin")
+            // ── Advance Settings Sections ─────────────────────────────────────
+            val showAdvancePlayback = (q.isBlank() && currentCat == SettingsCategory.ADVANCE) ||
+                    (q.isNotBlank() && sectionMatches(
+                        "Video Engine & Pro Playback",
+                        "Remember Playback Speed" to "Preserve custom playback speed",
+                        "Default Video Fit Mode" to "Fit to Screen Zoom Crop Fixed Width Stretch Fill",
+                        "Press & Hold Speed Boost" to "speed boost hold 2x",
+                        "Auto Picture-in-Picture (PiP)" to "floating PiP window",
+                        "Remember Playlist Queue" to "queue order remember",
+                        "Hardware Acceleration" to "GPU decoders 4K 60fps",
+                        "Keep Screen Awake" to "display sleeping",
+                        "Play During Calls & Other Media" to "video music phone calls"
                     ))
 
-            val showMusic = (q.isBlank() && (currentCat == SettingsCategory.ALL || currentCat == SettingsCategory.MUSIC)) ||
-                    (q.isNotBlank() && (
-                        "Music Player".contains(q, ignoreCase = true) ||
-                        itemMatches("Now Playing Screen Style", "Vinyl Card Sonic Reactor Cassette Cyber Orb Wave Eclipse") ||
-                        itemMatches("Show Call Recordings & Voice Notes", "recordings voice whatsapp audio memos") ||
-                        itemMatches("Show Ringtones & Short Audio", "ringtones notifications alerts short audio") ||
-                        itemMatches("Gapless Playback", "silence songs zero preload") ||
-                        itemMatches("Pause on Headset / Bluetooth Disconnect", "headphones Bluetooth disconnect pause unplug") ||
-                        itemMatches("Resume on Headset Connect", "headphones Bluetooth reconnect auto play") ||
-                        itemMatches("Crossfade Between Tracks", "seconds DJ transition fade blend") ||
-                        itemMatches("Default Sleep Timer", "minutes timer sleep duration") ||
-                        itemMatches("Sleep Timer Fade Out", "gradual volume decrease smooth fade") ||
-                        itemMatches("Audio Focus & Call Ducking", "duck notifications phone calls") ||
-                        itemMatches("Lock Screen Controls & Album Art", "lockscreen widget cover art") ||
-                        itemMatches("Default Equalizer Sound Profile", "Balanced Bass Boost Vocal Rock Club Acoustic EQ preset")
+            val showAdvanceHaptics = (q.isBlank() && currentCat == SettingsCategory.ADVANCE) ||
+                    (q.isNotBlank() && itemMatches(
+                        "Vibration & Haptics",
+                        "intensity live preview rumble texture sensitivity synchronization strength touch feedback"
                     ))
 
-            val showStorage = (q.isBlank() && (currentCat == SettingsCategory.ALL || currentCat == SettingsCategory.STORAGE)) ||
-                    (q.isNotBlank() && (
-                        "Data, Storage & About".contains(q, ignoreCase = true) ||
-                        itemMatches("Clear Continue Watching History", "progress timestamps") ||
-                        itemMatches("Clear Video Bookmarks", "bookmarks") ||
-                        itemMatches("Clear Image & Thumbnail Cache", "cache storage memory") ||
-                        itemMatches("Check for Updates", "update version release latest github") ||
-                        itemMatches("Auto-Check for Updates", "automatic update notify") ||
-                        itemMatches("Reset All Settings to Defaults", "restore factory defaults")
+            val showAdvanceSubtitles = (q.isBlank() && currentCat == SettingsCategory.ADVANCE) ||
+                    (q.isNotBlank() && sectionMatches(
+                        "Subtitles & Styling",
+                        "Subtitle Font Size" to "size sp",
+                        "Subtitle Text Color" to "color text White Yellow Cyan Neon",
+                        "Subtitle Background Box" to "background box overlay toggle without",
+                        "Subtitle Background Style" to "Semi-transparent Solid Deep Black Frosted Dark Glass Blur Slate Blue Amber",
+                        "Text Outline & Shadow" to "Drop Shadow Bold Outline"
                     ))
 
-            val showHaptics = (q.isBlank() && (currentCat == SettingsCategory.ALL || currentCat == SettingsCategory.HAPTICS)) ||
-                (q.isNotBlank() && itemMatches("Vibration & Haptics", "intensity live preview rumble texture sensitivity synchronization strength touch feedback"))
-            val anySectionVisible = showHaptics || showPlayback || showGestures || showSubtitles || showAppearance || showLibrary || showMusic || showStorage
+            val showAdvanceAppearance = (q.isBlank() && currentCat == SettingsCategory.ADVANCE) ||
+                    (q.isNotBlank() && sectionMatches(
+                        "Ambient Glow & Visual Effects",
+                        "Ambient Gradient Glow" to "Subtle Vibrant Neon Boost glow gradient Spread Coverage Saturation",
+                        "Card Corner Style" to "Sleek Modern Extra corners",
+                        "Dynamic Video Ambient Mode" to "soft lighting halo video Ambient Spread Saturation Battery Saver"
+                    ))
+
+            val showAdvanceMusic = (q.isBlank() && currentCat == SettingsCategory.ADVANCE) ||
+                    (q.isNotBlank() && sectionMatches(
+                        "Audio, Headsets & Music Filters",
+                        "Default Equalizer Sound Profile" to "Balanced Bass Boost Vocal Rock Club Acoustic EQ preset",
+                        "Crossfade Between Tracks" to "seconds DJ transition fade blend",
+                        "Default Sleep Timer Duration" to "minutes timer sleep duration",
+                        "Sleep Timer Fade Out" to "gradual volume decrease smooth fade",
+                        "Audio Focus & Call Ducking" to "duck notifications phone calls",
+                        "Lock Screen Controls & Album Art" to "lockscreen widget cover art",
+                        "Pause on Headset / Bluetooth Disconnect" to "headphones Bluetooth disconnect pause unplug",
+                        "Resume on Headset Connect" to "headphones Bluetooth reconnect auto play",
+                        "Gapless Playback" to "silence songs zero preload",
+                        "Show Call Recordings & Voice Notes" to "recordings voice whatsapp audio memos",
+                        "Show Ringtones & Short Audio" to "ringtones notifications alerts short audio"
+                    ))
+
+            val showAdvanceStorage = (q.isBlank() && currentCat == SettingsCategory.ADVANCE) ||
+                    (q.isNotBlank() && sectionMatches(
+                        "Downloads, Storage & Reset",
+                        "Download Over Wi-Fi Only" to "mobile data torrents Wi-Fi",
+                        "Exclude Short Clips" to "Hide clips shorter than",
+                        "Exclude Hidden Folders" to "nomedia hidden dot",
+                        "Auto-Check for Updates" to "automatic update notify",
+                        "Update History" to "past versions changelogs release notes",
+                        "Clear Continue Watching History" to "progress timestamps",
+                        "Clear Video Bookmarks" to "bookmarks",
+                        "Clear Image & Thumbnail Cache" to "cache storage memory",
+                        "Reset All Settings to Defaults" to "restore factory defaults"
+                    ))
+
+            val anySectionVisible = showBasicDisplay || showBasicPlayback || showBasicGestures || showBasicLibrary ||
+                    showAdvancePlayback || showAdvanceHaptics || showAdvanceSubtitles ||
+                    showAdvanceAppearance || showAdvanceMusic || showAdvanceStorage
 
             LazyColumn(
                 modifier = modifier,
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                contentPadding = PaddingValues(horizontal = adaptive.horizontalGutter, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // ─── Header Profile Banner (Shown when browsing 'All' and not searching) ───
-                if (q.isBlank() && currentCat == SettingsCategory.ALL) {
+                // ─── Header Profile Banner (Shown on Basic Settings when not searching) ───
+                if (q.isBlank() && currentCat == SettingsCategory.BASIC) {
                     item {
                         SettingsHeaderCard(
                             themeName = currentColorTheme.displayName,
@@ -554,9 +549,9 @@ fun SettingsScreen(
                     }
                 }
 
-                // ─── 0. Top Update Available Banner (Shown only when a new release is detected) ───
+                // ─── 0. Top Update Available Banner (Shown when a new release is detected) ───
                 val detectedUpdate = UpdateManager.availableUpdate.value
-                if (detectedUpdate != null && currentCat != SettingsCategory.STORAGE) {
+                if (detectedUpdate != null && (q.isNotBlank() || currentCat == SettingsCategory.BASIC)) {
                 item {
                     val isCheckingUpdates = UpdateManager.isChecking.value
                     Box(
@@ -571,7 +566,7 @@ fun SettingsScreen(
                                     scope.launch {
                                         val res = UpdateManager.checkForUpdates(context, appPreferences, isManual = true)
                                         if (res.isSuccess && res.getOrNull() == null) {
-                                            Toast.makeText(context, "You are on the latest version (v$currentVersionName)", Toast.LENGTH_SHORT).show()
+                                            AppToast.show(context, "You are on the latest version (v$currentVersionName)")
                                         }
                                     }
                                 }
@@ -655,7 +650,7 @@ fun SettingsScreen(
                                         scope.launch {
                                             val res = UpdateManager.checkForUpdates(context, appPreferences, isManual = true)
                                             if (res.isSuccess && res.getOrNull() == null) {
-                                                Toast.makeText(context, "You are on the latest version (v$currentVersionName)", Toast.LENGTH_SHORT).show()
+                                                AppToast.show(context, "You are on the latest version (v$currentVersionName)")
                                             }
                                         }
                                     }
@@ -678,268 +673,513 @@ fun SettingsScreen(
             }
 
             // ─── 1. Playback & Video Engine ───────────────────────────────────
-            if (showPlayback) {
+            // ═════════════════════════════════════════════════════════════════
+            // BASIC SETTINGS CARDS
+            // ═════════════════════════════════════════════════════════════════
+            if (showBasicDisplay) {
                 item {
                     SettingsCategorySection(
-                        title = "Playback & Video Engine",
+                        title = "Display & Orientation",
+                        icon = Icons.Rounded.ColorLens,
+                        accentColor = secondaryAccent
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text(
+                                text = "Theme Mode",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = c.textPrimary
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                ThemeMode.entries.forEach { mode ->
+                                    val isSelected = currentThemeMode == mode
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (isSelected) primaryAccent.copy(0.2f) else Color.White.copy(0.06f))
+                                            .border(1.2.dp, if (isSelected) primaryAccent else Color.Transparent, RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                currentThemeMode = mode
+                                                themeController.updateMode(mode)
+                                            }
+                                            .padding(vertical = 10.dp, horizontal = 4.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = mode.displayName,
+                                            fontSize = 11.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (isSelected) primaryAccent else c.textSecondary,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(Modifier.height(16.dp))
+
+                            Text(
+                                text = "Color Accent Theme",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = c.textPrimary
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                PlayerTheme.entries.forEach { theme ->
+                                    val isSelected = currentColorTheme.id == theme.id
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(38.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(theme.primaryAccent)
+                                            .border(
+                                                2.dp,
+                                                if (isSelected) {
+                                                    if (theme == PlayerTheme.WHITE) Color.Black else Color.White
+                                                } else if (theme == PlayerTheme.WHITE) c.glassBorder else Color.Transparent,
+                                                RoundedCornerShape(10.dp)
+                                            )
+                                            .clickable {
+                                                currentColorTheme = theme
+                                                themeController.updateColorTheme(theme)
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (isSelected) {
+                                            Icon(
+                                                Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                tint = if (theme == PlayerTheme.WHITE || theme == PlayerTheme.YELLOW) Color.Black else Color.White,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        SettingsDivider()
+
+                        SettingsItemToggle(
+                            title = "App Landscape Mode",
+                            subtitle = "Allow whole-app landscape rotation across screens (Off locks Portrait)",
+                            icon = Icons.Rounded.ScreenRotation,
+                            checked = appLandscapeEnabled,
+                            onCheckedChange = {
+                                appLandscapeEnabled = it
+                                appPreferences.setAppLandscapeOrientationEnabled(it)
+                            },
+                            modifier = Modifier.testTag("settings_app_landscape_toggle")
+                        )
+
+                        SettingsDivider()
+
+                        SettingsItemPicker(
+                            title = "Default Starting Tab",
+                            subtitle = when (defaultStartTab) {
+                                "MYCinema" -> "MYCinema (Movies & Series)"
+                                "Music" -> "Music (Audio & Tracks)"
+                                else -> "Video (Default)"
+                            },
+                            icon = Icons.Rounded.Home,
+                            onClick = { activeDialog = SettingsDialogType.DEFAULT_START_TAB }
+                        )
+                    }
+                }
+            }
+
+            if (showBasicPlayback) {
+                item {
+                    SettingsCategorySection(
+                        title = "Playback & Music Basics",
                         icon = Icons.Rounded.PlayCircleOutline,
                         accentColor = primaryAccent
                     ) {
-                    SettingsItemPicker(
-                        title = "Resume Playback",
-                        subtitle = when (resumeMode) {
-                            "AUTO" -> "Always auto-resume from saved position"
-                            "PROMPT" -> "Show prompt with 'Start Over' option"
-                            else -> "Always start from beginning (00:00)"
-                        },
-                        icon = Icons.Rounded.History,
-                        onClick = { activeDialog = SettingsDialogType.RESUME_MODE }
-                    )
+                        SettingsItemPicker(
+                            title = "Resume Playback",
+                            subtitle = when (resumeMode) {
+                                "AUTO" -> "Always auto-resume from saved position"
+                                "PROMPT" -> "Show prompt with 'Start Over' option"
+                                else -> "Always start from beginning (00:00)"
+                            },
+                            icon = Icons.Rounded.History,
+                            onClick = { activeDialog = SettingsDialogType.RESUME_MODE }
+                        )
 
-                    SettingsDivider()
+                        SettingsDivider()
 
-                    SettingsItemToggle(
-                        title = "Remember Playback Speed",
-                        subtitle = "Preserve custom playback speed across videos",
-                        icon = Icons.Rounded.Speed,
-                        checked = rememberPlaybackSpeed,
-                        onCheckedChange = {
-                            rememberPlaybackSpeed = it
-                            appPreferences.setRememberPlaybackSpeed(it)
-                        }
-                    )
+                        SettingsItemToggle(
+                            title = "Auto-Play Next in Playlist",
+                            subtitle = "Automatically play next track or video when playback finishes",
+                            icon = Icons.Rounded.SkipNext,
+                            checked = autoPlayNext,
+                            onCheckedChange = {
+                                autoPlayNext = it
+                                appPreferences.setAutoPlayNextEnabled(it)
+                                com.example.ymediaplayer.service.MusicService.setAutoPlayEnabled(it)
+                            }
+                        )
 
-                    SettingsDivider()
+                        SettingsDivider()
 
-                    SettingsItemPicker(
-                        title = "Double-Tap Seek Step",
-                        subtitle = "${seekSeconds} seconds",
-                        icon = Icons.Rounded.FastForward,
-                        onClick = { activeDialog = SettingsDialogType.SEEK_STEP }
-                    )
+                        SettingsItemToggle(
+                            title = "Background Audio Play",
+                            subtitle = "Continue playing audio and show controls in the notification bar when minimized",
+                            icon = Icons.Rounded.Headphones,
+                            checked = backgroundPlay,
+                            onCheckedChange = {
+                                backgroundPlay = it
+                                appPreferences.setBackgroundPlayEnabled(it)
+                            }
+                        )
 
-                    SettingsDivider()
+                        SettingsDivider()
 
-                    SettingsItemToggle(
-                        title = "Auto Picture-in-Picture (PiP)",
-                        subtitle = "Automatically enter floating PiP window when going to home screen during video playback",
-                        icon = Icons.Rounded.PictureInPictureAlt,
-                        checked = autoPip,
-                        onCheckedChange = {
-                            autoPip = it
-                            appPreferences.setAutoPipEnabled(it)
-                        }
-                    )
+                        SettingsItemPicker(
+                            title = "Double-Tap Seek Step",
+                            subtitle = "${seekSeconds} seconds",
+                            icon = Icons.Rounded.FastForward,
+                            onClick = { activeDialog = SettingsDialogType.SEEK_STEP }
+                        )
 
-                    SettingsDivider()
+                        SettingsDivider()
 
-                    SettingsItemToggle(
-                        title = "Background Audio Play",
-                        subtitle = "Continue playing audio when app is minimized",
-                        icon = Icons.Rounded.Headphones,
-                        checked = backgroundPlay,
-                        onCheckedChange = {
-                            backgroundPlay = it
-                            appPreferences.setBackgroundPlayEnabled(it)
-                        }
-                    )
+                        SettingsItemPicker(
+                            title = "Controls Auto-Hide Timeout",
+                            subtitle = if (autoHideTimeoutMs > 0) "${autoHideTimeoutMs / 1000.0} seconds" else "Never while watching",
+                            icon = Icons.Rounded.Timer,
+                            onClick = { activeDialog = SettingsDialogType.AUTO_HIDE_TIMEOUT }
+                        )
 
-                    SettingsDivider()
+                        SettingsDivider()
 
-                    SettingsItemToggle(
-                        title = "Auto-Play Next in Playlist",
-                        subtitle = "Automatically play next track or video when playback finishes",
-                        icon = Icons.Rounded.SkipNext,
-                        checked = autoPlayNext,
-                        onCheckedChange = {
-                            autoPlayNext = it
-                            appPreferences.setAutoPlayNextEnabled(it)
-                            com.example.ymediaplayer.service.MusicService.setAutoPlayEnabled(it)
-                        }
-                    )
-
-                    SettingsDivider()
-
-                    SettingsItemToggle(
-                        title = "Remember Playlist Queue",
-                        subtitle = "Keep video queue order and remember playlist state",
-                        icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
-                        checked = rememberPlaylistQueue,
-                        onCheckedChange = {
-                            rememberPlaylistQueue = it
-                            appPreferences.setRememberPlaylistQueue(it)
-                        }
-                    )
-
-                    SettingsDivider()
-
-                    SettingsItemPicker(
-                        title = "Controls Auto-Hide Timeout",
-                        subtitle = if (autoHideTimeoutMs > 0) "${autoHideTimeoutMs / 1000.0} seconds" else "Never while watching",
-                        icon = Icons.Rounded.Timer,
-                        onClick = { activeDialog = SettingsDialogType.AUTO_HIDE_TIMEOUT }
-                    )
-
-                    SettingsDivider()
-
-                    SettingsItemPicker(
-                        title = "Default Video Fit Mode",
-                        subtitle = when (defaultResizeMode) {
-                            0 -> "Fit to Screen"
-                            3 -> "Fixed Width"
-                            4 -> "Zoom / Crop"
-                            else -> "Stretch / Fill"
-                        },
-                        icon = Icons.Rounded.AspectRatio,
-                        onClick = { activeDialog = SettingsDialogType.DEFAULT_RESIZE }
-                    )
-
-                    SettingsDivider()
-
-                    SettingsItemToggle(
-                        title = "Hardware Acceleration",
-                        subtitle = "Use GPU decoders for smooth 4K/60fps playback",
-                        icon = Icons.Rounded.Bolt,
-                        checked = hwAcceleration,
-                        onCheckedChange = {
-                            hwAcceleration = it
-                            appPreferences.setHwAccelerationEnabled(it)
-                        }
-                    )
-
-                    SettingsDivider()
-
-                    SettingsItemToggle(
-                        title = "Keep Screen Awake",
-                        subtitle = "Prevent display from sleeping while video plays",
-                        icon = Icons.Rounded.WbSunny,
-                        checked = keepScreenAwake,
-                        onCheckedChange = {
-                            keepScreenAwake = it
-                            appPreferences.setKeepScreenAwake(it)
-                        }
-                    )
-
-                    SettingsDivider()
-
-                    SettingsItemToggle(
-                        title = "Play During Calls & Other Media",
-                        subtitle = "Bypass auto-pause so playback keeps going during phone calls or other apps' media",
-                        icon = Icons.Rounded.PhoneInTalk,
-                        checked = playDuringCalls,
-                        onCheckedChange = {
-                            playDuringCalls = it
-                            appPreferences.setPlayDuringCallsEnabled(it)
-                            com.example.ymediaplayer.service.MusicService.onBypassAudioFocusChanged(it)
-                            com.example.ymediaplayer.player.VideoPlaybackManager.onBypassAudioFocusChanged(it)
-                        }
-                    )
+                        SettingsItemPicker(
+                            title = "Now Playing Screen Style",
+                            subtitle = when (musicArtworkStyle.uppercase()) {
+                                "VINYL" -> "DJ Disc"
+                                "FULL_ART" -> "Full Backdrop"
+                                else -> "Square Card"
+                            },
+                            icon = Icons.Rounded.Album,
+                            onClick = { activeDialog = SettingsDialogType.MUSIC_ARTWORK }
+                        )
+                    }
                 }
             }
-        }
 
-        // ─── 2. Gestures & Touch Controls ─────────────────────────────────
-        if (showGestures) {
-            item {
-                SettingsCategorySection(
-                    title = "Gestures & Touch Controls",
-                    icon = Icons.Rounded.TouchApp,
-                    accentColor = secondaryAccent
-                ) {
-                    SettingsItemToggle(
-                        title = "Left Swipe: Screen Brightness",
-                        subtitle = "Vertical swipe on left edge adjusts brightness",
-                        icon = Icons.Rounded.BrightnessMedium,
-                        checked = brightnessGesture,
-                        onCheckedChange = {
-                            brightnessGesture = it
-                            appPreferences.setBrightnessGestureEnabled(it)
-                        }
-                    )
+            if (showBasicGestures) {
+                item {
+                    SettingsCategorySection(
+                        title = "Quick Touch Gestures",
+                        icon = Icons.Rounded.TouchApp,
+                        accentColor = secondaryAccent
+                    ) {
+                        SettingsItemToggle(
+                            title = "Left Swipe: Screen Brightness",
+                            subtitle = "Vertical swipe on left edge adjusts video player brightness",
+                            icon = Icons.Rounded.BrightnessMedium,
+                            checked = brightnessGesture,
+                            onCheckedChange = {
+                                brightnessGesture = it
+                                appPreferences.setBrightnessGestureEnabled(it)
+                            }
+                        )
 
-                    SettingsDivider()
+                        SettingsDivider()
 
-                    SettingsItemToggle(
-                        title = "Right Swipe: Media Volume",
-                        subtitle = "Vertical swipe on right edge adjusts volume",
-                        icon = Icons.AutoMirrored.Rounded.VolumeUp,
-                        checked = volumeGesture,
-                        onCheckedChange = {
-                            volumeGesture = it
-                            appPreferences.setVolumeGestureEnabled(it)
-                        }
-                    )
+                        SettingsItemToggle(
+                            title = "Right Swipe: Media Volume",
+                            subtitle = "Vertical swipe on right edge adjusts volume",
+                            icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                            checked = volumeGesture,
+                            onCheckedChange = {
+                                volumeGesture = it
+                                appPreferences.setVolumeGestureEnabled(it)
+                            }
+                        )
 
-                    SettingsDivider()
+                        SettingsDivider()
 
-                    SettingsItemToggle(
-                        title = "Horizontal Seek Swipe",
-                        subtitle = "Swipe left or right anywhere to scrub timeline with preview",
-                        icon = Icons.Rounded.SwapHoriz,
-                        checked = seekGesture,
-                        onCheckedChange = {
-                            seekGesture = it
-                            appPreferences.setSeekGestureEnabled(it)
-                        }
-                    )
+                        SettingsItemToggle(
+                            title = "Horizontal Seek Swipe",
+                            subtitle = "Swipe left or right anywhere to scrub timeline with preview",
+                            icon = Icons.Rounded.SwapHoriz,
+                            checked = seekGesture,
+                            onCheckedChange = {
+                                seekGesture = it
+                                appPreferences.setSeekGestureEnabled(it)
+                            }
+                        )
 
-                    SettingsDivider()
+                        SettingsDivider()
 
-                    SettingsItemToggle(
-                        title = "Center Double-Tap: Play / Pause",
-                        subtitle = "Quick double tap on center of screen toggles playback",
-                        icon = Icons.Rounded.PlayArrow,
-                        checked = doubleTapCenterPlayPause,
-                        onCheckedChange = {
-                            doubleTapCenterPlayPause = it
-                            appPreferences.setDoubleTapCenterPlayPauseEnabled(it)
-                        }
-                    )
+                        SettingsItemToggle(
+                            title = "Center Double-Tap: Play / Pause",
+                            subtitle = "Quick double tap on center of screen toggles playback",
+                            icon = Icons.Rounded.PlayArrow,
+                            checked = doubleTapCenterPlayPause,
+                            onCheckedChange = {
+                                doubleTapCenterPlayPause = it
+                                appPreferences.setDoubleTapCenterPlayPauseEnabled(it)
+                            }
+                        )
 
-                    SettingsDivider()
+                        SettingsDivider()
 
-                    SettingsItemPicker(
-                        title = "Press & Hold Speed Boost",
-                        subtitle = "${pressHoldSpeed}x speed",
-                        icon = Icons.Rounded.Speed,
-                        onClick = { activeDialog = SettingsDialogType.PRESS_HOLD_SPEED }
-                    )
-
-                    SettingsDivider()
-
-                    SettingsItemToggle(
-                        title = "Haptic Vibration Feedback",
-                        subtitle = "Tactile feedback for sliders, gestures, and controls across the player",
-                        icon = Icons.Rounded.Vibration,
-                        checked = hapticsEnabled,
-                        onCheckedChange = {
-                            hapticsEnabled = it
-                            appPreferences.setHapticsEnabled(it)
-                        }
-                    )
+                        SettingsItemToggle(
+                            title = "Haptic Vibration Feedback",
+                            subtitle = "Tactile feedback for sliders, gestures, and controls across the player",
+                            icon = Icons.Rounded.Vibration,
+                            checked = hapticsEnabled,
+                            onCheckedChange = {
+                                hapticsEnabled = it
+                                appPreferences.setHapticsEnabled(it)
+                            }
+                        )
+                    }
                 }
             }
-        }
 
-        if (showHaptics) {
-            item {
-                SettingsCategorySection(title = "Vibration & Haptics", icon = Icons.Rounded.Vibration, accentColor = primaryAccent) {
-                    HapticsSettingsPanel(
-                        videoEnabled = movieHapticsEnabled,
-                        onVideoEnabled = {
-                            movieHapticsEnabled = it; appPreferences.setVideoHapticsEnabled(it)
-                            com.example.ymediaplayer.player.VideoPlaybackManager.setHapticsEnabled(it)
-                        },
-                        touchEnabled = hapticsEnabled,
-                        onTouchEnabled = { hapticsEnabled = it; appPreferences.setHapticsEnabled(it) },
-                        resetVersion = hapticsResetVersion
-                    )
+            if (showBasicLibrary) {
+                item {
+                    SettingsCategorySection(
+                        title = "Library & Updates",
+                        icon = Icons.Rounded.FolderOpen,
+                        accentColor = primaryAccent
+                    ) {
+                        SettingsItemPicker(
+                            title = "Default Media View",
+                            subtitle = mediaViewType.displayName,
+                            icon = Icons.Rounded.GridView,
+                            onClick = { activeDialog = SettingsDialogType.MEDIA_VIEW }
+                        )
+
+                        SettingsDivider()
+
+                        SettingsItemPicker(
+                            title = "Default Sort Order",
+                            subtitle = defaultSortOrder.displayName,
+                            icon = Icons.AutoMirrored.Rounded.Sort,
+                            onClick = { activeDialog = SettingsDialogType.DEFAULT_SORT }
+                        )
+
+                        SettingsDivider()
+
+                        SettingsItemToggle(
+                            title = "Show Continue Watching",
+                            subtitle = "Display in-progress videos carousel on home",
+                            icon = Icons.Rounded.PlayCircle,
+                            checked = showContinueWatching,
+                            onCheckedChange = {
+                                showContinueWatching = it
+                                appPreferences.setShowContinueWatching(it)
+                            }
+                        )
+
+                        if (showContinueWatching) {
+                            SettingsDivider()
+                            SettingsItemPicker(
+                                title = "Continue Watching Limit",
+                                subtitle = "$continueWatchingLimit videos",
+                                icon = Icons.Rounded.FormatListNumbered,
+                                onClick = { activeDialog = SettingsDialogType.CW_LIMIT }
+                            )
+                        }
+
+                        SettingsDivider()
+
+                        SettingsItemToggle(
+                            title = "Show Recently Added Feed",
+                            subtitle = "Display newest added videos on home screen",
+                            icon = Icons.Rounded.NewReleases,
+                            checked = showRecentlyAdded,
+                            onCheckedChange = {
+                                showRecentlyAdded = it
+                                appPreferences.setShowRecentlyAdded(it)
+                            }
+                        )
+
+                        SettingsDivider()
+
+                        SettingsItemToggle(
+                            title = "Confirm File Deletions",
+                            subtitle = "Show warning dialog before moving items to bin",
+                            icon = Icons.Rounded.DeleteForever,
+                            checked = confirmDelete,
+                            onCheckedChange = {
+                                confirmDelete = it
+                                appPreferences.setConfirmDeleteEnabled(it)
+                            }
+                        )
+
+                        SettingsDivider()
+
+                        val isCheckingUpdates = UpdateManager.isChecking.value
+                        SettingsItemAction(
+                            title = "Check for Updates",
+                            subtitle = if (isCheckingUpdates) "Checking GitHub for latest release..." else "v$currentVersionName • Tap to check latest release",
+                            icon = Icons.Rounded.SystemUpdate,
+                            iconTint = primaryAccent,
+                            onClick = {
+                                if (!isCheckingUpdates) {
+                                    scope.launch {
+                                        val res = UpdateManager.checkForUpdates(context, appPreferences, isManual = true)
+                                        if (res.isSuccess && res.getOrNull() == null) {
+                                            AppToast.show(context, "You are using the latest version (v$currentVersionName)")
+                                        }
+                                    }
+                                }
+                            }
+                        )
+                    }
                 }
             }
-        }
 
-        // ─── 3. Subtitles & Audio Engine ──────────────────────────────────
-        if (showSubtitles) {
+            // ═════════════════════════════════════════════════════════════════
+            // ADVANCE SETTINGS CARDS
+            // ═════════════════════════════════════════════════════════════════
+            if (showAdvancePlayback) {
+                item {
+                    SettingsCategorySection(
+                        title = "Video Engine & Pro Playback",
+                        icon = Icons.Rounded.Tune,
+                        accentColor = primaryAccent
+                    ) {
+                        SettingsItemToggle(
+                            title = "Remember Playback Speed",
+                            subtitle = "Preserve custom playback speed across videos",
+                            icon = Icons.Rounded.Speed,
+                            checked = rememberPlaybackSpeed,
+                            onCheckedChange = {
+                                rememberPlaybackSpeed = it
+                                appPreferences.setRememberPlaybackSpeed(it)
+                            }
+                        )
+
+                        SettingsDivider()
+
+                        SettingsItemPicker(
+                            title = "Default Video Fit Mode",
+                            subtitle = when (defaultResizeMode) {
+                                0 -> "Fit to Screen"
+                                3 -> "Fixed Width"
+                                4 -> "Zoom / Crop"
+                                else -> "Stretch / Fill"
+                            },
+                            icon = Icons.Rounded.AspectRatio,
+                            onClick = { activeDialog = SettingsDialogType.DEFAULT_RESIZE }
+                        )
+
+                        SettingsDivider()
+
+                        SettingsItemPicker(
+                            title = "Press & Hold Speed Boost",
+                            subtitle = "${pressHoldSpeed}x speed",
+                            icon = Icons.Rounded.Speed,
+                            onClick = { activeDialog = SettingsDialogType.PRESS_HOLD_SPEED }
+                        )
+
+                        SettingsDivider()
+
+                        SettingsItemToggle(
+                            title = "Auto Picture-in-Picture (PiP)",
+                            subtitle = "Automatically enter floating PiP window when going to home screen during video playback",
+                            icon = Icons.Rounded.PictureInPictureAlt,
+                            checked = autoPip,
+                            onCheckedChange = {
+                                autoPip = it
+                                appPreferences.setAutoPipEnabled(it)
+                            }
+                        )
+
+                        SettingsDivider()
+
+                        SettingsItemToggle(
+                            title = "Remember Playlist Queue",
+                            subtitle = "Keep video queue order and remember playlist state",
+                            icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                            checked = rememberPlaylistQueue,
+                            onCheckedChange = {
+                                rememberPlaylistQueue = it
+                                appPreferences.setRememberPlaylistQueue(it)
+                            }
+                        )
+
+                        SettingsDivider()
+
+                        SettingsItemToggle(
+                            title = "Hardware Acceleration",
+                            subtitle = "Use GPU decoders for smooth 4K/60fps playback",
+                            icon = Icons.Rounded.Bolt,
+                            checked = hwAcceleration,
+                            onCheckedChange = {
+                                hwAcceleration = it
+                                appPreferences.setHwAccelerationEnabled(it)
+                            }
+                        )
+
+                        SettingsDivider()
+
+                        SettingsItemToggle(
+                            title = "Keep Screen Awake",
+                            subtitle = "Prevent display from sleeping while video plays",
+                            icon = Icons.Rounded.WbSunny,
+                            checked = keepScreenAwake,
+                            onCheckedChange = {
+                                keepScreenAwake = it
+                                appPreferences.setKeepScreenAwake(it)
+                            }
+                        )
+
+                        SettingsDivider()
+
+                        SettingsItemToggle(
+                            title = "Play During Calls & Other Media",
+                            subtitle = "Bypass auto-pause so playback keeps going during phone calls or other apps' media",
+                            icon = Icons.Rounded.PhoneInTalk,
+                            checked = playDuringCalls,
+                            onCheckedChange = {
+                                playDuringCalls = it
+                                appPreferences.setPlayDuringCallsEnabled(it)
+                                com.example.ymediaplayer.service.MusicService.onBypassAudioFocusChanged(it)
+                                com.example.ymediaplayer.player.VideoPlaybackManager.onBypassAudioFocusChanged(it)
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (showAdvanceHaptics) {
+                item {
+                    SettingsCategorySection(title = "Vibration & Haptics", icon = Icons.Rounded.Vibration, accentColor = primaryAccent) {
+                        HapticsSettingsPanel(
+                            videoEnabled = movieHapticsEnabled,
+                            onVideoEnabled = {
+                                movieHapticsEnabled = it; appPreferences.setVideoHapticsEnabled(it)
+                                com.example.ymediaplayer.player.VideoPlaybackManager.setHapticsEnabled(it)
+                            },
+                            touchEnabled = hapticsEnabled,
+                            onTouchEnabled = { hapticsEnabled = it; appPreferences.setHapticsEnabled(it) },
+                            resetVersion = hapticsResetVersion
+                        )
+                    }
+                }
+            }
+
+            // ─── Subtitles & Styling ──────────────────────────────────────────
+            if (showAdvanceSubtitles) {
             item {
                 SettingsCategorySection(
                     title = "Subtitles & Styling",
@@ -1075,101 +1315,15 @@ fun SettingsScreen(
         }
 
         // ─── 4. Appearance & UI Themes ────────────────────────────────────
-        if (showAppearance) {
+        // ─── Ambient Glow & Visual Effects (Advance) ───────────────────────
+        if (showAdvanceAppearance) {
             item {
                 SettingsCategorySection(
-                    title = "Appearance & Themes",
-                    icon = Icons.Rounded.ColorLens,
+                    title = "Ambient Glow & Visual Effects",
+                    icon = Icons.Rounded.BlurOn,
                     accentColor = secondaryAccent
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
-                        Text(
-                            text = "Theme Mode",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = c.textPrimary
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            ThemeMode.entries.forEach { mode ->
-                                val isSelected = currentThemeMode == mode
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(if (isSelected) primaryAccent.copy(0.2f) else Color.White.copy(0.06f))
-                                        .border(1.2.dp, if (isSelected) primaryAccent else Color.Transparent, RoundedCornerShape(12.dp))
-                                        .clickable {
-                                            currentThemeMode = mode
-                                            themeController.updateMode(mode)
-                                        }
-                                        .padding(vertical = 10.dp, horizontal = 4.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = mode.displayName,
-                                        fontSize = 11.sp,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (isSelected) primaryAccent else c.textSecondary,
-                                        textAlign = TextAlign.Center,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-
-                        Spacer(Modifier.height(16.dp))
-
-                        Text(
-                            text = "Color Accent Theme",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = c.textPrimary
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            PlayerTheme.entries.forEach { theme ->
-                                val isSelected = currentColorTheme.id == theme.id
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(38.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(theme.primaryAccent)
-                                        .border(
-                                            2.dp,
-                                            if (isSelected) {
-                                                if (theme == PlayerTheme.WHITE) Color.Black else Color.White
-                                            } else if (theme == PlayerTheme.WHITE) c.glassBorder else Color.Transparent,
-                                            RoundedCornerShape(10.dp)
-                                        )
-                                        .clickable {
-                                            currentColorTheme = theme
-                                            themeController.updateColorTheme(theme)
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (isSelected) {
-                                        Icon(
-                                            Icons.Rounded.Check,
-                                            contentDescription = null,
-                                            tint = if (theme == PlayerTheme.WHITE || theme == PlayerTheme.YELLOW) Color.Black else Color.White,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        Spacer(Modifier.height(16.dp))
-
                         // Ambient Glow Intensity Selector
                         Text(
                             text = "Ambient Gradient Glow",
@@ -1418,217 +1572,19 @@ fun SettingsScreen(
             }
         }
 
-        // ─── 5. Library, Folders & Storage ────────────────────────────────
-        if (showLibrary) {
+        // ─── Audio, Headsets & Music Filters (Advance) ────────────────────
+        if (showAdvanceMusic) {
             item {
                 SettingsCategorySection(
-                    title = "Library & Folders",
-                    icon = Icons.Rounded.FolderOpen,
-                    accentColor = primaryAccent
-                ) {
-                    SettingsItemToggle(
-                        title = "Download Over Wi-Fi Only",
-                        subtitle = "Save mobile data by downloading torrents only on Wi-Fi",
-                        icon = Icons.Rounded.Wifi,
-                        checked = isWifiOnlyDownload,
-                        onCheckedChange = {
-                            isWifiOnlyDownload = it
-                            appPreferences.setWifiOnlyDownloadEnabled(it)
-                        }
-                    )
-
-                    SettingsDivider()
-
-                    SettingsItemPicker(
-                        title = "Default Starting Tab",
-                        subtitle = when (defaultStartTab) {
-                            "MYCinema" -> "MYCinema (Movies & Series)"
-                            "Music" -> "Music (Audio & Tracks)"
-                            else -> "Video (Default)"
-                        },
-                        icon = Icons.Rounded.Home,
-                        onClick = { activeDialog = SettingsDialogType.DEFAULT_START_TAB }
-                    )
-
-                    SettingsDivider()
-
-                    SettingsItemPicker(
-                        title = "Default Media View",
-                        subtitle = mediaViewType.displayName,
-                        icon = Icons.Rounded.GridView,
-                        onClick = { activeDialog = SettingsDialogType.MEDIA_VIEW }
-                    )
-
-                    SettingsDivider()
-
-                    SettingsItemPicker(
-                        title = "Default Sort Order",
-                        subtitle = defaultSortOrder.displayName,
-                        icon = Icons.AutoMirrored.Rounded.Sort,
-                        onClick = { activeDialog = SettingsDialogType.DEFAULT_SORT }
-                    )
-
-                    SettingsDivider()
-
-                    SettingsItemToggle(
-                        title = "Show Continue Watching",
-                        subtitle = "Display in-progress videos carousel on home",
-                        icon = Icons.Rounded.PlayCircle,
-                        checked = showContinueWatching,
-                        onCheckedChange = {
-                            showContinueWatching = it
-                            appPreferences.setShowContinueWatching(it)
-                        }
-                    )
-
-                    if (showContinueWatching) {
-                        SettingsDivider()
-                        SettingsItemPicker(
-                            title = "Continue Watching Limit",
-                            subtitle = "$continueWatchingLimit videos",
-                            icon = Icons.Rounded.FormatListNumbered,
-                            onClick = { activeDialog = SettingsDialogType.CW_LIMIT }
-                        )
-                    }
-
-                    SettingsDivider()
-
-                    SettingsItemToggle(
-                        title = "Show Recently Added Feed",
-                        subtitle = "Display newest added videos on home screen",
-                        icon = Icons.Rounded.NewReleases,
-                        checked = showRecentlyAdded,
-                        onCheckedChange = {
-                            showRecentlyAdded = it
-                            appPreferences.setShowRecentlyAdded(it)
-                        }
-                    )
-
-                    SettingsDivider()
-
-                    SettingsItemPicker(
-                        title = "Exclude Short Clips",
-                        subtitle = if (excludeShortClipsSeconds > 0) "Under $excludeShortClipsSeconds seconds" else "Show all videos",
-                        icon = Icons.Rounded.FilterList,
-                        onClick = { activeDialog = SettingsDialogType.EXCLUDE_SHORT_CLIPS }
-                    )
-
-                    SettingsDivider()
-
-                    SettingsItemToggle(
-                        title = "Exclude Hidden Folders",
-                        subtitle = "Hide folders starting with '.' or containing .nomedia",
-                        icon = Icons.Rounded.VisibilityOff,
-                        checked = excludeHiddenFolders,
-                        onCheckedChange = {
-                            excludeHiddenFolders = it
-                            appPreferences.setExcludeHiddenFolders(it)
-                        }
-                    )
-
-                    SettingsDivider()
-
-                    SettingsItemToggle(
-                        title = "Confirm File Deletions",
-                        subtitle = "Show warning dialog before moving items to bin",
-                        icon = Icons.Rounded.DeleteForever,
-                        checked = confirmDelete,
-                        onCheckedChange = {
-                            confirmDelete = it
-                            appPreferences.setConfirmDeleteEnabled(it)
-                        }
-                    )
-                }
-            }
-        }
-
-        // ─── 6. Music Player Preferences ──────────────────────────────────
-        if (showMusic) {
-            item {
-                SettingsCategorySection(
-                    title = "Music Player",
+                    title = "Audio, Headsets & Music Filters",
                     icon = Icons.Rounded.MusicNote,
                     accentColor = secondaryAccent
                 ) {
                     SettingsItemPicker(
-                        title = "Now Playing Screen Style",
-                        subtitle = when (musicArtworkStyle) {
-                            "VINYL" -> "Retro Vinyl Turntable"
-                            "CARD" -> "Modern Album Card"
-                            "SONIC_REACTOR" -> "Harmonic Halo"
-                            "CASSETTE" -> "Retro Cassette Tape"
-                            "CYBER_ORB" -> "Aurora Orb"
-                            "WAVE" -> "Aurora Wave"
-                            "ECLIPSE" -> "Celestial Eclipse"
-                            else -> "Retro Vinyl Turntable"
-                        },
-                        icon = Icons.Rounded.Album,
-                        onClick = { activeDialog = SettingsDialogType.MUSIC_ARTWORK }
-                    )
-
-                    SettingsDivider()
-
-                    SettingsItemToggle(
-                        title = "Show Call Recordings & Voice Notes",
-                        subtitle = "Include phone call recordings, WhatsApp audio, and voice memos in library",
-                        icon = Icons.Rounded.RecordVoiceOver,
-                        checked = includeAudioRecordings,
-                        onCheckedChange = {
-                            includeAudioRecordings = it
-                            appPreferences.setIncludeAudioRecordingsEnabled(it)
-                        }
-                    )
-
-                    SettingsDivider()
-
-                    SettingsItemToggle(
-                        title = "Show Ringtones & Short Audio (< 45s)",
-                        subtitle = "Include notification sounds, system ringtones, and brief audio clips",
-                        icon = Icons.Rounded.Notifications,
-                        checked = includeRingtones,
-                        onCheckedChange = {
-                            includeRingtones = it
-                            appPreferences.setIncludeRingtonesEnabled(it)
-                        }
-                    )
-
-                    SettingsDivider()
-
-                    SettingsItemToggle(
-                        title = "Gapless Playback",
-                        subtitle = "Preload upcoming track for zero silence between songs",
-                        icon = Icons.Rounded.GraphicEq,
-                        checked = gaplessPlayback,
-                        onCheckedChange = {
-                            gaplessPlayback = it
-                            appPreferences.setGaplessPlaybackEnabled(it)
-                        }
-                    )
-
-                    SettingsDivider()
-
-                    SettingsItemToggle(
-                        title = "Pause on Headset / Bluetooth Disconnect",
-                        subtitle = "Instantly pause playback when headphones or Bluetooth audio disconnect",
-                        icon = Icons.Rounded.HeadsetOff,
-                        checked = pauseHeadsetDisconnect,
-                        onCheckedChange = {
-                            pauseHeadsetDisconnect = it
-                            appPreferences.setPauseOnHeadsetDisconnect(it)
-                        }
-                    )
-
-                    SettingsDivider()
-
-                    SettingsItemToggle(
-                        title = "Resume on Headset Connect",
-                        subtitle = "Automatically resume playing when headphones or Bluetooth reconnect",
-                        icon = Icons.Rounded.Headphones,
-                        checked = resumeOnHeadsetConnect,
-                        onCheckedChange = {
-                            resumeOnHeadsetConnect = it
-                            appPreferences.setResumeOnHeadsetConnect(it)
-                        }
+                        title = "Default Equalizer Sound Profile",
+                        subtitle = MusicSoundMode.fromId(musicSoundMode).displayName,
+                        icon = Icons.Rounded.Tune,
+                        onClick = { activeDialog = SettingsDialogType.MUSIC_SOUND_MODE }
                     )
 
                     SettingsDivider()
@@ -1690,24 +1646,140 @@ fun SettingsScreen(
 
                     SettingsDivider()
 
-                    SettingsItemPicker(
-                        title = "Default Equalizer Sound Profile",
-                        subtitle = MusicSoundMode.fromId(musicSoundMode).displayName,
-                        icon = Icons.Rounded.Tune,
-                        onClick = { activeDialog = SettingsDialogType.MUSIC_SOUND_MODE }
+                    SettingsItemToggle(
+                        title = "Pause on Headset / Bluetooth Disconnect",
+                        subtitle = "Instantly pause playback when headphones or Bluetooth audio disconnect",
+                        icon = Icons.Rounded.HeadsetOff,
+                        checked = pauseHeadsetDisconnect,
+                        onCheckedChange = {
+                            pauseHeadsetDisconnect = it
+                            appPreferences.setPauseOnHeadsetDisconnect(it)
+                        }
+                    )
+
+                    SettingsDivider()
+
+                    SettingsItemToggle(
+                        title = "Resume on Headset Connect",
+                        subtitle = "Automatically resume playing when headphones or Bluetooth reconnect",
+                        icon = Icons.Rounded.Headphones,
+                        checked = resumeOnHeadsetConnect,
+                        onCheckedChange = {
+                            resumeOnHeadsetConnect = it
+                            appPreferences.setResumeOnHeadsetConnect(it)
+                        }
+                    )
+
+                    SettingsDivider()
+
+                    SettingsItemToggle(
+                        title = "Gapless Playback",
+                        subtitle = "Preload upcoming track for zero silence between songs",
+                        icon = Icons.Rounded.GraphicEq,
+                        checked = gaplessPlayback,
+                        onCheckedChange = {
+                            gaplessPlayback = it
+                            appPreferences.setGaplessPlaybackEnabled(it)
+                        }
+                    )
+
+                    SettingsDivider()
+
+                    SettingsItemToggle(
+                        title = "Show Call Recordings & Voice Notes",
+                        subtitle = "Include phone call recordings, WhatsApp audio, and voice memos in library",
+                        icon = Icons.Rounded.RecordVoiceOver,
+                        checked = includeAudioRecordings,
+                        onCheckedChange = {
+                            includeAudioRecordings = it
+                            appPreferences.setIncludeAudioRecordingsEnabled(it)
+                        }
+                    )
+
+                    SettingsDivider()
+
+                    SettingsItemToggle(
+                        title = "Show Ringtones & Short Audio (< 45s)",
+                        subtitle = "Include notification sounds, system ringtones, and brief audio clips",
+                        icon = Icons.Rounded.Notifications,
+                        checked = includeRingtones,
+                        onCheckedChange = {
+                            includeRingtones = it
+                            appPreferences.setIncludeRingtonesEnabled(it)
+                        }
                     )
                 }
             }
         }
 
-        // ─── 7. Data, Storage & About ─────────────────────────────────────
-        if (showStorage) {
+        // ─── Downloads, Storage & Reset (Advance) ─────────────────────────
+        if (showAdvanceStorage) {
             item {
                 SettingsCategorySection(
-                    title = "Data, Storage & About",
+                    title = "Downloads, Storage & Reset",
                     icon = Icons.Rounded.Storage,
                     accentColor = Color(0xFFFF7043)
                 ) {
+                    SettingsItemToggle(
+                        title = "Download Over Wi-Fi Only",
+                        subtitle = "Save mobile data by downloading torrents only on Wi-Fi",
+                        icon = Icons.Rounded.Wifi,
+                        checked = isWifiOnlyDownload,
+                        onCheckedChange = {
+                            isWifiOnlyDownload = it
+                            appPreferences.setWifiOnlyDownloadEnabled(it)
+                        }
+                    )
+
+                    SettingsDivider()
+
+                    SettingsItemPicker(
+                        title = "Exclude Short Clips",
+                        subtitle = if (excludeShortClipsSeconds > 0) "Under $excludeShortClipsSeconds seconds" else "Show all videos",
+                        icon = Icons.Rounded.FilterList,
+                        onClick = { activeDialog = SettingsDialogType.EXCLUDE_SHORT_CLIPS }
+                    )
+
+                    SettingsDivider()
+
+                    SettingsItemToggle(
+                        title = "Exclude Hidden Folders",
+                        subtitle = "Hide folders starting with '.' or containing .nomedia",
+                        icon = Icons.Rounded.VisibilityOff,
+                        checked = excludeHiddenFolders,
+                        onCheckedChange = {
+                            excludeHiddenFolders = it
+                            appPreferences.setExcludeHiddenFolders(it)
+                        }
+                    )
+
+                    SettingsDivider()
+
+                    SettingsItemToggle(
+                        title = "Auto-Check for Updates",
+                        subtitle = "Automatically notify when a new release is available",
+                        icon = Icons.Rounded.CloudDownload,
+                        checked = autoCheckUpdates,
+                        onCheckedChange = {
+                            autoCheckUpdates = it
+                            appPreferences.setAutoCheckUpdatesEnabled(it)
+                        }
+                    )
+
+                    SettingsDivider()
+
+                    SettingsItemAction(
+                        title = "Update History",
+                        subtitle = "View past versions, changelogs and release notes",
+                        icon = Icons.Rounded.History,
+                        iconTint = Color(0xFF10B981),
+                        onClick = {
+                            showUpdateHistoryDialog = true
+                        }
+                    )
+
+                    SettingsDivider()
+
                     SettingsItemAction(
                         title = "Clear Continue Watching History",
                         subtitle = "Reset all video progress and playback timestamps",
@@ -1735,52 +1807,7 @@ fun SettingsScreen(
                         iconTint = Color(0xFFFFB300),
                         onClick = {
                             context.imageLoader.memoryCache?.clear()
-                            Toast.makeText(context, "Thumbnail memory cache cleared", Toast.LENGTH_SHORT).show()
-                        }
-                    )
-
-                    SettingsDivider()
-
-                    val isCheckingUpdates = UpdateManager.isChecking.value
-                    SettingsItemAction(
-                        title = "Check for Updates",
-                        subtitle = if (isCheckingUpdates) "Checking GitHub for latest release..." else "v$currentVersionName • Tap to check latest release",
-                        icon = Icons.Rounded.SystemUpdate,
-                        iconTint = primaryAccent,
-                        onClick = {
-                            if (!isCheckingUpdates) {
-                                scope.launch {
-                                    val res = UpdateManager.checkForUpdates(context, appPreferences, isManual = true)
-                                    if (res.isSuccess && res.getOrNull() == null) {
-                                        Toast.makeText(context, "You are using the latest version (v$currentVersionName)", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            }
-                        }
-                    )
-
-                    SettingsDivider()
-
-                    SettingsItemToggle(
-                        title = "Auto-Check for Updates",
-                        subtitle = "Automatically notify when a new release is available",
-                        icon = Icons.Rounded.CloudDownload,
-                        checked = autoCheckUpdates,
-                        onCheckedChange = {
-                            autoCheckUpdates = it
-                            appPreferences.setAutoCheckUpdatesEnabled(it)
-                        }
-                    )
-
-                    SettingsDivider()
-
-                    SettingsItemAction(
-                        title = "Update History",
-                        subtitle = "View past versions, changelogs and release notes",
-                        icon = Icons.Rounded.History,
-                        iconTint = Color(0xFF10B981),
-                        onClick = {
-                            showUpdateHistoryDialog = true
+                            AppToast.show(context, "Thumbnail memory cache cleared")
                         }
                     )
 
@@ -1832,7 +1859,7 @@ fun SettingsScreen(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Try searching for a different keyword or browse categories above.",
+                            text = "Try searching for a different keyword or switch between Basic and Advance settings above.",
                             fontSize = 12.5.sp,
                             color = c.textSecondary,
                             textAlign = TextAlign.Center
@@ -1851,7 +1878,7 @@ fun SettingsScreen(
         }
 
         // ─── App Info Card ────────────────────────────────────────────────
-        if (q.isBlank() && (currentCat == SettingsCategory.ALL || currentCat == SettingsCategory.STORAGE)) {
+        if (q.isBlank() && currentCat == SettingsCategory.ADVANCE) {
             item {
                 Box(
                     modifier = Modifier
@@ -1891,13 +1918,20 @@ fun SettingsScreen(
     } // end SettingsCategoryColumn
 
     if (searchQuery.isNotBlank()) {
-        SettingsCategoryColumn(
-            currentCat = selectedCategory,
-            queryStr = searchQuery,
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(paddingValues)
-        )
+                .padding(paddingValues),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            SettingsCategoryColumn(
+                currentCat = selectedCategory,
+                queryStr = searchQuery,
+                modifier = Modifier
+                    .widthIn(max = adaptive.settingsMaxWidth)
+                    .fillMaxSize()
+            )
+        }
     } else {
         HorizontalPager(
             state = pagerState,
@@ -1906,12 +1940,19 @@ fun SettingsScreen(
                 .padding(paddingValues),
             beyondViewportPageCount = 1
         ) { page ->
-            val pageCategory = SettingsCategory.entries.getOrElse(page) { SettingsCategory.ALL }
-            SettingsCategoryColumn(
-                currentCat = pageCategory,
-                queryStr = "",
-                modifier = Modifier.fillMaxSize()
-            )
+            val pageCategory = SettingsCategory.entries.getOrElse(page) { SettingsCategory.BASIC }
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                SettingsCategoryColumn(
+                    currentCat = pageCategory,
+                    queryStr = "",
+                    modifier = Modifier
+                        .widthIn(max = adaptive.settingsMaxWidth)
+                        .fillMaxSize()
+                )
+            }
         }
     }
 }
@@ -2172,15 +2213,14 @@ fun SettingsScreen(
             SettingsOptionDialog(
                 title = "Now Playing Artwork Style",
                 options = listOf(
-                    "VINYL" to "Retro Vinyl Turntable",
-                    "CARD" to "Modern Album Art Card",
-                    "SONIC_REACTOR" to "Harmonic Halo",
-                    "CASSETTE" to "Retro Cassette Tape",
-                    "CYBER_ORB" to "Aurora Orb",
-                    "WAVE" to "Aurora Wave",
-                    "ECLIPSE" to "Celestial Eclipse",
+                    "CARD" to "Square Card",
+                    "VINYL" to "DJ Disc",
+                    "FULL_ART" to "Full Backdrop",
                 ),
-                selectedKey = musicArtworkStyle,
+                selectedKey = when (musicArtworkStyle.uppercase()) {
+                    "VINYL", "FULL_ART" -> musicArtworkStyle.uppercase()
+                    else -> "CARD"
+                },
                 onSelect = {
                     musicArtworkStyle = it
                     appPreferences.setMusicArtworkStyle(it)
@@ -2258,7 +2298,7 @@ fun SettingsScreen(
                 scope.launch {
                     val result = UpdateManager.checkForUpdates(context, appPreferences, isManual = true)
                     if (result.isSuccess && result.getOrNull() == null) {
-                        Toast.makeText(context, "You are using the latest version", Toast.LENGTH_SHORT).show()
+                        AppToast.show(context, "You are using the latest version")
                     }
                 }
             }) { Text("Retry") } },
@@ -2288,7 +2328,7 @@ fun SettingsScreen(
                     onClick = {
                         appPreferences.clearContinueWatchingHistory()
                         showClearHistoryConfirm = false
-                        Toast.makeText(context, "Continue Watching cleared", Toast.LENGTH_SHORT).show()
+                        AppToast.show(context, "Continue Watching cleared")
                     }
                 ) {
                     Text("Clear", color = Color(0xFFFF5252), fontWeight = FontWeight.Bold)
@@ -2312,7 +2352,7 @@ fun SettingsScreen(
                     onClick = {
                         appPreferences.clearAllBookmarks()
                         showClearBookmarksConfirm = false
-                        Toast.makeText(context, "All bookmarks cleared", Toast.LENGTH_SHORT).show()
+                        AppToast.show(context, "All bookmarks cleared")
                     }
                 ) {
                     Text("Clear All", color = Color(0xFFFF5252), fontWeight = FontWeight.Bold)
@@ -2392,6 +2432,7 @@ fun SettingsScreen(
                         pauseHeadsetDisconnect = appPreferences.isPauseOnHeadsetDisconnect()
                         currentThemeMode = ThemeMode.CLEAN_LIGHT
                         currentColorTheme = PlayerTheme.PINK
+                        appLandscapeEnabled = appPreferences.isAppLandscapeOrientationEnabled()
                         signatureViewEnabled = false
                         signatureSaturation = 1.25f
                         ambientGlowEnabled = true
@@ -2408,12 +2449,12 @@ fun SettingsScreen(
                         excludeShortClipsSeconds = 0
                         excludeHiddenFolders = true
                         confirmDelete = true
-                        musicArtworkStyle = "VINYL"
+                        musicArtworkStyle = appPreferences.getMusicArtworkStyle()
                         includeAudioRecordings = false
                         includeRingtones = false
                         gaplessPlayback = true
                         showResetAllConfirm = false
-                        Toast.makeText(context, "All settings restored to defaults", Toast.LENGTH_SHORT).show()
+                        AppToast.show(context, "All settings restored to defaults")
                     }
                 ) {
                     Text("Reset All", color = Color(0xFFFF5252), fontWeight = FontWeight.Bold)
@@ -2517,11 +2558,12 @@ private fun SettingsItemToggle(
     subtitle: String,
     icon: ImageVector,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val c = LocalAppColors.current
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .holdActionHint { "$title (${if (checked) "ON" else "OFF"}) — $subtitle" }
             .clickable { onCheckedChange(!checked) }
@@ -2660,7 +2702,12 @@ private fun <T> SettingsOptionDialog(
         onDismissRequest = onDismiss,
         title = { Text(title, fontWeight = FontWeight.Bold, fontSize = 17.sp) },
         text = {
-            Column(modifier = Modifier.selectableGroup()) {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState())
+                    .selectableGroup()
+            ) {
                 options.forEach { (key, label) ->
                     val isSelected = key == selectedKey
                     Row(

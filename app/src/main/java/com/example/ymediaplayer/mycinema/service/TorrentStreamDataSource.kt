@@ -36,6 +36,7 @@ class TorrentStreamDataSource(
     private var currentPosition: Long = 0L
     private var lastRequestedPiece: Int = -1
     private var isInitialReadAfterOpen: Boolean = true
+    private var verifiedContiguousEndOffset: Long = 0L
 
     @Volatile
     private var opened: Boolean = false
@@ -45,6 +46,7 @@ class TorrentStreamDataSource(
         transferInitializing(dataSpec)
         isInitialReadAfterOpen = true
         lastRequestedPiece = -1
+        verifiedContiguousEndOffset = 0L
 
         val f = File(filePath)
         if (!f.exists()) {
@@ -92,64 +94,73 @@ class TorrentStreamDataSource(
 
         val raf = file ?: throw IOException("TorrentStreamDataSource is not opened")
 
-        // Map current file byte offset to libtorrent piece
-        val currentPiece = TorrentEngine.getPieceForFileOffset(hash, currentPosition)
-        val maxWaitMs = 45_000L
-        val normalizedHash = TorrentEngine.normalizeInfoHash(hash) ?: hash.lowercase().trim()
-
-        if (currentPiece != null) {
-            val previousPiece = lastRequestedPiece
-            val pieceChanged = currentPiece != previousPiece
-            val isSeek = isInitialReadAfterOpen || (previousPiece >= 0 && kotlin.math.abs(currentPiece - previousPiece) > 2)
-            isInitialReadAfterOpen = false
-            lastRequestedPiece = currentPiece
-
-            // Avoid repeatedly mutating native piece priorities for every small
-            // extractor read. Reprioritize only when playback enters a new piece.
-            if (pieceChanged) {
-                TorrentEngine.prioritizeStreamPiece(hash, currentPiece, isSeek = isSeek)
-            }
-
-            // Progressive buffer loop: wait until libtorrent has downloaded and verified this piece
-            val waitStart = android.os.SystemClock.elapsedRealtime()
-            var waitTicks = 0
-            while (!TorrentEngine.isPieceDownloaded(hash, currentPiece)) {
-                if (!opened) return C.RESULT_END_OF_INPUT
-                val stateError = TorrentEngine.downloads.value[normalizedHash]?.status == TorrentDownloadState.Status.ERROR
-                if (stateError) {
-                    throw IOException("Torrent stream encountered fatal error while waiting for piece $currentPiece")
-                }
-                if (android.os.SystemClock.elapsedRealtime() - waitStart > maxWaitMs) {
-                    throw IOException("Torrent streaming timeout waiting for piece $currentPiece")
-                }
-                if (waitTicks > 0 && waitTicks % 50 == 0) {
-                    TorrentEngine.prioritizeStreamPiece(hash, currentPiece, isSeek = false)
-                }
-                waitTicks++
-                try {
-                    Thread.sleep(40)
-                } catch (_: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    throw java.io.InterruptedIOException("Torrent read interrupted")
-                }
-            }
+        var safeBytesAvailable = if (currentPosition < verifiedContiguousEndOffset) {
+            verifiedContiguousEndOffset - currentPosition
+        } else {
+            0L
         }
 
-        if (!opened) return C.RESULT_END_OF_INPUT
+        if (safeBytesAvailable <= 0L) {
+            // Map current file byte offset to libtorrent piece
+            val currentPiece = TorrentEngine.getPieceForFileOffset(hash, currentPosition)
+            val maxWaitMs = 45_000L
+            val normalizedHash = TorrentEngine.normalizeInfoHash(hash) ?: hash.lowercase().trim()
 
-        // Determine how many safe contiguous bytes are currently available on disk
-        var safeBytesAvailable = TorrentEngine.getAvailableDownloadedBytesFrom(hash, currentPosition)
-        if (safeBytesAvailable <= 0L && currentPiece != null) {
-            val waitStart = android.os.SystemClock.elapsedRealtime()
-            while (safeBytesAvailable <= 0L && android.os.SystemClock.elapsedRealtime() - waitStart < maxWaitMs) {
-                if (!opened) return C.RESULT_END_OF_INPUT
-                try {
-                    Thread.sleep(30)
-                } catch (_: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    throw java.io.InterruptedIOException("Torrent read interrupted")
+            if (currentPiece != null) {
+                val previousPiece = lastRequestedPiece
+                val pieceChanged = currentPiece != previousPiece
+                val isSeek = isInitialReadAfterOpen || (previousPiece >= 0 && kotlin.math.abs(currentPiece - previousPiece) > 2)
+                isInitialReadAfterOpen = false
+                lastRequestedPiece = currentPiece
+
+                if (pieceChanged) {
+                    TorrentEngine.prioritizeStreamPiece(hash, currentPiece, isSeek = isSeek)
                 }
-                safeBytesAvailable = TorrentEngine.getAvailableDownloadedBytesFrom(hash, currentPosition)
+
+                // Progressive buffer loop: wait until libtorrent has downloaded and verified this piece
+                val waitStart = android.os.SystemClock.elapsedRealtime()
+                var waitTicks = 0
+                while (!TorrentEngine.isPieceDownloaded(hash, currentPiece)) {
+                    if (!opened) return C.RESULT_END_OF_INPUT
+                    val stateError = TorrentEngine.downloads.value[normalizedHash]?.status == TorrentDownloadState.Status.ERROR
+                    if (stateError) {
+                        throw IOException("Torrent stream encountered fatal error while waiting for piece $currentPiece")
+                    }
+                    if (android.os.SystemClock.elapsedRealtime() - waitStart > maxWaitMs) {
+                        throw IOException("Torrent streaming timeout waiting for piece $currentPiece")
+                    }
+                    if (waitTicks > 0 && waitTicks % 50 == 0) {
+                        TorrentEngine.prioritizeStreamPiece(hash, currentPiece, isSeek = false)
+                    }
+                    waitTicks++
+                    try {
+                        Thread.sleep(40)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw java.io.InterruptedIOException("Torrent read interrupted")
+                    }
+                }
+            }
+
+            if (!opened) return C.RESULT_END_OF_INPUT
+
+            // Determine how many safe contiguous bytes are currently available on disk
+            safeBytesAvailable = TorrentEngine.getAvailableDownloadedBytesFrom(hash, currentPosition)
+            if (safeBytesAvailable <= 0L && currentPiece != null) {
+                val waitStart = android.os.SystemClock.elapsedRealtime()
+                while (safeBytesAvailable <= 0L && android.os.SystemClock.elapsedRealtime() - waitStart < maxWaitMs) {
+                    if (!opened) return C.RESULT_END_OF_INPUT
+                    try {
+                        Thread.sleep(30)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw java.io.InterruptedIOException("Torrent read interrupted")
+                    }
+                    safeBytesAvailable = TorrentEngine.getAvailableDownloadedBytesFrom(hash, currentPosition)
+                }
+            }
+            if (safeBytesAvailable > 0L) {
+                verifiedContiguousEndOffset = currentPosition + safeBytesAvailable
             }
         }
 

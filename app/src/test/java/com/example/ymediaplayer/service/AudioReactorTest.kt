@@ -40,8 +40,53 @@ class AudioReactorTest {
         assertEquals(0f, AudioReactor.energy.value, 0.0001f)
         assertEquals(0f, AudioReactor.bassPulse.value, 0.0001f)
         assertEquals(AudioReactor.NUM_BANDS, AudioReactor.bands.value.size)
+        assertEquals(AudioReactor.SPECTRUM_BINS, AudioReactor.spectrum.value.size)
         assertEquals(AudioReactor.WAVEFORM_POINTS, AudioReactor.waveformData.value.size)
         assertTrue(AudioReactor.bands.value.all { it == 0f })
+        assertTrue(AudioReactor.spectrum.value.all { it == 0f })
         assertTrue(AudioReactor.waveformData.value.all { it == 0f })
+    }
+
+    @Test
+    fun consumerRefcount_doesNotUnderflowAndGatesPcmWork() {
+        AudioReactor.reset()
+        AudioReactor.releaseConsumer()
+        AudioReactor.acquireConsumer()
+        AudioReactor.releaseConsumer()
+        val buf = java.nio.ByteBuffer.allocateDirect(64).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        while (buf.hasRemaining()) buf.putShort(12000)
+        buf.flip()
+        AudioReactor.onAudioPcmBuffer(buf, 2)
+        assertEquals(0f, AudioReactor.energy.value, 0.0001f)
+    }
+
+    @Test
+    fun bassToneImpulse_producesStrongLowFrequencyContrast() {
+        AudioReactor.reset()
+        AudioReactor.acquireConsumer()
+        try {
+            val sampleRate = 44100
+            val frames = 1024
+            val buf = java.nio.ByteBuffer.allocateDirect(frames * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until frames) {
+                val s = (kotlin.math.sin(2.0 * Math.PI * 65.0 * i / sampleRate) * 26000.0).toInt().toShort()
+                buf.putShort(s)
+                buf.putShort(s)
+            }
+            buf.flip()
+            AudioReactor.onAudioPcmBuffer(buf, 2)
+            val deadline = System.currentTimeMillis() + 1000L
+            while (AudioReactor.bassPulse.value < 0.35f && System.currentTimeMillis() < deadline) {
+                Thread.sleep(15)
+            }
+            val spec = AudioReactor.spectrum.value
+            val lowPeak = spec.take(12).maxOrNull() ?: 0f
+            val highTail = spec.takeLast(12).average().toFloat()
+            assertTrue("65Hz tone must strongly excite bassPulse (got ${AudioReactor.bassPulse.value})", AudioReactor.bassPulse.value > 0.35f)
+            assertTrue("65Hz tone must spike low spectrum bins (lowPeak=$lowPeak, highTail=$highTail)", lowPeak > 0.5f && lowPeak > highTail + 0.35f)
+        } finally {
+            AudioReactor.releaseConsumer()
+            AudioReactor.reset()
+        }
     }
 }

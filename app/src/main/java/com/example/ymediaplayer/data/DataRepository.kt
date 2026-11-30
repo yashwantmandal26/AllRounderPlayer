@@ -112,11 +112,17 @@ class AppPreferences(private val prefs: SharedPreferences) {
         private val preferencesRevision = androidx.compose.runtime.mutableLongStateOf(0L)
         private val progressCache = java.util.concurrent.ConcurrentHashMap<String, Long>()
         private val completedCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+        @Volatile
+        private var playedUrisCache: List<String>? = null
+        @Volatile
+        private var cinemaWatchHistoryCache: List<CinemaWatchHistoryItem>? = null
         private val cinemaJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
 
         fun clearCache() {
             progressCache.clear()
             completedCache.clear()
+            playedUrisCache = null
+            cinemaWatchHistoryCache = null
         }
     }
 
@@ -156,15 +162,25 @@ class AppPreferences(private val prefs: SharedPreferences) {
         if (duration > 0L) {
             editor.putLong("duration_$uri", duration)
         }
-        editor.apply()
 
+        val currentPlayed = getPlayedUris()
         if (isDone) {
-            val currentList = getPlayedUris().toMutableList()
-            currentList.remove(uri)
-            prefs.edit().putString("played_uris", currentList.joinToString(";;;")).apply()
-        } else {
-            recordPlayedUri(uri)
+            if (currentPlayed.contains(uri)) {
+                val updated = currentPlayed.filter { it != uri }
+                playedUrisCache = updated
+                editor.putString("played_uris", updated.joinToString(";;;"))
+            }
+        } else if (currentPlayed.firstOrNull() != uri) {
+            val updated = buildList(minOf(50, currentPlayed.size + 1)) {
+                add(uri)
+                for (entry in currentPlayed) {
+                    if (entry != uri && size < 50) add(entry)
+                }
+            }
+            playedUrisCache = updated
+            editor.putString("played_uris", updated.joinToString(";;;"))
         }
+        editor.apply()
         lastProgressUpdate.longValue++
     }
 
@@ -180,15 +196,18 @@ class AppPreferences(private val prefs: SharedPreferences) {
     fun markCompleted(uri: String, completed: Boolean) {
         completedCache[uri] = completed
         if (completed) progressCache[uri] = 0L
-        prefs.edit()
+        val editor = prefs.edit()
             .putBoolean("completed_$uri", completed)
             .putLong("progress_$uri", 0L)
-            .apply()
         if (completed) {
-            val currentList = getPlayedUris().toMutableList()
-            currentList.remove(uri)
-            prefs.edit().putString("played_uris", currentList.joinToString(";;;")).apply()
+            val currentPlayed = getPlayedUris()
+            if (currentPlayed.contains(uri)) {
+                val updated = currentPlayed.filter { it != uri }
+                playedUrisCache = updated
+                editor.putString("played_uris", updated.joinToString(";;;"))
+            }
         }
+        editor.apply()
         lastProgressUpdate.longValue++
     }
 
@@ -196,18 +215,12 @@ class AppPreferences(private val prefs: SharedPreferences) {
         saveVideoProgress(uri, position, duration)
     }
 
-    private fun recordPlayedUri(uri: String) {
-        val currentList = getPlayedUris().toMutableList()
-        currentList.remove(uri)
-        currentList.add(0, uri) // Most recent first
-        val trimmed = currentList.take(50)
-        prefs.edit().putString("played_uris", trimmed.joinToString(";;;")).apply()
-    }
-
     fun getPlayedUris(): List<String> {
+        playedUrisCache?.let { return it }
         val raw = prefs.getString("played_uris", "") ?: ""
-        if (raw.isEmpty()) return emptyList()
-        return raw.split(";;;").filter { it.isNotBlank() }
+        val parsed = if (raw.isEmpty()) emptyList() else raw.split(";;;").filter { it.isNotBlank() }
+        playedUrisCache = parsed
+        return parsed
     }
 
     fun getVideoProgress(uri: String): Long {
@@ -507,6 +520,7 @@ class AppPreferences(private val prefs: SharedPreferences) {
             )
         )
         val capped = current.take(50)
+        cinemaWatchHistoryCache = capped
         try {
             val jsonStr = cinemaJson.encodeToString(
                 kotlinx.serialization.builtins.ListSerializer(CinemaWatchHistoryItem.serializer()),
@@ -517,8 +531,11 @@ class AppPreferences(private val prefs: SharedPreferences) {
     }
 
     fun getCinemaWatchHistory(): List<CinemaWatchHistoryItem> {
-        val jsonStr = prefs.getString("cinema_watch_history", null) ?: return emptyList()
-        return try {
+        cinemaWatchHistoryCache?.let { return it }
+        val jsonStr = prefs.getString("cinema_watch_history", null) ?: return emptyList<CinemaWatchHistoryItem>().also {
+            cinemaWatchHistoryCache = it
+        }
+        val parsed = try {
             cinemaJson.decodeFromString(
                 kotlinx.serialization.builtins.ListSerializer(CinemaWatchHistoryItem.serializer()),
                 jsonStr
@@ -526,11 +543,14 @@ class AppPreferences(private val prefs: SharedPreferences) {
         } catch (_: Exception) {
             emptyList()
         }
+        cinemaWatchHistoryCache = parsed
+        return parsed
     }
 
     fun removeCinemaWatchHistory(id: Int, isSeries: Boolean) {
         val current = getCinemaWatchHistory().toMutableList()
         current.removeAll { it.id == id && it.isSeries == isSeries }
+        cinemaWatchHistoryCache = current
         try {
             val jsonStr = cinemaJson.encodeToString(
                 kotlinx.serialization.builtins.ListSerializer(CinemaWatchHistoryItem.serializer()),
@@ -541,6 +561,7 @@ class AppPreferences(private val prefs: SharedPreferences) {
     }
 
     fun clearCinemaWatchHistory() {
+        cinemaWatchHistoryCache = emptyList()
         prefs.edit().remove("cinema_watch_history").apply()
     }
 
@@ -721,37 +742,49 @@ class AppPreferences(private val prefs: SharedPreferences) {
         }
     }
 
-    // Music Artwork Mode: "CARD" (default compact rounded card), "VINYL", "SONIC_REACTOR", etc.
+    // Music Artwork Mode: "CARD" (Square Card, default), "VINYL" (DJ Disc), "FULL_ART" (Full Backdrop), "SPECTRUM" (Pulse Spectrum)
     fun getMusicArtworkStyle(): String {
+        val raw = prefs.getString("music_artwork_style", "CARD") ?: "CARD"
+        val resolved = when (raw.uppercase()) {
+            "VINYL", "CARD", "FULL_ART", "SPECTRUM" -> raw.uppercase()
+            else -> "CARD"
+        }
         if (!prefs.getBoolean("migrated_compact_card_v1", false)) {
-            val resolved = if (prefs.contains("music_artwork_style")) {
-                prefs.getString("music_artwork_style", "CARD") ?: "CARD"
-            } else {
-                "CARD"
-            }
             prefs.edit()
                 .putString("music_artwork_style", resolved)
                 .putBoolean("migrated_compact_card_v1", true)
                 .apply()
-            return resolved.uppercase()
         }
-        val style = prefs.getString("music_artwork_style", "CARD") ?: "CARD"
-        return when (style.uppercase()) {
-            "VINYL", "CARD", "SONIC_REACTOR", "CASSETTE", "CYBER_ORB", "WAVE", "ECLIPSE" -> style.uppercase()
-            else -> "CARD"
-        }
+        return resolved
     }
 
     fun setMusicArtworkStyle(style: String) {
         val normalized = style.uppercase()
         val validStyle = when (normalized) {
-            "VINYL", "CARD", "SONIC_REACTOR", "CASSETTE", "CYBER_ORB", "WAVE", "ECLIPSE" -> normalized
+            "VINYL", "CARD", "FULL_ART", "SPECTRUM" -> normalized
             else -> "CARD"
         }
         prefs.edit()
             .putString("music_artwork_style", validStyle)
             .putBoolean("migrated_compact_card_v1", true)
             .apply()
+    }
+
+    // Music Lyrics Display Mode: "STORY_TOP" (default single-line word-synced banner), "FULL_VIEW", or "OFF"
+    fun getMusicLyricsMode(): String {
+        val raw = prefs.getString("music_lyrics_display_mode", "STORY_TOP") ?: "STORY_TOP"
+        return when (raw.uppercase()) {
+            "OFF", "STORY_TOP", "FULL_VIEW" -> raw.uppercase()
+            else -> "STORY_TOP"
+        }
+    }
+
+    fun setMusicLyricsMode(mode: String) {
+        val valid = when (mode.uppercase()) {
+            "OFF", "STORY_TOP", "FULL_VIEW" -> mode.uppercase()
+            else -> "STORY_TOP"
+        }
+        prefs.edit().putString("music_lyrics_display_mode", valid).apply()
     }
 
     // Feature Introductions & Tour Guides (Disabled)
@@ -802,16 +835,17 @@ class AppPreferences(private val prefs: SharedPreferences) {
     fun clearVideoProgress(uri: String) {
         progressCache.remove(uri)
         completedCache.remove(uri)
+        // Also remove from played history
+        val currentList = getPlayedUris().toMutableList()
+        currentList.remove(uri)
+        playedUrisCache = currentList.toList()
         prefs.edit()
             .remove("progress_$uri")
             .remove("duration_$uri")
             .remove("timestamp_$uri")
             .remove("completed_$uri")
+            .putString("played_uris", currentList.joinToString(";;;"))
             .apply()
-        // Also remove from played history
-        val currentList = getPlayedUris().toMutableList()
-        currentList.remove(uri)
-        prefs.edit().putString("played_uris", currentList.joinToString(";;;")).apply()
         lastProgressUpdate.longValue++
     }
 
@@ -1179,7 +1213,7 @@ class AppPreferences(private val prefs: SharedPreferences) {
     fun isBackgroundPlayEnabled(): Boolean = prefs.getBoolean("background_play_enabled", true)
     fun setBackgroundPlayEnabled(enabled: Boolean) { prefs.edit().putBoolean("background_play_enabled", enabled).apply() }
 
-    fun isAutoPipEnabled(): Boolean = prefs.getBoolean("auto_pip_enabled", true)
+    fun isAutoPipEnabled(): Boolean = prefs.getBoolean("auto_pip_enabled", false)
     fun setAutoPipEnabled(enabled: Boolean) { prefs.edit().putBoolean("auto_pip_enabled", enabled).apply() }
 
     fun isAutoPlayNextEnabled(): Boolean = prefs.getBoolean("auto_play_next_in_playlist", true)
@@ -1480,7 +1514,16 @@ class AppPreferences(private val prefs: SharedPreferences) {
             .remove("video_ambient_saturation")
             .remove("media_view_type")
             .remove("sort_order")
+            .remove("app_landscape_orientation_enabled")
             .apply()
+        lastProgressUpdate.longValue++
+    }
+
+    fun isAppLandscapeOrientationEnabled(): Boolean =
+        prefs.getBoolean("app_landscape_orientation_enabled", false)
+
+    fun setAppLandscapeOrientationEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("app_landscape_orientation_enabled", enabled).apply()
         lastProgressUpdate.longValue++
     }
 
@@ -1577,8 +1620,8 @@ fun List<VideoFolder>.sortFoldersWithOrder(order: SortOrder): List<VideoFolder> 
 
 fun List<MusicItem>.sortMusicWithOrder(order: SortOrder): List<MusicItem> {
     return when (order) {
-        SortOrder.DATE -> sortedByDescending { it.id }
-        SortOrder.DATE_ASC -> sortedBy { it.id }
+        SortOrder.DATE -> sortedWith(compareByDescending<MusicItem> { it.dateAdded.takeIf { d -> d > 0 } ?: it.id }.thenByDescending { it.id })
+        SortOrder.DATE_ASC -> sortedWith(compareBy<MusicItem> { it.dateAdded.takeIf { d -> d > 0 } ?: it.id }.thenBy { it.id })
         SortOrder.NAME -> sortedBy { it.title.lowercase() }
         SortOrder.NAME_DESC -> sortedByDescending { it.title.lowercase() }
         SortOrder.SIZE -> sortedByDescending { it.size }

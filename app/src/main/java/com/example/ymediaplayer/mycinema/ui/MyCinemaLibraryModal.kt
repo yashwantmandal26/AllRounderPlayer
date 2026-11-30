@@ -33,6 +33,7 @@ import coil3.compose.AsyncImage
 import com.example.ymediaplayer.data.AppPreferences
 import com.example.ymediaplayer.mycinema.data.TmdbItem
 import com.example.ymediaplayer.theme.LocalAppColors
+import com.example.ymediaplayer.ui.rememberAdaptiveLayout
 
 @Composable
 fun MyCinemaLibraryModal(
@@ -44,6 +45,7 @@ fun MyCinemaLibraryModal(
 
     val c = LocalAppColors.current
     val context = LocalContext.current
+    val adaptive = rememberAdaptiveLayout()
     val appPreferences = remember { AppPreferences(context) }
 
     var selectedTab by remember(initialTab) { mutableStateOf(initialTab) } // "favorites", "watchlist", or "history"
@@ -62,10 +64,12 @@ fun MyCinemaLibraryModal(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0F0F14))
+            .background(Color(0xFF0F0F14)),
+        contentAlignment = Alignment.TopCenter
     ) {
         Column(
             modifier = Modifier
+                .widthIn(max = adaptive.contentMaxWidth)
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
@@ -296,9 +300,9 @@ fun MyCinemaLibraryModal(
                     }
                 } else {
                     LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 110.dp),
-                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 48.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        columns = GridCells.Adaptive(minSize = adaptive.posterGridMinWidth),
+                        contentPadding = PaddingValues(start = adaptive.horizontalGutter, end = adaptive.horizontalGutter, top = 8.dp, bottom = 48.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (adaptive.isCompactNarrow) 8.dp else 10.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
@@ -365,9 +369,9 @@ fun MyCinemaLibraryModal(
                 }
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 110.dp),
-                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 48.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    columns = GridCells.Adaptive(minSize = adaptive.posterGridMinWidth),
+                    contentPadding = PaddingValues(start = adaptive.horizontalGutter, end = adaptive.horizontalGutter, top = 8.dp, bottom = 48.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (adaptive.isCompactNarrow) 8.dp else 10.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {

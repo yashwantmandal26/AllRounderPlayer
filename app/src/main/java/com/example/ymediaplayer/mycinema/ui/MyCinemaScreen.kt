@@ -4,6 +4,7 @@ import android.content.Intent
 import android.widget.Toast
 import com.example.ymediaplayer.MainActivity
 import com.example.ymediaplayer.ui.holdActionHint
+import com.example.ymediaplayer.ui.rememberAdaptiveLayout
 import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -75,16 +76,22 @@ data class OfflineCinemaMovie(
     val posterUrl: String? = null
 )
 
+private val MOVIE_PREFIX_REGEX = Regex("(?i)^(www\\.[a-zA-Z0-9.-]+\\s*[-_]?\\s*|\\[[^\\]]+\\]\\s*)")
+private val MOVIE_BRACKET_REGEX = Regex("(?i)\\[[^\\]]+\\]")
+private val MOVIE_SEASON_REGEX = Regex("(?i)\\b(s\\d{1,2}[._\\s-]*e\\d{1,3}|s\\d{1,2}|season[._\\s-]*\\d{1,2}|\\d{1,2}x\\d{1,3})\\b.*")
+private val MOVIE_TAG_REGEX = Regex("(?i)\\b(1080p|720p|4k|2160p|480p|bluray|blu-ray|web-?dl|webrip|hdr|hdr10|hevc|x264|x265|h264|h265|aac|ddp|ac3|dts|yify|yts|proper|repack|dvdrip|brrip|bdrip|remux|hindi|tamil|telugu|dual\\s*audio)\\b.*")
+private val MOVIE_YEAR_REGEX = Regex("\\b(19\\d\\d|20\\d\\d)\\b.*")
+
 internal fun cleanMovieFileName(rawName: String): String {
     var name = rawName
     // Strip site/release group prefixes like "www.1TamilMV.solar - ", "[YTS.MX] ", etc.
-    name = name.replace(Regex("(?i)^(www\\.[a-zA-Z0-9.-]+\\s*[-_]?\\s*|\\[[^\\]]+\\]\\s*)"), "")
-    name = name.replace(Regex("(?i)\\[[^\\]]+\\]"), "")
+    name = name.replace(MOVIE_PREFIX_REGEX, "")
+    name = name.replace(MOVIE_BRACKET_REGEX, "")
     name = name.replace(".", " ").replace("_", " ").replace("-", " ")
     // Strip season/episode tags, codec, resolution, and trailing quality tags
-    name = name.replace(Regex("(?i)\\b(s\\d{1,2}[._\\s-]*e\\d{1,3}|s\\d{1,2}|season[._\\s-]*\\d{1,2}|\\d{1,2}x\\d{1,3})\\b.*"), "")
-    name = name.replace(Regex("(?i)\\b(1080p|720p|4k|2160p|480p|bluray|blu-ray|web-?dl|webrip|hdr|hdr10|hevc|x264|x265|h264|h265|aac|ddp|ac3|dts|yify|yts|proper|repack|dvdrip|brrip|bdrip|remux|hindi|tamil|telugu|dual\\s*audio)\\b.*"), "")
-    name = name.replace(Regex("\\b(19\\d\\d|20\\d\\d)\\b.*"), "")
+    name = name.replace(MOVIE_SEASON_REGEX, "")
+    name = name.replace(MOVIE_TAG_REGEX, "")
+    name = name.replace(MOVIE_YEAR_REGEX, "")
     return name.trim()
 }
 
@@ -105,14 +112,18 @@ fun MyCinemaScreen(
     val coroutineScope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     val view = LocalView.current
+    val adaptive = rememberAdaptiveLayout()
     val appPreferences = remember { AppPreferences(context) }
 
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     val screenWidth = configuration.screenWidthDp.dp
-    // Card width dynamically calculated so 2.45 cards fit horizontally:
-    // This guarantees Card 1 and Card 2 are shown in full, and Card 3 is partially cut off on the right edge!
-    val movieCardWidth = remember(screenWidth) {
-        ((screenWidth - 32.dp - 24.dp) / 2.45f).coerceIn(122.dp, 150.dp)
+    // Card width dynamically calculated so ~2.4 cards fit horizontally cleanly across screen sizes.
+    val movieCardWidth = remember(screenWidth, adaptive.widthClass) {
+        adaptive.carouselCardWidth(
+            narrow = ((screenWidth - 28.dp - 20.dp) / 2.35f).coerceIn(112.dp, 136.dp),
+            standard = ((screenWidth - 32.dp - 24.dp) / 2.45f).coerceIn(124.dp, 152.dp),
+            tablet = 172.dp
+        )
     }
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -122,10 +133,10 @@ fun MyCinemaScreen(
     var offlineMovies by remember { mutableStateOf<List<OfflineCinemaMovie>>(emptyList()) }
     val cinemaDownloadsMap by com.example.ymediaplayer.mycinema.service.TorrentEngine.downloads.collectAsState()
 
-    var recentlyReleased by remember { mutableStateOf(repository.getCachedRecentlyReleasedSync()) }
-    var trendingMovies by remember { mutableStateOf(repository.getCachedTrendingMoviesSync()) }
-    var trendingSeries by remember { mutableStateOf(repository.getCachedTrendingSeriesSync()) }
-    var trendingIndia by remember { mutableStateOf(repository.getCachedTrendingIndiaSync()) }
+    var recentlyReleased by remember { mutableStateOf(repository.getMemoryCachedRecentlyReleased()) }
+    var trendingMovies by remember { mutableStateOf(repository.getMemoryCachedTrendingMovies()) }
+    var trendingSeries by remember { mutableStateOf(repository.getMemoryCachedTrendingSeries()) }
+    var trendingIndia by remember { mutableStateOf(repository.getMemoryCachedTrendingIndia()) }
 
     var upcomingFilter by remember { mutableStateOf("ALL") } // "ALL", "THEATRICAL", "OTT"
     var upcomingMovies by remember { mutableStateOf<List<TmdbItem>>(emptyList()) }
@@ -200,6 +211,7 @@ fun MyCinemaScreen(
             .joinToString("|") { "${it.id}:${it.status}:${it.savePath.orEmpty()}" }
     }
     LaunchedEffect(refreshTrigger, offlineScanKey, localOfflineRefreshTrigger) {
+        delay(200)
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             val list = mutableListOf<OfflineCinemaMovie>()
             val downloadDirs = listOfNotNull(
@@ -298,9 +310,23 @@ fun MyCinemaScreen(
 
     // Load initial feed concurrently with structured concurrency
     LaunchedEffect(refreshTrigger, currentDateKey) {
-        isLoadingFeed = true
         val force = refreshTrigger > 0 || currentDateKey != lastFeedDateKey
         lastFeedDateKey = currentDateKey
+        if (!force && recentlyReleased.isEmpty() && trendingMovies.isEmpty()) {
+            repository.hydrateFeedCachesFromDisk()
+            val memRecent = repository.getMemoryCachedRecentlyReleased()
+            val memTrending = repository.getMemoryCachedTrendingMovies()
+            val memIndia = repository.getMemoryCachedTrendingIndia()
+            val memSeries = repository.getMemoryCachedTrendingSeries()
+            if (memRecent.isNotEmpty() || memTrending.isNotEmpty()) {
+                recentlyReleased = memRecent
+                trendingMovies = memTrending
+                trendingIndia = memIndia
+                trendingSeries = memSeries
+                isLoadingFeed = false
+            }
+        }
+        isLoadingFeed = recentlyReleased.isEmpty() && trendingMovies.isEmpty()
         try {
             coroutineScope {
                 val d1 = async { runCatching { repository.getRecentlyReleased(forceRefresh = force) }.getOrDefault(emptyList()) }
@@ -348,15 +374,20 @@ fun MyCinemaScreen(
         activeDetailItem = item
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
+    ) {
         Column(
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .widthIn(max = adaptive.contentMaxWidth)
+                .fillMaxSize()
         ) {
             // Search Bar Header
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .padding(horizontal = adaptive.horizontalGutter, vertical = 8.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -565,9 +596,9 @@ fun MyCinemaScreen(
                 } else {
                     LazyVerticalGrid(
                         state = searchGridState,
-                        columns = GridCells.Fixed(3),
-                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        columns = GridCells.Adaptive(minSize = adaptive.posterGridMinWidth),
+                        contentPadding = PaddingValues(start = adaptive.horizontalGutter, end = adaptive.horizontalGutter, top = 8.dp, bottom = 96.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (adaptive.isCompactNarrow) 8.dp else 10.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
@@ -680,9 +711,9 @@ fun MyCinemaScreen(
 
                         LazyVerticalGrid(
                             state = genreGridState,
-                            columns = GridCells.Fixed(3),
-                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 96.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            columns = GridCells.Adaptive(minSize = adaptive.posterGridMinWidth),
+                            contentPadding = PaddingValues(start = adaptive.horizontalGutter, end = adaptive.horizontalGutter, top = 6.dp, bottom = 96.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (adaptive.isCompactNarrow) 8.dp else 10.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
@@ -946,7 +977,7 @@ fun MyCinemaScreen(
                         }
                         context.startActivity(Intent.createChooser(shareIntent, "Share Movie File"))
                     } catch (e: Exception) {
-                        Toast.makeText(context, "Could not share: ${e.message}", Toast.LENGTH_SHORT).show()
+                        com.example.ymediaplayer.ui.AppToast.show(context, "Could not share: ${e.message}")
                     }
                 },
                 onShowInfo = {
@@ -1002,7 +1033,10 @@ fun MyCinemaScreen(
                                 } catch (_: Exception) {}
                                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                                     localOfflineRefreshTrigger++
-                                    Toast.makeText(context, if (deleted) "Deleted: ${target.title}" else "Could not delete: ${target.title}", Toast.LENGTH_SHORT).show()
+                                    com.example.ymediaplayer.ui.AppToast.show(
+                                        context,
+                                        if (deleted) "Deleted: ${target.title}" else "Could not delete: ${target.title}"
+                                    )
                                 }
                             }
                         }

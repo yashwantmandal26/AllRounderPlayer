@@ -59,15 +59,19 @@ fun StreamBufferingDialog(
             delay(500)
             elapsed += 500
             secondsWaiting = elapsed / 1000
-            downloadedBytes = TorrentEngine.getDownloadedBytes(hash)
-            requiredBytes = TorrentEngine.getRequiredBufferBytes(hash)
-
-            if (TorrentEngine.isStreamBufferReady(context, hash)) {
-                val path = TorrentEngine.getFilePath(context, hash)
-                if (path != null) {
-                    onStreamReady(path)
-                    break
-                }
+            val (dl, req, readyPath) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val b = TorrentEngine.getDownloadedBytes(hash)
+                val r = TorrentEngine.getRequiredBufferBytes(hash)
+                val ready = if (TorrentEngine.isStreamBufferReady(context.applicationContext, hash)) {
+                    TorrentEngine.getFilePath(context.applicationContext, hash)
+                } else null
+                Triple(b, r, ready)
+            }
+            downloadedBytes = dl
+            requiredBytes = req
+            if (readyPath != null) {
+                onStreamReady(readyPath)
+                break
             }
         }
     }
