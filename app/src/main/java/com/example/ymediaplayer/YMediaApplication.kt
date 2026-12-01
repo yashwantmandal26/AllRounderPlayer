@@ -10,6 +10,7 @@ import coil3.imageLoader
 import coil3.memory.MemoryCache
 import coil3.video.VideoFrameDecoder
 import com.example.ymediaplayer.util.MediaStoreVideoFetcher
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,12 +24,16 @@ class YMediaApplication : Application(), SingletonImageLoader.Factory {
             private set
     }
 
-    private val appStartupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val appStartupScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, throwable ->
+            android.util.Log.e("YMediaApplication", "Startup warmup failed", throwable)
+        }
+    )
 
     override fun onCreate() {
         super.onCreate()
         instance = this
-        com.example.ymediaplayer.data.online.OnlineStreamResolver.initDeferred(this)
+        runCatching { com.example.ymediaplayer.data.online.OnlineStreamResolver.initDeferred(this) }
         // Pre-warm Coil ImageLoader, SharedPreferences & disk caches off Main Thread in parallel with Activity creation
         appStartupScope.launch {
             runCatching { imageLoader }
@@ -36,11 +41,11 @@ class YMediaApplication : Application(), SingletonImageLoader.Factory {
             val startTab = prefs.getString("default_start_tab", "Video")
             when (startTab) {
                 "MYCinema" -> {
-                    com.example.ymediaplayer.mycinema.data.MyCinemaRepository.preloadDiskCache()
-                    com.example.ymediaplayer.data.VideoRepository(this@YMediaApplication).getCachedFolders()
+                    runCatching { com.example.ymediaplayer.mycinema.data.MyCinemaRepository.preloadDiskCache() }
+                    runCatching { com.example.ymediaplayer.data.VideoRepository(this@YMediaApplication).getCachedFolders() }
                 }
                 "Music" -> {
-                    com.example.ymediaplayer.data.VideoRepository(this@YMediaApplication).getCachedFolders()
+                    runCatching { com.example.ymediaplayer.data.VideoRepository(this@YMediaApplication).getCachedFolders() }
                     val audioGranted = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
                         androidx.core.content.ContextCompat.checkSelfPermission(
                             this@YMediaApplication, android.Manifest.permission.READ_MEDIA_AUDIO
@@ -55,7 +60,7 @@ class YMediaApplication : Application(), SingletonImageLoader.Factory {
                     }
                 }
                 else -> {
-                    com.example.ymediaplayer.data.VideoRepository(this@YMediaApplication).getCachedFolders()
+                    runCatching { com.example.ymediaplayer.data.VideoRepository(this@YMediaApplication).getCachedFolders() }
                 }
             }
         }

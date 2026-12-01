@@ -754,17 +754,19 @@ fun VideoPlayerScreen(
             }
             return@LaunchedEffect
         }
-        withContext(Dispatchers.IO) {
+        val loaded = withContext(Dispatchers.IO) {
             val normTarget = videoUrl.removePrefix("file://")
             val targetUri = try { android.net.Uri.parse(videoUrl) } catch (_: Exception) { null }
             val customQueue = VideoPlaybackManager.activePlaylistQueue
-            if (!customQueue.isNullOrEmpty() && customQueue.any { 
-                it.uri.toString().removePrefix("file://") == normTarget || (targetUri != null && it.uri == targetUri) 
+            var resolvedFolders: List<VideoFolder> = allFolders
+            val resolvedPlaylist: List<VideoItem>
+            if (!customQueue.isNullOrEmpty() && customQueue.any {
+                it.uri.toString().removePrefix("file://") == normTarget || (targetUri != null && it.uri == targetUri)
             }) {
-                playlistVideos = customQueue
+                resolvedPlaylist = customQueue
             } else {
                 val folders = repository.getFoldersWithVideos()
-                allFolders = folders
+                resolvedFolders = folders
                 val parentFolder = folders.find { folder ->
                     folder.id != "all_videos" && folder.videos.any { v ->
                         v.uri.toString().removePrefix("file://") == normTarget || (targetUri != null && v.uri == targetUri)
@@ -775,27 +777,27 @@ fun VideoPlayerScreen(
                     }
                 }
 
-                if (parentFolder != null) {
-                    playlistVideos = parentFolder.videos
-                } else if (!customQueue.isNullOrEmpty()) {
-                    playlistVideos = customQueue
-                } else {
-                    playlistVideos = folders.flatMap { it.videos }.distinctBy { it.id }
+                resolvedPlaylist = when {
+                    parentFolder != null -> parentFolder.videos
+                    !customQueue.isNullOrEmpty() -> customQueue
+                    else -> folders.flatMap { it.videos }.distinctBy { it.id }
                 }
             }
 
-            val index = playlistVideos.indexOfFirst {
+            val index = resolvedPlaylist.indexOfFirst {
                 it.uri.toString().removePrefix("file://") == normTarget || (targetUri != null && it.uri == targetUri)
             }
-            currentVideoIndex = if (index >= 0) index else 0
-            if (index >= 0) {
-                videoTitle = if (streamTitle.isNotBlank()) streamTitle else playlistVideos[index].title.substringBeforeLast(".")
-            } else if (streamTitle.isNotBlank()) {
-                videoTitle = streamTitle
-            } else {
-                videoTitle = java.io.File(normTarget).nameWithoutExtension
+            val title = when {
+                index >= 0 -> if (streamTitle.isNotBlank()) streamTitle else resolvedPlaylist[index].title.substringBeforeLast(".")
+                streamTitle.isNotBlank() -> streamTitle
+                else -> java.io.File(normTarget).nameWithoutExtension
             }
+            Triple(resolvedFolders, resolvedPlaylist, (if (index >= 0) index else 0) to title)
         }
+        allFolders = loaded.first
+        playlistVideos = loaded.second
+        currentVideoIndex = loaded.third.first
+        videoTitle = loaded.third.second
     }
 
     // ─── ExoPlayer Setup ──────────────────────────────────────────────────────
@@ -2257,10 +2259,9 @@ fun VideoPlayerScreen(
                 appPreferences.saveVideoProgress(currentUrl, curPos, activeDurationMs())
             }
             vlcFallback.stopAndReset()
-            val prevIndex = if (currentVideoIndex > 0) {
-                currentVideoIndex - 1
-            } else {
-                playlistVideos.size - 1
+            val prevIndex = when {
+                currentVideoIndex in 1 until playlistVideos.size -> currentVideoIndex - 1
+                else -> playlistVideos.lastIndex.coerceAtLeast(0)
             }
             val prevVideo = playlistVideos[prevIndex]
             currentVideoIndex = prevIndex
@@ -3660,8 +3661,8 @@ fun VideoPlayerScreen(
                 val downTime = System.currentTimeMillis()
                 val startX = down.position.x
                 val startY = down.position.y
-                val screenWidth = size.width.toFloat()
-                val screenHeight = size.height.toFloat()
+                val screenWidth = size.width.toFloat().coerceAtLeast(1f)
+                val screenHeight = size.height.toFloat().coerceAtLeast(1f)
 
                 val safeTopPx = with(density) { safeTopPadding.toPx() }
                 val safeBottomPx = with(density) { safeBottomPadding.toPx() }
@@ -3997,7 +3998,8 @@ fun VideoPlayerScreen(
                         val dragRatio = (currentX - lastSeekX) / screenWidth
                         lastSeekX = currentX
                         val fullScreenSeekMs = if (currentDuration > 0L) (currentDuration * 0.25f).toLong().coerceIn(60000L, 600000L) else 120000L
-                        accumulatedSeek = (accumulatedSeek + dragRatio * fullScreenSeekMs * if (fineSeek) 0.1 else 1.0)
+                        val nextSeek = (accumulatedSeek + dragRatio * fullScreenSeekMs * if (fineSeek) 0.1 else 1.0)
+                        accumulatedSeek = (if (nextSeek.isFinite()) nextSeek else startPosition.toDouble())
                             .coerceIn(0.0, currentDuration.coerceAtLeast(0L).toDouble())
                         currentDragSeekTarget = accumulatedSeek.toLong()
                         val delta = currentDragSeekTarget - startPosition
@@ -5716,8 +5718,9 @@ fun VideoPlayerScreen(
                                         }
                                     }
                                 }
-                                val curVal = (if (isDraggingSeek) scrubPosition else smoothSeekMs.toFloat()).coerceIn(0f, effectiveDuration)
-                                val playFraction = (curVal / effectiveDuration).coerceIn(0f, 1f)
+                                val rawSliderVal = if (isDraggingSeek) scrubPosition else smoothSeekMs.toFloat()
+                                val curVal = (if (rawSliderVal.isFinite()) rawSliderVal else 0f).coerceIn(0f, effectiveDuration)
+                                val playFraction = (curVal / effectiveDuration.coerceAtLeast(1f)).coerceIn(0f, 1f)
 
                                 // Finger seeking preview directly above the slider circle (moves with the slider thumb)
                                 if (isDraggingSeek && !isInPiP) {
@@ -6603,7 +6606,7 @@ fun VideoPlayerScreen(
                                         modifier = Modifier.fillMaxSize(),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        itemsIndexed(sortedPlaylistVideos, key = { _, item -> item.uri.toString() }) { index, item ->
+                                        itemsIndexed(sortedPlaylistVideos, key = { index, item -> "${index}_${item.uri}" }) { index, item ->
                                             val isCurrent = item.uri.toString() == currentUrl
                                             Row(
                                                 modifier = Modifier
@@ -7008,6 +7011,10 @@ fun VideoPlayerScreen(
                 exoPlayer = exoPlayer,
                 videoTitle = videoTitle,
                 subtitleState = subtitleState,
+                cinemaShowId = cinemaShowId,
+                cinemaSeason = cinemaSeason,
+                cinemaEpisode = cinemaEpisode,
+                cinemaIsSeries = cinemaIsSeries,
                 onOpenTools = { showSubtitleSheet = false; showSubtitleTools = true },
                 onSelectEmbedded = { subtitleState.useEmbedded(preserveSelection = true) },
                 subtitleDesign = subtitleDesign,
@@ -8860,6 +8867,7 @@ private fun audioLanguageDisplayName(language: String): String = when (language.
     "kn", "kan" -> "Kannada"
     "bn", "ben" -> "Bangla"
     "en", "eng" -> "English"
+    "id", "in", "ind" -> "Indonesian"
     else -> language
 }
 
@@ -8874,6 +8882,7 @@ private fun audioTrackMatchesRequestedLanguage(format: Format, requestedLanguage
         "kn", "kan" -> setOf("kn", "kan")
         "bn", "ben" -> setOf("bn", "ben")
         "en", "eng" -> setOf("en", "eng")
+        "id", "in", "ind" -> setOf("id", "in", "ind")
         else -> setOf(requested)
     }
     val actualCode = format.language
@@ -8894,6 +8903,7 @@ private fun audioTrackMatchesRequestedLanguage(format: Format, requestedLanguage
         "kn", "kan" -> "kannada"
         "bn", "ben" -> "bangla|bengali"
         "en", "eng" -> "english"
+        "id", "in", "ind" -> "indonesian|bahasa|indo"
         else -> requestedLanguage.lowercase()
     }
     return Regex("(?:^|[^a-z])($languageName)(?:$|[^a-z])").containsMatchIn(metadata)
@@ -9599,6 +9609,10 @@ private fun SubtitlesDialog(
     exoPlayer: ExoPlayer,
     videoTitle: String = "",
     subtitleState: VideoSubtitleState? = null,
+    cinemaShowId: Int = 0,
+    cinemaSeason: Int = 0,
+    cinemaEpisode: Int = 0,
+    cinemaIsSeries: Boolean = false,
     onOpenTools: () -> Unit,
     onSelectEmbedded: () -> Unit,
     subtitleDesign: Int,
@@ -9897,7 +9911,13 @@ private fun SubtitlesDialog(
                                 isSearching = true
                                 hasSearched = true
                                 scope.launch {
-                                    val list = OnlineSubtitleManager.searchOnlineSubtitles(onlineQuery)
+                                    val list = OnlineSubtitleManager.searchOnlineSubtitles(
+                                        title = onlineQuery,
+                                        isSeries = cinemaIsSeries,
+                                        season = cinemaSeason.takeIf { it > 0 },
+                                        episode = cinemaEpisode.takeIf { it > 0 },
+                                        tmdbId = cinemaShowId.takeIf { it > 0 }
+                                    )
                                     searchResults = list
                                     isSearching = false
                                 }
@@ -9946,7 +9966,10 @@ private fun SubtitlesDialog(
                             // Language Filter Chips
                             if (searchResults.isNotEmpty()) {
                                 val availableLangs = remember(searchResults) {
-                                    listOf("All") + searchResults.map { it.languageName }.distinct().sorted()
+                                    val distinct = searchResults.map { it.languageName }.distinct()
+                                    val priority = listOf("Indonesian", "English", "Hindi").filter { it in distinct }
+                                    val remaining = distinct.filterNot { it in priority }.sorted()
+                                    listOf("All") + priority + remaining
                                 }
                                 LazyRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -10676,8 +10699,8 @@ private fun MiniVideoDetailsDialog(
                 accentColor = accentColor,
                 isPath = true,
                 onCopy = {
-                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("File Location", filePath))
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    clipboard?.setPrimaryClip(ClipData.newPlainText("File Location", filePath))
                     AppToast.show(context, "Location copied")
                 }
             )
@@ -11353,7 +11376,7 @@ private fun PortraitAppExplorer(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 32.dp)
                     ) {
-                        items(sortedPlaylist, key = { it.uri.toString() }) { video ->
+                        itemsIndexed(sortedPlaylist, key = { index, video -> "${index}_${video.uri}" }) { _, video ->
                             ExplorerVideoRow(
                                 video = video,
                                 isCurrent = video.uri.toString() == currentUrl,
@@ -11454,7 +11477,7 @@ private fun PortraitAppExplorer(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = 32.dp)
                         ) {
-                            items(filteredVideos, key = { it.uri.toString() }) { video ->
+                            itemsIndexed(filteredVideos, key = { idx, video -> "${idx}_${video.uri}" }) { _, video ->
                                 ExplorerVideoRow(
                                     video = video,
                                     isCurrent = video.uri.toString() == currentUrl,
@@ -11506,7 +11529,7 @@ private fun PortraitAppExplorer(
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(bottom = 32.dp)
                             ) {
-                                items(sortedDrillVideos, key = { it.uri.toString() }) { video ->
+                                itemsIndexed(sortedDrillVideos, key = { idx, video -> "${idx}_${video.uri}" }) { _, video ->
                                     ExplorerVideoRow(
                                         video = video,
                                         isCurrent = video.uri.toString() == currentUrl,

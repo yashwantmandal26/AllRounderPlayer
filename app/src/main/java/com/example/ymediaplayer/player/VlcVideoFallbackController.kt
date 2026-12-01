@@ -274,16 +274,18 @@ class VlcVideoFallbackController {
     fun play() {
         val mp = vlcPlayer ?: return
         hasEnded.value = false
-        mp.volume = if (currentMuted) 0 else 100
-        mp.rate = currentSpeed
-        mp.play()
+        runCatching {
+            mp.volume = if (currentMuted) 0 else 100
+            mp.rate = currentSpeed
+            mp.play()
+        }
         isPlaying.value = true
         VideoPlaybackManager.isPlaying.value = true
     }
 
     fun pause() {
         val mp = vlcPlayer ?: return
-        mp.pause()
+        runCatching { mp.pause() }
         isPlaying.value = false
         VideoPlaybackManager.isPlaying.value = false
     }
@@ -292,31 +294,35 @@ class VlcVideoFallbackController {
         val mp = vlcPlayer ?: return
         val dur = durationMs.longValue
         val clamped = if (dur > 0L) targetMs.coerceIn(0L, dur) else targetMs.coerceAtLeast(0L)
-        if (mp.isSeekable) {
-            mp.time = clamped
+        runCatching {
+            if (mp.isSeekable) {
+                mp.time = clamped
+            }
         }
         positionMs.longValue = clamped
         VideoPlaybackManager.currentPosition.value = clamped
     }
 
     fun setSpeed(speed: Float) {
-        currentSpeed = speed.coerceIn(0.25f, 4.0f)
-        vlcPlayer?.rate = currentSpeed
+        currentSpeed = (if (speed.isFinite()) speed else 1f).coerceIn(0.25f, 4.0f)
+        runCatching { vlcPlayer?.rate = currentSpeed }
     }
 
     fun setMuted(muted: Boolean) {
         currentMuted = muted
-        vlcPlayer?.volume = if (muted) 0 else 100
+        runCatching { vlcPlayer?.volume = if (muted) 0 else 100 }
     }
 
     fun applyResizeMode(resizeMode: Int) {
         currentResizeMode = resizeMode
         val mp = vlcPlayer ?: return
-        mp.videoScale = when (resizeMode) {
-            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> VlcMediaPlayer.ScaleType.SURFACE_FILL
-            AspectRatioFrameLayout.RESIZE_MODE_FILL -> VlcMediaPlayer.ScaleType.SURFACE_FIT_SCREEN
-            AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH -> VlcMediaPlayer.ScaleType.SURFACE_ORIGINAL
-            else -> VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT
+        runCatching {
+            mp.videoScale = when (resizeMode) {
+                AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> VlcMediaPlayer.ScaleType.SURFACE_FILL
+                AspectRatioFrameLayout.RESIZE_MODE_FILL -> VlcMediaPlayer.ScaleType.SURFACE_FIT_SCREEN
+                AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH -> VlcMediaPlayer.ScaleType.SURFACE_ORIGINAL
+                else -> VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT
+            }
         }
     }
 

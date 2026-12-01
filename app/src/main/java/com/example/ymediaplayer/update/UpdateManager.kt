@@ -150,12 +150,11 @@ object UpdateManager {
         }
 
         val now = System.currentTimeMillis()
-        withContext(Dispatchers.Main) {
-            isChecking.value = true
-            if (isManual) errorMessage.value = null
-        }
-
         try {
+            withContext(Dispatchers.Main) {
+                isChecking.value = true
+                if (isManual) errorMessage.value = null
+            }
             val remoteRelease = fetchLatestReleaseWithFallback()
 
             lastSuccessfulAutoCheckMs = android.os.SystemClock.elapsedRealtime()
@@ -761,7 +760,7 @@ object UpdateManager {
             )
 
             val notification = NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
-                .setSmallIcon(com.example.ymediaplayer.R.mipmap.ic_launcher)
+                .setSmallIcon(com.example.ymediaplayer.R.drawable.ic_notif_app)
                 .setContentTitle("New Update Available: ${release.title}")
                 .setContentText("Version ${release.versionName} is ready to install. Tap to update or skip.")
                 .setStyle(

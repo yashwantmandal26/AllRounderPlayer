@@ -45,9 +45,7 @@ class PreferencesRegressionTest {
     @Test fun resetRestoresArtworkDefault() {
         prefs.setMusicArtworkStyle("VINYL")
         assertEquals("VINYL", prefs.getMusicArtworkStyle())
-        prefs.setMusicArtworkStyle("FULL_ART")
-        assertEquals("FULL_ART", prefs.getMusicArtworkStyle())
-        for (removed in listOf("CASSETTE", "CYBER_ORB", "WAVE", "ECLIPSE", "SONIC_REACTOR")) {
+        for (removed in listOf("FULL_ART", "CASSETTE", "CYBER_ORB", "WAVE", "ECLIPSE", "SONIC_REACTOR")) {
             prefs.setMusicArtworkStyle(removed)
             assertEquals("Removed style $removed must normalize to CARD", "CARD", prefs.getMusicArtworkStyle())
         }
@@ -145,6 +143,14 @@ class PreferencesRegressionTest {
 
         prefs.recordMusicPlayed("ytmusic://track1")
         assertFalse(prefs.getRecentlyPlayedMusicUris().contains("ytmusic://track1"))
+    }
+
+    @Test fun malformedOrShortEqBandsAlwaysReturnFiveBands() {
+        storage.edit().putString("eq_bands", "2.5, -1.0").apply()
+        assertEquals(listOf(2.5f, -1.0f, 0f, 0f, 0f), prefs.getEqBands())
+
+        storage.edit().putString("eq_bands", "not-a-float,3.0").apply()
+        assertEquals(listOf(0f, 0f, 0f, 0f, 0f), prefs.getEqBands())
     }
 
 }

@@ -31,7 +31,14 @@ internal fun rememberFileOperationHandler(
         val operation = pending
         pending = null
         if (result.resultCode == Activity.RESULT_OK && operation != null) {
-            scope.launch { handle(operation.retry?.invoke() ?: FileOperationResult.Success) }
+            scope.launch {
+                val res = try {
+                    operation.retry?.invoke() ?: FileOperationResult.Success
+                } catch (e: Exception) {
+                    FileOperationResult.Failure(e.message ?: "Operation failed")
+                }
+                handle(res)
+            }
         } else {
             cancelled()
         }

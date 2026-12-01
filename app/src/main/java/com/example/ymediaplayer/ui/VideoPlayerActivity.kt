@@ -314,8 +314,11 @@ class VideoPlayerActivity : ComponentActivity() {
             com.example.ymediaplayer.player.VideoPlaybackManager.manualPause()
             com.example.ymediaplayer.service.VideoPlaybackService.stopService(this)
         } else if (!isPip && isBg && player != null && (player.isPlaying || player.playWhenReady || com.example.ymediaplayer.player.VideoPlaybackManager.isPlaying.value)) {
-            com.example.ymediaplayer.service.VideoPlaybackService.startService(this)
-            com.example.ymediaplayer.service.VideoPlaybackService.notifyPlayerUpdated()
+            if (com.example.ymediaplayer.service.VideoPlaybackService.serviceInstance != null) {
+                com.example.ymediaplayer.service.VideoPlaybackService.notifyPlayerUpdated()
+            } else {
+                com.example.ymediaplayer.service.VideoPlaybackService.startService(this)
+            }
         }
 
         if (isFinishing && !com.example.ymediaplayer.player.VideoPlaybackManager.isMiniPlayerActive.value) {

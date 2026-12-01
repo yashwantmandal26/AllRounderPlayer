@@ -68,9 +68,9 @@ internal fun VideoSeekPreview(
                     }
                     delay(80L)
                 }
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 // Seeking remains available for streams or formats without thumbnail extraction.
-            } finally { cache.evictAll(); retriever.release() }
+            } finally { cache.evictAll(); runCatching { retriever.release() } }
         }
     }
 

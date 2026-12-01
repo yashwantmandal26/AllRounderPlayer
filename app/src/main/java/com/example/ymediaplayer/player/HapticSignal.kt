@@ -34,7 +34,7 @@ internal class HapticSignal(
     }
 
     fun atSpeed(speed: Float): HapticSignal {
-        val safeSpeed = speed.coerceIn(0.1f, 8f)
+        val safeSpeed = (if (speed.isFinite()) speed else 1f).coerceIn(0.1f, 8f)
         val times = ArrayList<Long>()
         val levels = ArrayList<Int>()
         var mediaMs = 0L
@@ -96,10 +96,19 @@ internal class HapticSignal(
         }
 
         fun texture(levels: FloatArray, grain: Boolean = false): HapticSignal {
-            val rise = levels.last() - levels.first()
-            val roughness = (1 until levels.size).sumOf { kotlin.math.abs(levels[it] - levels[it - 1]).toDouble() } / levels.size
+            if (levels.isEmpty()) return fixed(CinemaImpact.RUMBLE)
+            val firstLevel = if (levels.first().isFinite()) levels.first() else 0f
+            val lastLevel = if (levels.last().isFinite()) levels.last() else 0f
+            val rise = lastLevel - firstLevel
+            val roughness = if (levels.size > 1) {
+                (1 until levels.size).sumOf { i ->
+                    val a = if (levels[i].isFinite()) levels[i] else 0f
+                    val b = if (levels[i - 1].isFinite()) levels[i - 1] else 0f
+                    kotlin.math.abs(a - b).toDouble()
+                } / levels.size
+            } else 0.0
             val shape = when {
-                rise > 0.012f && rise > levels.first() * 0.05f -> HapticShape.SWELL
+                rise > 0.012f && rise > firstLevel * 0.05f -> HapticShape.SWELL
                 grain || roughness > 0.022 -> HapticShape.GRAIN
                 else -> HapticShape.RUMBLE
             }
@@ -110,8 +119,9 @@ internal class HapticSignal(
             }
             return HapticSignal(impact, shape, LongArray(levels.size) { 5 }, IntArray(levels.size) { i ->
                 // Grain is amplitude modulation, not unsupported hardware frequency control.
-                val grain = if (shape == HapticShape.GRAIN && i % 3 == 1) 0.45 else 1.0
-                (levels[i] * 255 * grain).roundToInt().coerceIn(0, 140)
+                val g = if (shape == HapticShape.GRAIN && i % 3 == 1) 0.45 else 1.0
+                val sample = if (levels[i].isFinite()) levels[i] else 0f
+                (sample * 255 * g).roundToInt().coerceIn(0, 140)
             })
         }
     }

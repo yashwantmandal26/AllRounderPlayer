@@ -137,7 +137,13 @@ class MainActivity : ComponentActivity() {
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
             Uri.fromParts("package", packageName, null)
         )
-        startActivity(intent)
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_SETTINGS))
+            } catch (_: Exception) {}
+        }
     }
 
     override fun onResume() {
@@ -487,9 +493,15 @@ fun MainApp(
         }
     }
 
+    fun pushUnique(key: androidx.navigation3.runtime.NavKey) {
+        if (backStack.lastOrNull() != key && key !in backStack) {
+            backStack.add(key)
+        }
+    }
+
     LaunchedEffect(MainActivity.openSettingsTrigger.value) {
         if (MainActivity.openSettingsTrigger.value) {
-            backStack.add(com.example.ymediaplayer.Settings())
+            pushUnique(com.example.ymediaplayer.Settings())
             MainActivity.openSettingsTrigger.value = false
         }
     }
@@ -540,7 +552,7 @@ fun MainApp(
                             hasAudioPermission = hasAudioPermission,
                             onRequestPermissions = onRequestPermissions,
                             onFolderClick = { id, name ->
-                                backStack.add(FolderDetail(id, name))
+                                pushUnique(FolderDetail(id, name))
                             },
                             onVideoClick = { uri -> 
                                 com.example.ymediaplayer.service.MusicService.pauseMusic()
@@ -556,7 +568,7 @@ fun MainApp(
                                 context.startActivity(intent)
                             },
                             onOpenSettings = { cat ->
-                                backStack.add(com.example.ymediaplayer.Settings(initialCategory = cat))
+                                pushUnique(com.example.ymediaplayer.Settings(initialCategory = cat))
                             }
                         )
                     }
@@ -609,7 +621,7 @@ fun MainApp(
                         VideoPlayerScreen(
                             videoUrl = decodedUri,
                             onBack = { if (backStack.size > 1) backStack.removeLastOrNull() },
-                            onOpenSettings = { backStack.add(com.example.ymediaplayer.Settings()) }
+                            onOpenSettings = { pushUnique(com.example.ymediaplayer.Settings()) }
                         )
                     }
                 }

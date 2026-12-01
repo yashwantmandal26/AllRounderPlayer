@@ -41,4 +41,16 @@ class VideoDynamicsProcessorTest {
         assertTrue(right < 16000)
         assertTrue(kotlin.math.abs(left * 2 - right) <= 1)
     }
+
+    @Test fun rejectsZeroOrInvalidChannelCountsWithoutInfiniteLoop() {
+        val processor = VideoDynamicsProcessor()
+        assertEquals(
+            AudioProcessor.AudioFormat.NOT_SET,
+            processor.configure(AudioProcessor.AudioFormat(48000, 0, C.ENCODING_PCM_16BIT))
+        )
+        assertEquals(
+            AudioProcessor.AudioFormat.NOT_SET,
+            processor.configure(AudioProcessor.AudioFormat(0, 2, C.ENCODING_PCM_16BIT))
+        )
+    }
 }

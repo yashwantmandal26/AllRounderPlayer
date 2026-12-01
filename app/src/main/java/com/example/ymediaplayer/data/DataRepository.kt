@@ -742,11 +742,11 @@ class AppPreferences(private val prefs: SharedPreferences) {
         }
     }
 
-    // Music Artwork Mode: "CARD" (Square Card, default), "VINYL" (DJ Disc), "FULL_ART" (Full Backdrop), "SPECTRUM" (Pulse Spectrum)
+    // Music Artwork Mode: "CARD" (Square Card, default), "VINYL" (DJ Disc), "SPECTRUM" (Pulse Spectrum)
     fun getMusicArtworkStyle(): String {
         val raw = prefs.getString("music_artwork_style", "CARD") ?: "CARD"
         val resolved = when (raw.uppercase()) {
-            "VINYL", "CARD", "FULL_ART", "SPECTRUM" -> raw.uppercase()
+            "VINYL", "CARD", "SPECTRUM" -> raw.uppercase()
             else -> "CARD"
         }
         if (!prefs.getBoolean("migrated_compact_card_v1", false)) {
@@ -761,7 +761,7 @@ class AppPreferences(private val prefs: SharedPreferences) {
     fun setMusicArtworkStyle(style: String) {
         val normalized = style.uppercase()
         val validStyle = when (normalized) {
-            "VINYL", "CARD", "FULL_ART", "SPECTRUM" -> normalized
+            "VINYL", "CARD", "SPECTRUM" -> normalized
             else -> "CARD"
         }
         prefs.edit()
@@ -920,7 +920,8 @@ class AppPreferences(private val prefs: SharedPreferences) {
     fun getEqBands(): List<Float> {
         val raw = prefs.getString("eq_bands", null) ?: return listOf(0f, 0f, 0f, 0f, 0f)
         return try {
-            raw.split(",").map { it.toFloat() }
+            val parsed = raw.split(",").map { it.trim().toFloat() }
+            if (parsed.size >= 5) parsed.take(5) else List(5) { idx -> parsed.getOrElse(idx) { 0f } }
         } catch (_: Exception) {
             listOf(0f, 0f, 0f, 0f, 0f)
         }

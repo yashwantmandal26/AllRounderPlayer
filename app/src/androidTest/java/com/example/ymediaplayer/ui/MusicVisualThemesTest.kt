@@ -27,9 +27,9 @@ import org.junit.Test
 class MusicVisualThemesTest {
     @get:Rule val rule = createComposeRule()
 
-    @Test fun musicVisualThemesExposeSquareCardDjDiscFullBackdropAndPulseSpectrum() {
-        assertEquals(listOf("CARD", "VINYL", "FULL_ART", "SPECTRUM"), visualStylesList.map { it.id })
-        assertEquals(listOf("Square Card", "DJ Disc", "Full Backdrop", "Pulse Spectrum"), visualStylesList.map { it.title })
+    @Test fun musicVisualThemesExposeSquareCardDjDiscAndPulseSpectrum() {
+        assertEquals(listOf("CARD", "VINYL", "SPECTRUM"), visualStylesList.map { it.id })
+        assertEquals(listOf("Square Card", "DJ Disc", "Pulse Spectrum"), visualStylesList.map { it.title })
 
         var style by mutableStateOf("CARD")
         var phase by mutableFloatStateOf(0f)

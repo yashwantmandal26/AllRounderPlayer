@@ -490,11 +490,11 @@ fun MusicScreen(
     val isShuffle by remember { MusicService.shuffleEnabled }
     val repeatMode by remember { MusicService.repeatMode } // 0: OFF, 1: ONE, 2: ALL
 
-    // Keep four focused player designs ("CARD", "VINYL", "FULL_ART", "SPECTRUM").
+    // Keep three focused player designs ("CARD", "VINYL", "SPECTRUM").
     var artworkStyle by remember {
         val saved = appPreferences.getMusicArtworkStyle().uppercase()
         val normalized = when (saved) {
-            "VINYL", "FULL_ART", "SPECTRUM" -> saved
+            "VINYL", "SPECTRUM" -> saved
             else -> "CARD"
         }
         mutableStateOf(normalized)
@@ -959,7 +959,11 @@ fun MusicScreen(
         }
 
         controllerFuture.addListener({
-            val controller = controllerFuture.get()
+            val controller = try {
+                controllerFuture.get()
+            } catch (_: Exception) {
+                return@addListener
+            }
             mediaController = controller
             controller.addListener(listener)
 
@@ -2015,7 +2019,7 @@ fun MusicScreen(
                         }
 
                         if (showingCollections) {
-                            items(onlineCollections, key = { "col_${it.source.id}_${it.id}" }) { col ->
+                            itemsIndexed(onlineCollections, key = { idx, col -> "col_${idx}_${col.source.id}_${col.id}" }) { _, col ->
                                 OnlineCollectionRow(
                                     collection = col,
                                     onClick = { selectedOnlineCollection = col }
@@ -3121,7 +3125,7 @@ fun MusicScreen(
                                 }
                             }
                         } else {
-                            items(favSongs, key = { "fav_${it.id}" }, contentType = { "music_row" }) { song ->
+                            itemsIndexed(favSongs, key = { idx, song -> "fav_${idx}_${song.id}" }, contentType = { _, _ -> "music_row" }) { _, song ->
                                 val isCurrent = currentlyPlaying?.id == song.id
                                 MusicListItem(
                                     song = song,
@@ -3360,7 +3364,7 @@ fun MusicScreen(
                                     }
                                 }
                             } else {
-                                items(plSongs, key = { "pl_song_${it.id}" }) { song ->
+                                itemsIndexed(plSongs, key = { idx, song -> "pl_song_${idx}_${song.id}" }) { _, song ->
                                     val isCurrent = currentlyPlaying?.id == song.id
                                     val isFav = favorites.contains(song.uri.toString())
                                     MusicListItem(
@@ -3510,7 +3514,7 @@ fun MusicScreen(
                             })
                         },
                         onToggleArtworkStyle = {
-                            val styles = listOf("CARD", "VINYL", "FULL_ART", "SPECTRUM")
+                            val styles = listOf("CARD", "VINYL", "SPECTRUM")
                             val currentIdx = styles.indexOf(artworkStyle.uppercase())
                             val nextIdx = if (currentIdx == -1) 0 else (currentIdx + 1) % styles.size
                             val newStyle = styles[nextIdx]
@@ -3518,7 +3522,6 @@ fun MusicScreen(
                             appPreferences.setMusicArtworkStyle(newStyle)
                             val themeName = when (newStyle) {
                                 "VINYL" -> "DJ Disc"
-                                "FULL_ART" -> "Full Backdrop"
                                 "SPECTRUM" -> "Pulse Spectrum"
                                 else -> "Square Card"
                             }
@@ -3586,7 +3589,6 @@ fun MusicScreen(
                     showVisualStyleDialog = false
                     val themeName = when (newStyle.uppercase()) {
                         "VINYL" -> "DJ Disc"
-                        "FULL_ART" -> "Full Backdrop"
                         "SPECTRUM" -> "Pulse Spectrum"
                         else -> "Square Card"
                     }
@@ -3642,7 +3644,7 @@ fun MusicScreen(
                     coroutineScope.launch {
                         showInstantHud(Icons.Rounded.Radio, "Starting Radio", targetSong.title, c.accentBlue)
                         val radio = onlineRepository.getSongRadio(targetSong, limit = 20).getOrDefault(emptyList())
-                        val queue = listOf(targetSong) + radio
+                        val queue = (listOf(targetSong) + radio).distinctBy { it.uri }
                         playSongForce(targetSong, queue)
                     }
                 },
@@ -3726,7 +3728,11 @@ fun MusicScreen(
                         putExtra(Intent.EXTRA_TEXT, "${s.title} - ${s.artist}")
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
-                    context.startActivity(Intent.createChooser(sendIntent, "Share Music File"))
+                    try {
+                        context.startActivity(Intent.createChooser(sendIntent, "Share Music File"))
+                    } catch (_: Exception) {
+                        AppToast.show(context, "No app found to share")
+                    }
                     songForContextMenu = null
                 },
                 onOpenInExplorer = {
@@ -5098,10 +5104,9 @@ fun FullScreenMusicPlayer(
     val isFullLyricsOpen = lyricsMode == MusicLyricsMode.FULL_VIEW
     val isStoryLyricsOpen = lyricsMode == MusicLyricsMode.STORY_TOP
     val isAnyLyricsOpen = lyricsMode != MusicLyricsMode.OFF
-    val isFullArtTheme = artworkStyle.equals("FULL_ART", ignoreCase = true)
-    val useLightCanvasControls = c.isDark || isFullArtTheme
+    val useLightCanvasControls = c.isDark
 
-    // Dynamic status bar: dark icons on light theme, crisp white icons on dark theme or Full Backdrop artwork
+    // Dynamic status bar: dark icons on light theme, crisp white icons on dark theme
     if (!view.isInEditMode) {
         DisposableEffect(useLightCanvasControls) {
             val window = activity?.window
@@ -5468,7 +5473,7 @@ fun FullScreenMusicPlayer(
     } else {
         minOf(screenWidthDp - 72, screenHeightDp - (430 + storyReserveDp)).coerceIn(200, 312).dp
     }
-    val bigCardSize = baseBigCardSize * 1.02f
+    val bigCardSize = baseBigCardSize * 1.02f * 1.01f
     val baseVinylSize = if (isTwoPaneLandscape) {
         minOf((screenWidthDp / 2) - 72, screenHeightDp - (128 + storyReserveDp)).coerceIn(180, 340).dp
     } else if (adaptive.isCompactNarrow || screenHeightDp < 760) {
@@ -5604,152 +5609,71 @@ fun FullScreenMusicPlayer(
                 .clipToBounds()
                 .background(if (useLightCanvasControls) Color(0xFF090A10) else Color(0xFFF4F6FA))
         ) {
-            if (isFullArtTheme) {
-                // Base deeply blurred album artwork sampled at 128px so 4K covers never bloat RAM or GPU blur passes.
-                MusicAlbumArtImage(
-                    artUri = song.albumArtUri,
-                    iconSize = 72.dp,
-                    seedText = song.title + song.artist,
-                    highQuality = false,
-                    decodeSizePx = 128,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .scale(1.45f)
-                        .blur(45.dp)
-                )
+            // Current artwork supplies the colors; low-res decode + diffusion creates the same ambient gradient cheaply.
+            MusicAlbumArtImage(
+                artUri = song.albumArtUri,
+                iconSize = 72.dp,
+                seedText = song.title + song.artist,
+                highQuality = false,
+                decodeSizePx = 128,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .scale(1.4f)
+                    .blur(42.dp)
+                    .alpha(if (c.isDark) 1.0f else 0.85f)
+            )
 
-                // Crisp edge-to-edge album artwork across the upper area fading smoothly into the blurred lower wash
-                val fullArtLyricsBlur by animateDpAsState(
-                    targetValue = if (isFullLyricsOpen) 22.dp else 0.dp,
-                    animationSpec = tween(260),
-                    label = "fullArtLyricsBlur"
-                )
-                MusicAlbumArtImage(
-                    artUri = song.albumArtUri,
-                    iconSize = 96.dp,
-                    seedText = song.title + song.artist,
-                    highQuality = true,
-                    modifier = Modifier
-                        .fillMaxWidth(if (isTwoPaneLandscape) 0.70f else 1f)
-                        .fillMaxHeight(if (isTwoPaneLandscape) 1f else 0.64f)
-                        .align(if (isTwoPaneLandscape) Alignment.CenterStart else Alignment.TopCenter)
-                        .then(if (fullArtLyricsBlur > 0.5.dp) Modifier.blur(fullArtLyricsBlur) else Modifier)
-                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                        .drawWithCache {
-                            val fadeMask = if (isTwoPaneLandscape) {
-                                Brush.horizontalGradient(
-                                    0.0f to Color.White,
-                                    0.46f to Color.White,
-                                    0.78f to Color.White.copy(alpha = 0.35f),
-                                    0.94f to Color.White.copy(alpha = 0.06f),
-                                    1.0f to Color.Transparent
+            // Keep artwork colors visible in both themes rather than washing them out with white.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val radial = if (c.isDark) {
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color(0x6608090F),
+                                    Color(0xDD08090F)
                                 )
-                            } else {
-                                Brush.verticalGradient(
-                                    0.0f to Color.White,
-                                    0.54f to Color.White,
-                                    0.78f to Color.White.copy(alpha = 0.48f),
-                                    0.93f to Color.White.copy(alpha = 0.10f),
-                                    1.0f to Color.Transparent
-                                )
-                            }
-                            onDrawWithContent {
-                                drawContent()
-                                drawRect(brush = fadeMask, blendMode = BlendMode.DstIn)
-                            }
-                        }
-                )
-
-                // Subtle top status-bar/header scrim + lower control-zone depth scrim preserving rich blurred colors
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .drawWithCache {
-                            val scrim = Brush.verticalGradient(
-                                0.0f to Color.Black.copy(alpha = 0.44f),
-                                0.16f to Color.Black.copy(alpha = 0.12f),
-                                0.34f to Color.Transparent,
-                                0.56f to Color(0x52080A10),
-                                0.78f to Color(0x9E06080E),
-                                1.0f to Color(0xD405070B)
                             )
-                            onDrawBehind { drawRect(scrim) }
+                        } else {
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.12f),
+                                    Color(0x38F0F4F8),
+                                    Color(0x59EDF2F7)
+                                )
+                            )
                         }
-                )
-                if (isFullLyricsOpen) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.46f))
-                    )
-                }
-            } else {
-                // Current artwork supplies the colors; low-res decode + diffusion creates the same ambient gradient cheaply.
-                MusicAlbumArtImage(
-                    artUri = song.albumArtUri,
-                    iconSize = 72.dp,
-                    seedText = song.title + song.artist,
-                    highQuality = false,
-                    decodeSizePx = 128,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .scale(1.4f)
-                        .blur(42.dp)
-                        .alpha(if (c.isDark) 1.0f else 0.85f)
-                )
+                        onDrawBehind { drawRect(radial) }
+                    }
+            )
 
-                // Keep artwork colors visible in both themes rather than washing them out with white.
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .drawWithCache {
-                            val radial = if (c.isDark) {
-                                Brush.radialGradient(
-                                    colors = listOf(
-                                        Color.Transparent,
-                                        Color(0x6608090F),
-                                        Color(0xDD08090F)
-                                    )
+            // Protect header and transport readability while retaining color through the center.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val vertical = if (c.isDark) {
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color(0xB308090F),
+                                    Color(0x3308090F),
+                                    Color(0xCC08090F)
                                 )
-                            } else {
-                                Brush.radialGradient(
-                                    colors = listOf(
-                                        Color.White.copy(alpha = 0.12f),
-                                        Color(0x38F0F4F8),
-                                        Color(0x59EDF2F7)
-                                    )
+                            )
+                        } else {
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color.White.copy(alpha = 0.42f),
+                                    Color(0x0DF8FAFC),
+                                    Color.White.copy(alpha = 0.48f)
                                 )
-                            }
-                            onDrawBehind { drawRect(radial) }
+                            )
                         }
-                )
-
-                // Protect header and transport readability while retaining color through the center.
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .drawWithCache {
-                            val vertical = if (c.isDark) {
-                                Brush.verticalGradient(
-                                    listOf(
-                                        Color(0xB308090F),
-                                        Color(0x3308090F),
-                                        Color(0xCC08090F)
-                                    )
-                                )
-                            } else {
-                                Brush.verticalGradient(
-                                    listOf(
-                                        Color.White.copy(alpha = 0.42f),
-                                        Color(0x0DF8FAFC),
-                                        Color.White.copy(alpha = 0.48f)
-                                    )
-                                )
-                            }
-                            onDrawBehind { drawRect(vertical) }
-                        }
-                )
-            }
+                        onDrawBehind { drawRect(vertical) }
+                    }
+            )
         }
 
         val adaptiveSpacerMid = when {
@@ -5758,20 +5682,20 @@ fun FullScreenMusicPlayer(
             adaptive.isCompactNarrow || screenHeightDp < 840 -> 11.dp
             else -> 16.dp
         }
-        val adaptivePlayOuterSize = when {
+        val adaptivePlayOuterSize = (when {
             adaptive.isCompactNarrow || screenHeightDp < 760 -> 68.dp
             screenHeightDp < 840 || isTwoPaneLandscape -> 72.dp
             else -> 82.dp
-        }
-        val adaptivePlayInnerSize = when {
+        }) * 1.01f
+        val adaptivePlayInnerSize = (when {
             adaptive.isCompactNarrow || screenHeightDp < 760 -> 60.dp
             screenHeightDp < 840 || isTwoPaneLandscape -> 64.dp
             else -> 74.dp
-        }
-        val adaptivePlayIconSize = when {
+        }) * 1.01f
+        val adaptivePlayIconSize = (when {
             adaptive.isCompactNarrow || screenHeightDp < 840 || isTwoPaneLandscape -> 35.dp
             else -> 42.dp
-        }
+        }) * 1.01f
 
         // ─── Header: Back, Sleep Timer Pill, Equalizer, Style, More ──────
         val headerBtnSize = if (adaptive.isCompactNarrow) 38.dp else 48.dp
@@ -5832,19 +5756,6 @@ fun FullScreenMusicPlayer(
                         },
                         modifier = Modifier
                             .size(headerBtnSize)
-                            .then(
-                                when (lyricsMode) {
-                                    MusicLyricsMode.STORY_TOP -> Modifier
-                                        .clip(CircleShape)
-                                        .background(c.accentBlue.copy(alpha = 0.16f))
-                                        .border(0.9.dp, c.accentBlue.copy(alpha = 0.45f), CircleShape)
-                                    MusicLyricsMode.FULL_VIEW -> Modifier
-                                        .clip(CircleShape)
-                                        .background(c.accentBlue.copy(alpha = 0.28f))
-                                        .border(1.1.dp, c.accentBlue.copy(alpha = 0.85f), CircleShape)
-                                    MusicLyricsMode.OFF -> Modifier
-                                }
-                            )
                             .holdActionHint {
                                 when (lyricsMode) {
                                     MusicLyricsMode.OFF -> "Show single-line story lyrics"
@@ -5857,7 +5768,7 @@ fun FullScreenMusicPlayer(
                             imageVector = Icons.Rounded.Lyrics,
                             contentDescription = "Cycle Synced Lyrics Mode",
                             tint = when (lyricsMode) {
-                                MusicLyricsMode.FULL_VIEW -> if (useLightCanvasControls) Color.White else c.accentBlue
+                                MusicLyricsMode.FULL_VIEW -> c.accentBlue
                                 MusicLyricsMode.STORY_TOP -> c.accentBlue
                                 MusicLyricsMode.OFF -> if (useLightCanvasControls) Color.White.copy(0.90f) else Color(0xFF334155)
                             },
@@ -5887,7 +5798,6 @@ fun FullScreenMusicPlayer(
                             .holdActionHint {
                                 val modeName = when (artworkStyle.uppercase()) {
                                     "VINYL" -> "DJ Disc"
-                                    "FULL_ART" -> "Full Backdrop"
                                     "SPECTRUM" -> "Pulse Spectrum"
                                     else -> "Square Card"
                                 }
@@ -5904,7 +5814,6 @@ fun FullScreenMusicPlayer(
                         ) { currentStyle ->
                             val styleIcon = when (currentStyle) {
                                 "VINYL" -> Icons.Rounded.Album
-                                "FULL_ART" -> Icons.Rounded.Wallpaper
                                 "SPECTRUM" -> Icons.Rounded.GraphicEq
                                 else -> Icons.Rounded.CropPortrait
                             }
@@ -6007,7 +5916,6 @@ fun FullScreenMusicPlayer(
                     onSeek = onSeek,
                     accentColor = c.accentBlue,
                     isPlaying = isPlaying,
-                    isFullArtBackdrop = isFullArtTheme,
                     onClose = onCloseFullLyrics,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -6046,7 +5954,6 @@ fun FullScreenMusicPlayer(
                         }
                     }
                 ) {
-                if (!isFullArtTheme) {
                     // Calm, soft ambient backdrop behind artwork; reads energy only in graphicsLayer draw phase.
                     Box(
                         modifier = Modifier
@@ -6070,7 +5977,6 @@ fun FullScreenMusicPlayer(
                                 onDrawBehind { drawRect(radial) }
                             }
                     )
-                }
 
                 Crossfade(
                     targetState = artworkStyle.uppercase(),
@@ -6441,11 +6347,6 @@ fun FullScreenMusicPlayer(
                                 }
                             }
                         }
-                        "FULL_ART" -> Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(if (isTwoPaneLandscape) vinylSize else bigCardSize)
-                        )
                         else -> MusicVisualTheme(
                             style = currentTheme,
                             song = song,
@@ -6508,21 +6409,12 @@ fun FullScreenMusicPlayer(
                         },
                         modifier = Modifier.holdActionHint { "View song credits and audio details" }
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(c.accentBlue.copy(alpha = 0.14f))
-                                .border(1.dp, c.accentBlue.copy(alpha = 0.35f), CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.Rounded.Info,
-                                contentDescription = "Song details",
-                                tint = c.accentBlue,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
+                        Icon(
+                            Icons.Rounded.Info,
+                            contentDescription = "Song details",
+                            tint = c.accentBlue,
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
                     if (isOnlineTrack) {
                         val isDlNow = downloadState?.status == com.example.ymediaplayer.data.online.SongDownloadStatus.DOWNLOADING
@@ -6547,21 +6439,12 @@ fun FullScreenMusicPlayer(
                                     strokeWidth = 2.4.dp
                                 )
                             } else {
-                                Box(
-                                    modifier = Modifier
-                                        .size(30.dp)
-                                        .clip(CircleShape)
-                                        .background((if (isDlDone) c.accentGreen else c.accentBlue).copy(alpha = 0.14f))
-                                        .border(1.dp, (if (isDlDone) c.accentGreen else c.accentBlue).copy(alpha = 0.35f), CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = if (isDlDone) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
-                                        contentDescription = "Download Song",
-                                        tint = if (isDlDone) c.accentGreen else c.accentBlue,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
+                                Icon(
+                                    imageVector = if (isDlDone) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                                    contentDescription = "Download Song",
+                                    tint = if (isDlDone) c.accentGreen else c.accentBlue,
+                                    modifier = Modifier.size(22.dp)
+                                )
                             }
                         }
                     }
@@ -7429,7 +7312,6 @@ data class VisualStyleOption(
 val visualStylesList = listOf(
     VisualStyleOption("CARD", "Square Card", "Rounded square album artwork with 3D depth and ambient glow", Icons.Rounded.CropPortrait),
     VisualStyleOption("VINYL", "DJ Disc", "Interactive turntable, tonearm and seamless scratch control", Icons.Rounded.Album),
-    VisualStyleOption("FULL_ART", "Full Backdrop", "Edge-to-edge album artwork melted into a blurred lower canvas", Icons.Rounded.Wallpaper),
     VisualStyleOption("SPECTRUM", "Pulse Spectrum", "Live song-synced radial bars dancing around center artwork", Icons.Rounded.GraphicEq),
 )
 
@@ -7630,7 +7512,7 @@ private fun EqualizerDialog(
                     // 5 band points
                     val points = mutableListOf<Offset>()
                     points.add(Offset(0f, midY))
-                    val stepX = w / 4f
+                    val stepX = w / (bandLevels.size - 1).coerceAtLeast(1)
                     bandLevels.forEachIndexed { i, db ->
                         val norm = ((db.coerceIn(-10f, 10f) + 10f) / 20f).coerceIn(0f, 1f)
                         val y = h - (norm * (h - 16.dp.toPx()) + 8.dp.toPx())
@@ -7677,7 +7559,7 @@ private fun EqualizerDialog(
                     )
 
                     // Draw dots on band levels
-                    for (i in 1..5) {
+                    for (i in 1 until (points.size - 1)) {
                         val pt = points[i]
                         drawCircle(
                             color = if (enabled) c.accentBlue else c.textSecondary,
@@ -7858,7 +7740,7 @@ private fun QueueDialog(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 24.dp)
             ) {
-                items(queue, key = { "queue_${it.id}" }) { song ->
+                itemsIndexed(queue, key = { idx, song -> "queue_${idx}_${song.id}" }) { idx, song ->
                     val isCurrent = song.id == currentSong?.id
                     Row(
                         modifier = Modifier
@@ -7904,35 +7786,33 @@ private fun QueueDialog(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
                                 onClick = {
-                                    val idx = queue.indexOf(song)
                                     if (idx > 0) {
                                         MusicService.reorderQueue(idx, idx - 1)
                                     }
                                 },
-                                enabled = queue.indexOf(song) > 0,
+                                enabled = idx > 0,
                                 modifier = Modifier.size(26.dp)
                             ) {
                                 Icon(
                                     Icons.Rounded.KeyboardArrowUp,
                                     contentDescription = "Move Up",
-                                    tint = if (queue.indexOf(song) > 0) c.textSecondary else c.textSecondary.copy(alpha = 0.25f),
+                                    tint = if (idx > 0) c.textSecondary else c.textSecondary.copy(alpha = 0.25f),
                                     modifier = Modifier.size(17.dp)
                                 )
                             }
                             IconButton(
                                 onClick = {
-                                    val idx = queue.indexOf(song)
                                     if (idx < queue.size - 1) {
                                         MusicService.reorderQueue(idx, idx + 1)
                                     }
                                 },
-                                enabled = queue.indexOf(song) < queue.size - 1,
+                                enabled = idx < queue.size - 1,
                                 modifier = Modifier.size(26.dp)
                             ) {
                                 Icon(
                                     Icons.Rounded.KeyboardArrowDown,
                                     contentDescription = "Move Down",
-                                    tint = if (queue.indexOf(song) < queue.size - 1) c.textSecondary else c.textSecondary.copy(alpha = 0.25f),
+                                    tint = if (idx < queue.size - 1) c.textSecondary else c.textSecondary.copy(alpha = 0.25f),
                                     modifier = Modifier.size(17.dp)
                                 )
                             }
@@ -8036,7 +7916,11 @@ private fun SongInfoDialog(song: MusicItem, onDismiss: () -> Unit) {
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
             }
-            context.startActivity(Intent.createChooser(sendIntent, "Share Song"))
+            try {
+                context.startActivity(Intent.createChooser(sendIntent, "Share Song"))
+            } catch (_: Exception) {
+                AppToast.show(context, "No app found to share")
+            }
         },
         onDismiss = onDismiss
     )
@@ -8803,16 +8687,21 @@ private fun MusicSeekBar(
         ) {
             Text(
                 formatTime(displayTimeMs),
-                color = if (useLightForeground) Color.White.copy(0.88f) else Color(0xFF475569),
-                fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.SemiBold
+                color = if (useLightForeground) Color.White.copy(0.90f) else Color(0xFF1E293B),
+                fontSize = 11.5.sp,
+                fontFamily = FontFamily.SansSerif,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.5.sp,
+                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
             )
             Text(
                 formatTime(duration),
-                color = if (useLightForeground) Color.White.copy(0.72f) else Color(0xFF64748B),
-                fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace
+                color = if (useLightForeground) Color.White.copy(0.72f) else Color(0xFF475569),
+                fontSize = 11.5.sp,
+                fontFamily = FontFamily.SansSerif,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.5.sp,
+                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
             )
         }
     }
@@ -8926,14 +8815,18 @@ private fun InstagramStoryLyricsBanner(
     modifier: Modifier = Modifier
 ) {
     val pastelRose = Color(0xFFFF8FAB)
+    val isDarkCard = useLightCanvas
     val bannerShape = RoundedCornerShape(18.dp)
     val rimBrush = Brush.horizontalGradient(
         listOf(
-            accentColor.copy(alpha = if (useLightCanvas) 0.50f else 0.42f),
-            pastelRose.copy(alpha = if (useLightCanvas) 0.44f else 0.36f),
-            Color.White.copy(alpha = 0.28f)
+            accentColor.copy(alpha = if (isDarkCard) 0.50f else 0.30f),
+            pastelRose.copy(alpha = if (isDarkCard) 0.44f else 0.24f),
+            if (isDarkCard) Color.White.copy(alpha = 0.28f) else Color(0xFF0F172A).copy(alpha = 0.10f)
         )
     )
+    val primaryInk = if (isDarkCard) Color.White else Color(0xFF0F172A)
+    val secondaryInk = if (isDarkCard) Color.White.copy(alpha = 0.78f) else Color(0xFF334155)
+    val mutedInk = if (isDarkCard) Color.White.copy(alpha = 0.65f) else Color(0xFF475569)
 
     val lines = lyrics?.lines.orEmpty()
     val hasSynced = lyrics?.isSynced == true && lines.isNotEmpty()
@@ -8972,11 +8865,20 @@ private fun InstagramStoryLyricsBanner(
             .clip(bannerShape)
             .background(
                 Brush.horizontalGradient(
-                    listOf(
-                        Color(0xDE0E1220),
-                        Color(0xE3151B2E),
-                        Color(0xDE0F1423)
-                    )
+                    if (isDarkCard) {
+                        listOf(
+                            Color(0xDE0E1220),
+                            Color(0xE3151B2E),
+                            Color(0xDE0F1423)
+                        )
+                    } else {
+                        // Soft off-white surface in White mode (never pure #FFFFFF)
+                        listOf(
+                            Color(0xEDEBF0F7),
+                            Color(0xF2F1F4FA),
+                            Color(0xEDE9EEF6)
+                        )
+                    }
                 )
             )
             .border(1.dp, rimBrush, bannerShape)
@@ -9009,7 +8911,7 @@ private fun InstagramStoryLyricsBanner(
                     isLoading -> {
                         Text(
                             text = "Tuning synced lyrics…",
-                            color = Color.White.copy(alpha = 0.78f),
+                            color = secondaryInk,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
@@ -9035,14 +8937,15 @@ private fun InstagramStoryLyricsBanner(
                                 posProvider = posProvider,
                                 accentColor = accentColor,
                                 pastelRose = pastelRose,
-                                isCompactStory = true
+                                isCompactStory = true,
+                                useDarkText = !isDarkCard
                             )
                         }
                     }
                     plainFirstLine.isNotEmpty() -> {
                         Text(
                             text = plainFirstLine,
-                            color = Color.White.copy(alpha = 0.90f),
+                            color = if (isDarkCard) Color.White.copy(alpha = 0.90f) else primaryInk,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 2,
@@ -9053,7 +8956,7 @@ private fun InstagramStoryLyricsBanner(
                     else -> {
                         Text(
                             text = "No lyrics found • Tap to retry",
-                            color = Color.White.copy(alpha = 0.65f),
+                            color = mutedInk,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
@@ -9066,7 +8969,7 @@ private fun InstagramStoryLyricsBanner(
             Icon(
                 imageVector = if (!isLoading && lyrics == null) Icons.Rounded.Refresh else Icons.Rounded.KeyboardArrowDown,
                 contentDescription = if (!isLoading && lyrics == null) "Retry lyrics" else "Expand full lyrics",
-                tint = Color.White.copy(alpha = 0.68f),
+                tint = if (isDarkCard) Color.White.copy(alpha = 0.68f) else primaryInk.copy(alpha = 0.72f),
                 modifier = Modifier.size(16.dp)
             )
         }
@@ -9214,31 +9117,46 @@ private fun KaraokeSyncedLyricsView(
     onSeek: (Long) -> Unit,
     accentColor: Color,
     isPlaying: Boolean = false,
-    isFullArtBackdrop: Boolean = false,
     onClose: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val view = androidx.compose.ui.platform.LocalView.current
+    val c = LocalAppColors.current
+    val isDarkLyrics = c.isDark
     val listState = rememberLazyListState()
 
     val cardShape = RoundedCornerShape(28.dp)
     val pastelRose = Color(0xFFFF8FAB)
+    val inkPrimary = if (isDarkLyrics) Color.White else Color(0xFF0F172A)
+    val inkSecondary = if (isDarkLyrics) Color.White.copy(alpha = 0.85f) else Color(0xFF334155)
+    val inkMuted = if (isDarkLyrics) Color.White.copy(alpha = 0.52f) else Color(0xFF475569)
+    val pillBg = if (isDarkLyrics) Color.White.copy(alpha = 0.12f) else Color(0xFF0F172A).copy(alpha = 0.08f)
+    val pillBorder = if (isDarkLyrics) Color.White.copy(alpha = 0.20f) else Color(0xFF0F172A).copy(alpha = 0.14f)
     val rimBrush = Brush.linearGradient(
-        listOf(
-            Color.White.copy(alpha = 0.36f),
-            accentColor.copy(alpha = 0.48f),
-            pastelRose.copy(alpha = 0.34f),
-            Color.White.copy(alpha = 0.14f)
-        )
+        if (isDarkLyrics) {
+            listOf(
+                Color.White.copy(alpha = 0.36f),
+                accentColor.copy(alpha = 0.48f),
+                pastelRose.copy(alpha = 0.34f),
+                Color.White.copy(alpha = 0.14f)
+            )
+        } else {
+            listOf(
+                Color(0xFF0F172A).copy(alpha = 0.12f),
+                accentColor.copy(alpha = 0.36f),
+                pastelRose.copy(alpha = 0.28f),
+                Color(0xFF0F172A).copy(alpha = 0.08f)
+            )
+        }
     )
 
     Box(
         modifier = modifier
             .shadow(
-                elevation = if (isFullArtBackdrop) 10.dp else 20.dp,
+                elevation = 20.dp,
                 shape = cardShape,
-                ambientColor = accentColor.copy(alpha = 0.38f),
-                spotColor = pastelRose.copy(alpha = 0.28f)
+                ambientColor = accentColor.copy(alpha = if (isDarkLyrics) 0.38f else 0.18f),
+                spotColor = pastelRose.copy(alpha = if (isDarkLyrics) 0.28f else 0.14f)
             )
             .clip(cardShape)
             .border(1.2.dp, rimBrush, cardShape)
@@ -9262,11 +9180,20 @@ private fun KaraokeSyncedLyricsView(
                 .matchParentSize()
                 .background(
                     Brush.verticalGradient(
-                        listOf(
-                            Color(0x960D0F18),
-                            Color(0xAA090B12),
-                            Color(0xC207090F)
-                        )
+                        if (isDarkLyrics) {
+                            listOf(
+                                Color(0x960D0F18),
+                                Color(0xAA090B12),
+                                Color(0xC207090F)
+                            )
+                        } else {
+                            // Off-white frosted surface in White mode (not pure #FFFFFF)
+                            listOf(
+                                Color(0xDDEBF0F7),
+                                Color(0xE6F1F4FA),
+                                Color(0xEDE9EEF6)
+                            )
+                        }
                     )
                 )
         )
@@ -9308,7 +9235,7 @@ private fun KaraokeSyncedLyricsView(
                         modifier = Modifier
                             .size(28.dp)
                             .clip(CircleShape)
-                            .border(1.2.dp, Color.White.copy(alpha = 0.45f), CircleShape)
+                            .border(1.2.dp, if (isDarkLyrics) Color.White.copy(alpha = 0.45f) else Color(0xFF0F172A).copy(alpha = 0.22f), CircleShape)
                     ) {
                         MusicAlbumArtImage(
                             artUri = song.albumArtUri,
@@ -9322,8 +9249,8 @@ private fun KaraokeSyncedLyricsView(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.12f))
-                            .border(0.7.dp, Color.White.copy(alpha = 0.20f), CircleShape)
+                            .background(pillBg)
+                            .border(0.7.dp, pillBorder, CircleShape)
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         if (isPlaying) {
@@ -9349,7 +9276,7 @@ private fun KaraokeSyncedLyricsView(
                         }
                         Text(
                             text = badgeLabel,
-                            color = Color.White.copy(alpha = 0.94f),
+                            color = inkPrimary.copy(alpha = 0.94f),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1
@@ -9362,20 +9289,20 @@ private fun KaraokeSyncedLyricsView(
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.12f))
-                        .border(0.7.dp, Color.White.copy(alpha = 0.20f), CircleShape)
+                        .background(pillBg)
+                        .border(0.7.dp, pillBorder, CircleShape)
                         .clickable(onClick = onClose)
                         .padding(horizontal = 9.dp, vertical = 4.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
                         contentDescription = "Hide lyrics",
-                        tint = Color.White.copy(alpha = 0.9f),
+                        tint = inkPrimary.copy(alpha = 0.9f),
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
                         text = "Cover",
-                        color = Color.White.copy(alpha = 0.9f),
+                        color = inkPrimary.copy(alpha = 0.9f),
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -9418,18 +9345,18 @@ private fun KaraokeSyncedLyricsView(
                                         listOf(accentColor.copy(alpha = 0.35f), pastelRose.copy(alpha = 0.35f))
                                     )
                                 )
-                                .border(1.5.dp, Color.White.copy(alpha = 0.4f), CircleShape),
+                                .border(1.5.dp, if (isDarkLyrics) Color.White.copy(alpha = 0.4f) else inkPrimary.copy(alpha = 0.18f), CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             CircularProgressIndicator(
-                                color = Color.White,
+                                color = if (isDarkLyrics) Color.White else accentColor,
                                 modifier = Modifier.size(30.dp),
                                 strokeWidth = 2.4.dp
                             )
                         }
                         Text(
                             text = "Tuning in synced lyrics ♪",
-                            color = Color.White.copy(alpha = 0.85f),
+                            color = inkSecondary,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -9457,14 +9384,14 @@ private fun KaraokeSyncedLyricsView(
                         }
                         Text(
                             text = "No lyrics found for this track",
-                            color = Color.White.copy(alpha = 0.85f),
+                            color = inkPrimary,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Bold,
                             textAlign = TextAlign.Center
                         )
                         Text(
                             text = "${song.title} • ${song.artist}",
-                            color = Color.White.copy(alpha = 0.52f),
+                            color = inkMuted,
                             fontSize = 11.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -9475,8 +9402,8 @@ private fun KaraokeSyncedLyricsView(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(accentColor.copy(alpha = 0.28f))
-                                .border(0.9.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+                                .background(accentColor.copy(alpha = if (isDarkLyrics) 0.28f else 0.16f))
+                                .border(0.9.dp, if (isDarkLyrics) Color.White.copy(alpha = 0.28f) else accentColor.copy(alpha = 0.40f), CircleShape)
                                 .clickable {
                                     view.performHaptic(HapticType.LIGHT)
                                     onRetry()
@@ -9486,12 +9413,12 @@ private fun KaraokeSyncedLyricsView(
                             Icon(
                                 Icons.Rounded.Refresh,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = inkPrimary,
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
                                 text = "Try Again",
-                                color = Color.White,
+                                color = inkPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -9567,14 +9494,14 @@ private fun KaraokeSyncedLyricsView(
                                                 .background(
                                                     Brush.horizontalGradient(
                                                         listOf(
-                                                            accentColor.copy(alpha = 0.28f),
-                                                            pastelRose.copy(alpha = 0.18f)
+                                                            accentColor.copy(alpha = if (isDarkLyrics) 0.28f else 0.16f),
+                                                            pastelRose.copy(alpha = if (isDarkLyrics) 0.18f else 0.12f)
                                                         )
                                                     )
                                                 )
                                                 .border(
                                                     0.9.dp,
-                                                    Color.White.copy(alpha = 0.28f),
+                                                    if (isDarkLyrics) Color.White.copy(alpha = 0.28f) else Color(0xFF0F172A).copy(alpha = 0.14f),
                                                     RoundedCornerShape(18.dp)
                                                 )
                                         } else {
@@ -9595,12 +9522,13 @@ private fun KaraokeSyncedLyricsView(
                                         fallbackText = line.text,
                                         posProvider = posProvider,
                                         accentColor = accentColor,
-                                        pastelRose = pastelRose
+                                        pastelRose = pastelRose,
+                                        useDarkText = !isDarkLyrics
                                     )
                                 } else {
                                     Text(
                                         text = line.text,
-                                        color = Color.White.copy(alpha = 0.82f),
+                                        color = if (isDarkLyrics) Color.White.copy(alpha = 0.82f) else inkPrimary.copy(alpha = 0.84f),
                                         fontSize = 14.5.sp,
                                         fontWeight = FontWeight.Medium,
                                         textAlign = TextAlign.Center,
@@ -9637,7 +9565,7 @@ private fun KaraokeSyncedLyricsView(
                         items(plainLines) { lineText ->
                             Text(
                                 text = lineText,
-                                color = Color.White.copy(alpha = 0.88f),
+                                color = if (isDarkLyrics) Color.White.copy(alpha = 0.88f) else inkPrimary.copy(alpha = 0.90f),
                                 fontSize = 14.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 textAlign = TextAlign.Center,
@@ -9660,8 +9588,14 @@ private fun SyncedWordHighlightedLine(
     posProvider: () -> Long,
     accentColor: Color,
     pastelRose: Color,
-    isCompactStory: Boolean = false
+    isCompactStory: Boolean = false,
+    useDarkText: Boolean = false
 ) {
+    val doneInk = if (useDarkText) Color(0xFF0F172A) else Color.White
+    val idleInk = if (useDarkText) Color(0xFF0F172A).copy(alpha = 0.45f) else Color.White.copy(alpha = 0.50f)
+    val sweepHighlightA = if (useDarkText) Color(0xFF0284C7) else Color(0xFF56F0FF)
+    val sweepHighlightB = if (useDarkText) Color(0xFFD81B60) else Color(0xFFFF66B8)
+
     val textSize = when {
         !isCompactStory -> 17.5.sp
         fallbackText.length > 62 -> 12.sp
@@ -9677,7 +9611,7 @@ private fun SyncedWordHighlightedLine(
     if (words.isEmpty()) {
         Text(
             text = fallbackText,
-            color = Color.White,
+            color = doneInk,
             fontSize = textSize,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,
@@ -9691,8 +9625,6 @@ private fun SyncedWordHighlightedLine(
     val cornerRadius = if (isCompactStory) 7.dp else 9.dp
     val maxLiftDp = if (isCompactStory) 1.4.dp else 2.2.dp
     val maxScaleDelta = if (isCompactStory) 0.06f else 0.085f
-    val electricCyan = Color(0xFF56F0FF)
-    val vividPink = Color(0xFFFF66B8)
 
     FlowRow(
         modifier = Modifier
@@ -9710,20 +9642,20 @@ private fun SyncedWordHighlightedLine(
             val bell = if (isSinging) kotlin.math.sin(progress * Math.PI).toFloat().coerceIn(0f, 1f) else 0f
 
             val sweepBrush = when {
-                isCompleted -> SolidColor(Color.White)
+                isCompleted -> SolidColor(doneInk)
                 isSinging -> {
                     val litEnd = progress.coerceIn(0.02f, 0.94f)
                     val pinkCrest = (litEnd + 0.06f).coerceIn(litEnd + 0.01f, 0.98f)
                     val fadeEnd = (pinkCrest + 0.12f).coerceIn(pinkCrest + 0.01f, 1f)
                     Brush.horizontalGradient(
-                        0.0f to Color.White,
-                        litEnd to electricCyan,
-                        pinkCrest to vividPink,
-                        fadeEnd to Color.White.copy(alpha = 0.50f),
-                        1.0f to Color.White.copy(alpha = 0.50f)
+                        0.0f to doneInk,
+                        litEnd to sweepHighlightA,
+                        pinkCrest to sweepHighlightB,
+                        fadeEnd to idleInk,
+                        1.0f to idleInk
                     )
                 }
-                else -> SolidColor(Color.White.copy(alpha = 0.50f))
+                else -> SolidColor(idleInk)
             }
 
             Box(
@@ -9741,9 +9673,9 @@ private fun SyncedWordHighlightedLine(
                                 .background(
                                     Brush.horizontalGradient(
                                         listOf(
-                                            electricCyan.copy(alpha = 0.22f * bell),
-                                            accentColor.copy(alpha = 0.22f * bell),
-                                            vividPink.copy(alpha = 0.24f * bell)
+                                            sweepHighlightA.copy(alpha = (if (useDarkText) 0.14f else 0.22f) * bell),
+                                            accentColor.copy(alpha = (if (useDarkText) 0.14f else 0.22f) * bell),
+                                            sweepHighlightB.copy(alpha = (if (useDarkText) 0.16f else 0.24f) * bell)
                                         )
                                     )
                                 )
@@ -9751,8 +9683,8 @@ private fun SyncedWordHighlightedLine(
                                     width = 0.7.dp,
                                     brush = Brush.horizontalGradient(
                                         listOf(
-                                            electricCyan.copy(alpha = 0.45f * bell),
-                                            vividPink.copy(alpha = 0.45f * bell)
+                                            sweepHighlightA.copy(alpha = (if (useDarkText) 0.34f else 0.45f) * bell),
+                                            sweepHighlightB.copy(alpha = (if (useDarkText) 0.34f else 0.45f) * bell)
                                         )
                                     ),
                                     shape = RoundedCornerShape(cornerRadius)
@@ -9773,9 +9705,9 @@ private fun SyncedWordHighlightedLine(
                         fontSize = textSize,
                         fontWeight = FontWeight.Bold,
                         lineHeight = textLineHeight,
-                        shadow = if (bell > 0.04f) {
+                        shadow = if (bell > 0.04f && !useDarkText) {
                             androidx.compose.ui.graphics.Shadow(
-                                color = electricCyan.copy(alpha = 0.62f * bell),
+                                color = sweepHighlightA.copy(alpha = 0.62f * bell),
                                 blurRadius = if (isCompactStory) 9f * bell else 12f * bell
                             )
                         } else null

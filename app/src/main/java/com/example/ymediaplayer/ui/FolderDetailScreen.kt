@@ -360,7 +360,11 @@ fun FolderDetailScreen(
                                 onClick = {
                                     val uris = displayVideos.filter { selectedVideoIds.contains(it.id) }.map { it.uri }
                                     val intent = fileManager.buildShareMultipleIntent(uris)
-                                    context.startActivity(Intent.createChooser(intent, "Share videos"))
+                                    try {
+                                        context.startActivity(Intent.createChooser(intent, "Share videos"))
+                                    } catch (_: Exception) {
+                                        AppToast.show(context, "No app found to share")
+                                    }
                                     selectedVideoIds = emptySet()
                                 },
                                 modifier = Modifier.holdActionHint { "Share ${selectedVideoIds.size} selected videos" }
@@ -842,7 +846,11 @@ fun FolderDetailScreen(
                     }
                     VideoActionItem(Icons.Rounded.Share, "Share", c.textPrimary) {
                         val intent = fileManager.buildShareIntent(video.uri)
-                        context.startActivity(Intent.createChooser(intent, "Share video"))
+                        try {
+                            context.startActivity(Intent.createChooser(intent, "Share video"))
+                        } catch (_: Exception) {
+                            AppToast.show(context, "No app found to share")
+                        }
                         videoActionTarget = null
                     }
                     VideoActionItem(Icons.Rounded.Info, "Video Info", c.textPrimary) {
@@ -881,7 +889,9 @@ fun FolderDetailScreen(
 
         // Rename Dialog
         renameVideoTarget?.let { video ->
-            val fileName = if (video.uri.scheme == "file") java.io.File(requireNotNull(video.uri.path)).name else video.title
+            val fileName = if (video.uri.scheme == "file") {
+                video.uri.path?.takeIf { it.isNotBlank() }?.let { java.io.File(it).name } ?: video.title
+            } else video.title
             var newName by remember { mutableStateOf(fileName.substringBeforeLast(".", fileName)) }
             val ext = fileName.substringAfterLast(".", "")
             AlertDialog(
@@ -999,8 +1009,8 @@ fun FolderDetailScreen(
                                         appendLine("Date Added: ${fileManager.formatDate(info.dateAdded)}")
                                         if (info.path.isNotEmpty()) appendLine("Path: ${info.path}")
                                     }
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    clipboard.setPrimaryClip(ClipData.newPlainText("Video Details", allDetails))
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    clipboard?.setPrimaryClip(ClipData.newPlainText("Video Details", allDetails))
                                     AppToast.show(context, "Video details copied")
                                 },
                                 modifier = Modifier.size(36.dp)
@@ -1021,8 +1031,8 @@ fun FolderDetailScreen(
                                 value = info.path,
                                 c = c,
                                 onCopy = {
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    clipboard.setPrimaryClip(ClipData.newPlainText("File Location", info.path))
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    clipboard?.setPrimaryClip(ClipData.newPlainText("File Location", info.path))
                                     AppToast.show(context, "Location copied")
                                 }
                             )

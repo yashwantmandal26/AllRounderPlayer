@@ -908,7 +908,7 @@ fun MediaFilesView(
                     if (headerContent != null) {
                         item(key = "det_header", contentType = "header") { headerContent() }
                     }
-                    itemsIndexed(chunked, key = { _, row -> "detailed_row_${row.first().id}" }, contentType = { _, _ -> "detailed_row" }) { _, rowVideos ->
+                    itemsIndexed(chunked, key = { idx, row -> "detailed_row_${idx}_${row.first().id}" }, contentType = { _, _ -> "detailed_row" }) { _, rowVideos ->
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = adaptive.horizontalGutter),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -936,7 +936,7 @@ fun MediaFilesView(
                     if (headerContent != null) {
                         item(key = "det_header", contentType = "header") { headerContent() }
                     }
-                    itemsIndexed(videos, key = { _, v -> "detailed_${v.id}" }, contentType = { _, _ -> "detailed" }) { _, video ->
+                    itemsIndexed(videos, key = { idx, v -> "detailed_${idx}_${v.id}" }, contentType = { _, _ -> "detailed" }) { _, video ->
                         VideoDetailedListItem(
                             video = video,
                             isFavorite = favorites.contains(video.uri.toString()),
@@ -960,7 +960,7 @@ fun MediaFilesView(
                     if (headerContent != null) {
                         item(key = "cmp_header", contentType = "header") { headerContent() }
                     }
-                    itemsIndexed(chunked, key = { _, row -> "compact_row_${row.first().id}" }, contentType = { _, _ -> "compact_row" }) { _, rowVideos ->
+                    itemsIndexed(chunked, key = { idx, row -> "compact_row_${idx}_${row.first().id}" }, contentType = { _, _ -> "compact_row" }) { _, rowVideos ->
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = adaptive.horizontalGutter),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -988,7 +988,7 @@ fun MediaFilesView(
                     if (headerContent != null) {
                         item(key = "cmp_header", contentType = "header") { headerContent() }
                     }
-                    itemsIndexed(videos, key = { _, v -> "compact_${v.id}" }, contentType = { _, _ -> "compact" }) { _, video ->
+                    itemsIndexed(videos, key = { idx, v -> "compact_${idx}_${v.id}" }, contentType = { _, _ -> "compact" }) { _, video ->
                         VideoCompactListItem(
                             video = video,
                             isFavorite = favorites.contains(video.uri.toString()),
@@ -1018,7 +1018,7 @@ fun MediaFilesView(
                         headerContent()
                     }
                 }
-                itemsIndexed(videos, key = { _, v -> "grid2_${v.id}" }, contentType = { _, _ -> "grid2" }) { _, video ->
+                itemsIndexed(videos, key = { idx, v -> "grid2_${idx}_${v.id}" }, contentType = { _, _ -> "grid2" }) { _, video ->
                     VideoGridItem2(
                         video = video,
                         isFavorite = favorites.contains(video.uri.toString()),
@@ -1047,7 +1047,7 @@ fun MediaFilesView(
                         headerContent()
                     }
                 }
-                itemsIndexed(videos, key = { _, v -> "grid3_${v.id}" }, contentType = { _, _ -> "grid3" }) { _, video ->
+                itemsIndexed(videos, key = { idx, v -> "grid3_${idx}_${v.id}" }, contentType = { _, _ -> "grid3" }) { _, video ->
                     VideoGridItem3(
                         video = video,
                         isFavorite = favorites.contains(video.uri.toString()),
@@ -1069,7 +1069,7 @@ fun MediaFilesView(
                     if (headerContent != null) {
                         item(key = "lrg_header", contentType = "header") { headerContent() }
                     }
-                    itemsIndexed(chunked, key = { _, row -> "large_row_${row.first().id}" }, contentType = { _, _ -> "large_row" }) { _, rowVideos ->
+                    itemsIndexed(chunked, key = { idx, row -> "large_row_${idx}_${row.first().id}" }, contentType = { _, _ -> "large_row" }) { _, rowVideos ->
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = adaptive.horizontalGutter),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -1097,7 +1097,7 @@ fun MediaFilesView(
                     if (headerContent != null) {
                         item(key = "lrg_header", contentType = "header") { headerContent() }
                     }
-                    itemsIndexed(videos, key = { _, v -> "large_${v.id}" }, contentType = { _, _ -> "large" }) { _, video ->
+                    itemsIndexed(videos, key = { idx, v -> "large_${idx}_${v.id}" }, contentType = { _, _ -> "large" }) { _, video ->
                         VideoLargeCard(
                             video = video,
                             isFavorite = favorites.contains(video.uri.toString()),

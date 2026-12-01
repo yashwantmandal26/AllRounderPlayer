@@ -268,8 +268,12 @@ object VideoPlaybackManager {
     private var videoHaptics: VideoHaptics? = null
     fun hasHapticSupport(context: Context? = null): Boolean {
         if (videoHaptics != null) return videoHaptics?.available == true
-        val vibrator = context?.getSystemService(android.os.Vibrator::class.java)
-        return vibrator?.hasVibrator() == true
+        return try {
+            val vibrator = context?.getSystemService(android.os.Vibrator::class.java)
+            vibrator?.hasVibrator() == true
+        } catch (_: RuntimeException) {
+            false
+        }
     }
     fun setHapticsEnabled(enabled: Boolean) { videoHaptics?.setEnabled(enabled) }
     fun setHapticTuning(strength: Float, offsetMs: Long) { videoHaptics?.setTuning(strength, offsetMs) }

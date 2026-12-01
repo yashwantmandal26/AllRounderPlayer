@@ -48,7 +48,7 @@ internal class MusicSoundProcessor : BaseAudioProcessor() {
             transitionFrames = if (previous == null) 0 else transitionLength
         }
         val current = requireNotNull(bank)
-        val amount = strength.coerceIn(0f, 1.5f).toDouble()
+        val amount = (if (strength.isFinite()) strength else 1f).coerceIn(0f, 1.5f).toDouble()
         val output = replaceOutputBuffer(inputBuffer.remaining())
         if ((requested == MusicProcessingMode.ORIGINAL || amount <= 0.001) && transitionFrames == 0) {
             limiter = 1.0
@@ -77,7 +77,9 @@ internal class MusicSoundProcessor : BaseAudioProcessor() {
                         val restored = limiter + (1 - limiter) * mix
                         if (peak > 1.0) minOf(restored, 1.0 / peak) else restored
                     } else limiter
-                    output.putShort((samples[channel] * gain * 32768).roundToInt().coerceIn(-32768, 32767).toShort())
+                    val scaled = samples[channel] * gain * 32768
+                    val clampedSample = if (scaled.isFinite()) scaled.roundToInt().coerceIn(-32768, 32767) else 0
+                    output.putShort(clampedSample.toShort())
                 }
                 if (transitionFrames > 0 && --transitionFrames == 0) previous = null
             }

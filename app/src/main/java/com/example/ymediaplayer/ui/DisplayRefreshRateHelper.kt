@@ -124,17 +124,19 @@ object DisplayRefreshRateHelper {
      */
     fun getSupportedRefreshRatesForCurrentResolution(display: Display?): List<Float> {
         if (display == null) return listOf(60f)
-        val activeMode = display.mode
-        val sameResModes = display.supportedModes.filter { mode ->
+        val fallbackRate = display.refreshRate.takeIf { it.isFinite() && it > 1f } ?: 60f
+        val activeMode = display.mode ?: return listOf(fallbackRate)
+        val supported = runCatching { display.supportedModes.orEmpty().toList() }.getOrDefault(emptyList())
+        val sameResModes = supported.filter { mode ->
             mode.physicalWidth == activeMode.physicalWidth &&
                 mode.physicalHeight == activeMode.physicalHeight
         }
-        val rates = (if (sameResModes.isNotEmpty()) sameResModes else display.supportedModes.toList())
+        val rates = (if (sameResModes.isNotEmpty()) sameResModes else supported)
             .map { it.refreshRate }
             .filter { it.isFinite() && it > 1f }
             .distinct()
             .sorted()
-        return if (rates.isNotEmpty()) rates else listOf(display.refreshRate.takeIf { it > 1f } ?: 60f)
+        return if (rates.isNotEmpty()) rates else listOf(fallbackRate)
     }
 
     fun computeUiRefreshRate(activity: Activity): Float {

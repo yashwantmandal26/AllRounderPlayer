@@ -355,16 +355,15 @@ class TmdbApiClient(
 
                 // Networks (for TV series like Netflix, HBO, Disney+, Amazon)
                 val networksList = root.optJSONArray("networks")
-                val primaryNetwork = if (networksList != null && networksList.length() > 0) {
-                    networksList.getJSONObject(0).optString("name")
-                } else null
+                val firstNetwork = if (networksList != null && networksList.length() > 0) networksList.optJSONObject(0) else null
+                val primaryNetwork = firstNetwork?.optString("name")?.takeIf { it.isNotBlank() && it != "null" }
 
                 if (providersList.isEmpty() && primaryNetwork != null) {
                     providersList.add(
                         TmdbWatchProviderItem(
                             providerId = 0,
                             providerName = primaryNetwork,
-                            logoPath = networksList?.getJSONObject(0)?.optString("logo_path")
+                            logoPath = firstNetwork.optString("logo_path").takeIf { it.isNotBlank() && it != "null" }
                         )
                     )
                 }

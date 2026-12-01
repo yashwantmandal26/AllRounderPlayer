@@ -204,7 +204,11 @@ fun MyCinemaDetailModal(
                             putExtra(Intent.EXTRA_SUBJECT, item.displayName)
                             putExtra(Intent.EXTRA_TEXT, shareText)
                         }
-                        context.startActivity(Intent.createChooser(shareIntent, "Share ${item.displayName}"))
+                        try {
+                            context.startActivity(Intent.createChooser(shareIntent, "Share ${item.displayName}"))
+                        } catch (_: Exception) {
+                            com.example.ymediaplayer.ui.AppToast.show(context, "No app found to share")
+                        }
                     },
                     modifier = Modifier.size(40.dp)
                 ) {
@@ -1877,7 +1881,7 @@ private fun TopCastSection(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             contentPadding = PaddingValues(horizontal = 2.dp)
         ) {
-            items(cast, key = { "cast_${it.id}" }) { member ->
+            itemsIndexed(cast, key = { idx, member -> "cast_${idx}_${member.id}" }) { _, member ->
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
@@ -1986,7 +1990,7 @@ private fun PostersGallerySection(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(horizontal = 2.dp)
         ) {
-            itemsIndexed(images, key = { _, img -> "img_${img.filePath}" }) { index, img ->
+            itemsIndexed(images, key = { idx, img -> "img_${idx}_${img.filePath}" }) { index, img ->
                 val isBackdrop = img.isBackdrop
                 Box(
                     modifier = Modifier
@@ -2365,11 +2369,15 @@ private fun shareGalleryImage(
             }
         } catch (_: Exception) {
             withContext(Dispatchers.Main) {
-                val textIntent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, imageUrl)
+                try {
+                    val textIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, imageUrl)
+                    }
+                    context.startActivity(Intent.createChooser(textIntent, "Share Image Link"))
+                } catch (_: Exception) {
+                    com.example.ymediaplayer.ui.AppToast.show(context, "No app found to share")
                 }
-                context.startActivity(Intent.createChooser(textIntent, "Share Image Link"))
             }
         }
     }

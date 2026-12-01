@@ -3,8 +3,10 @@ package com.example.ymediaplayer.mycinema.ui
 import android.content.Intent
 import android.widget.Toast
 import com.example.ymediaplayer.MainActivity
+import com.example.ymediaplayer.ui.AppToast
 import com.example.ymediaplayer.ui.holdActionHint
 import com.example.ymediaplayer.ui.rememberAdaptiveLayout
+import kotlinx.coroutines.CancellationException
 import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -19,7 +21,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -602,7 +606,7 @@ fun MyCinemaScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(searchResults, key = { "${it.mediaType}_${it.id}" }) { item ->
+                        itemsIndexed(searchResults, key = { idx, it -> "${idx}_${it.mediaType}_${it.id}" }) { _, item ->
                             MyCinemaCard(item = item, onClick = { onMovieCardClick(item) })
                         }
                     }
@@ -717,7 +721,7 @@ fun MyCinemaScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            items(displayedGenreItems, key = { "genre_grid_${it.mediaType}_${it.id}" }) { item ->
+                            itemsIndexed(displayedGenreItems, key = { idx, it -> "genre_grid_${idx}_${it.mediaType}_${it.id}" }) { _, item ->
                                 MyCinemaCard(item = item, onClick = { onMovieCardClick(item) })
                             }
                         }
@@ -763,7 +767,7 @@ fun MyCinemaScreen(
                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                items(recentlyReleased, key = { "recent_${it.mediaType}_${it.id}" }) { item ->
+                                itemsIndexed(recentlyReleased, key = { idx, item -> "recent_${idx}_${item.mediaType}_${item.id}" }) { _, item ->
                                     MyCinemaCard(item = item, onClick = { onMovieCardClick(item) }, modifier = Modifier.width(movieCardWidth))
                                 }
                             }
@@ -779,7 +783,7 @@ fun MyCinemaScreen(
                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                items(trendingMovies, key = { "trend_m_${it.id}" }) { item ->
+                                itemsIndexed(trendingMovies, key = { idx, item -> "trend_m_${idx}_${item.id}" }) { _, item ->
                                     MyCinemaCard(item = item, onClick = { onMovieCardClick(item) }, modifier = Modifier.width(movieCardWidth))
                                 }
                             }
@@ -795,7 +799,7 @@ fun MyCinemaScreen(
                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                items(trendingIndia, key = { "trend_in_${it.id}" }) { item ->
+                                itemsIndexed(trendingIndia, key = { idx, item -> "trend_in_${idx}_${item.id}" }) { _, item ->
                                     MyCinemaCard(item = item, onClick = { onMovieCardClick(item) }, modifier = Modifier.width(movieCardWidth))
                                 }
                             }
@@ -811,7 +815,7 @@ fun MyCinemaScreen(
                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                items(trendingSeries, key = { "trend_s_${it.id}" }) { item ->
+                                itemsIndexed(trendingSeries, key = { idx, item -> "trend_s_${idx}_${item.id}" }) { _, item ->
                                     MyCinemaCard(item = item, onClick = { onMovieCardClick(item) }, modifier = Modifier.width(movieCardWidth))
                                 }
                             }
@@ -850,7 +854,7 @@ fun MyCinemaScreen(
                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                items(upcomingMovies, key = { "upcoming_${it.id}" }) { item ->
+                                itemsIndexed(upcomingMovies, key = { idx, item -> "upcoming_${idx}_${item.id}" }) { _, item ->
                                     MyCinemaCard(
                                         item = item,
                                         onClick = { onMovieCardClick(item) },
@@ -899,6 +903,10 @@ fun MyCinemaScreen(
                                 repository.getSourcesFlow(targetItem).collect { progressiveSources ->
                                     itemSources = progressiveSources
                                 }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                AppToast.show(context, "Could not load sources: ${e.message ?: "network error"}")
                             } finally {
                                 isLoadingSources = false
                             }

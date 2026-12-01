@@ -1,6 +1,7 @@
 package com.example.ymediaplayer.ui
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VideoZoomMathTest {
@@ -136,6 +137,26 @@ class VideoZoomMathTest {
         val damped = VideoAmbientMath.smoothAmbientPixels(base, flash)
         val r = (damped[0] ushr 16) and 0xFF
         assertEquals(128, r)
+    }
+
+    @Test
+    fun ambientGaussianBlurSmoothsSharpStepAndPreservesAlpha() {
+        val w = 12
+        val h = 8
+        val pixels = IntArray(w * h) { idx ->
+            val x = idx % w
+            if (x < w / 2) (0xFF shl 24) or (240 shl 16) else (0xFF shl 24) or 240
+        }
+        val blurred = VideoAmbientMath.blurSmallArgbGrid(pixels, w, h, passes = 3)
+        assertEquals(pixels.size, blurred.size)
+        // Boundary pixel near center blends both red and blue channels smoothly
+        val center = blurred[4 * w + 5]
+        val alpha = (center ushr 24) and 0xFF
+        val red = (center ushr 16) and 0xFF
+        val blue = center and 0xFF
+        assertEquals(0xFF, alpha)
+        assertTrue(red in 40..220)
+        assertTrue(blue in 20..200)
     }
 
     @Test

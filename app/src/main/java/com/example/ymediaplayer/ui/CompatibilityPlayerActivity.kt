@@ -40,14 +40,19 @@ class CompatibilityPlayerActivity : Activity() {
     private var initialPositionMs = 0L
     private var softwareRetryUsed = false
     private var userSeeking = false
+    @Volatile
+    private var isReleased = false
 
     private val progressUpdater = object : Runnable {
         override fun run() {
+            if (isReleased || isFinishing || isDestroyed) return
             if (!userSeeking && ::vlcPlayer.isInitialized) {
-                val length = vlcPlayer.length
-                val time = vlcPlayer.time
-                if (length > 0L && time >= 0L) {
-                    seekBar.progress = ((time * SEEK_MAX) / length).toInt().coerceIn(0, SEEK_MAX)
+                runCatching {
+                    val length = vlcPlayer.length
+                    val time = vlcPlayer.time
+                    if (length > 0L && time >= 0L) {
+                        seekBar.progress = ((time * SEEK_MAX) / length).toInt().coerceIn(0, SEEK_MAX)
+                    }
                 }
             }
             handler.postDelayed(this, 500L)
@@ -72,26 +77,32 @@ class CompatibilityPlayerActivity : Activity() {
         initialPositionMs = intent.getLongExtra(EXTRA_POSITION_MS, 0L).coerceAtLeast(0L)
         buildUi(intent.getStringExtra(EXTRA_TITLE).orEmpty())
 
-        libVlc = LibVLC(
-            applicationContext,
-            arrayListOf(
-                "--network-caching=3000",
-                "--file-caching=1500",
-                "--live-caching=3000",
-                "--drop-late-frames",
-                "--skip-frames",
-                "--avcodec-corrupted",
-                "--avcodec-error-resilience=1",
-                "--avcodec-skiploopfilter=4",
-                "--no-video-title-show"
+        try {
+            libVlc = LibVLC(
+                applicationContext,
+                arrayListOf(
+                    "--network-caching=3000",
+                    "--file-caching=1500",
+                    "--live-caching=3000",
+                    "--drop-late-frames",
+                    "--skip-frames",
+                    "--avcodec-corrupted",
+                    "--avcodec-error-resilience=1",
+                    "--avcodec-skiploopfilter=4",
+                    "--no-video-title-show"
+                )
             )
-        )
-        vlcPlayer = MediaPlayer(libVlc).apply {
-            attachViews(videoLayout, null, true, false)
-            setEventListener { event -> onVlcEvent(event, uri) }
+            vlcPlayer = MediaPlayer(libVlc).apply {
+                attachViews(videoLayout, null, true, false)
+                setEventListener { event -> onVlcEvent(event, uri) }
+            }
+            startPlayback(uri, forceSoftware = false, startPositionMs = initialPositionMs)
+            handler.post(progressUpdater)
+        } catch (t: Throwable) {
+            android.util.Log.e("CompatPlayer", "Failed to initialize LibVLC", t)
+            AppToast.showLong(this, "Extended codec mode is unavailable on this device")
+            finish()
         }
-        startPlayback(uri, forceSoftware = false, startPositionMs = initialPositionMs)
-        handler.post(progressUpdater)
     }
 
     private fun buildUi(title: String) {
@@ -208,7 +219,9 @@ class CompatibilityPlayerActivity : Activity() {
     }
 
     private fun onVlcEvent(event: MediaPlayer.Event, uri: String) {
-        runOnUiThread {
+        if (isReleased) return
+        handler.post {
+            if (isReleased || isFinishing || isDestroyed || !::vlcPlayer.isInitialized) return@post
             when (event.type) {
                 MediaPlayer.Event.Playing -> {
                     playPause.text = "Pause"
@@ -218,9 +231,9 @@ class CompatibilityPlayerActivity : Activity() {
                 MediaPlayer.Event.EncounteredError -> {
                     if (!softwareRetryUsed) {
                         softwareRetryUsed = true
-                        val resumeAt = vlcPlayer.time.coerceAtLeast(initialPositionMs)
+                        val resumeAt = runCatching { vlcPlayer.time }.getOrDefault(0L).coerceAtLeast(initialPositionMs)
                         status.text = "Hardware decoder failed; trying software decoder"
-                        startPlayback(uri, forceSoftware = true, startPositionMs = resumeAt)
+                        runCatching { startPlayback(uri, forceSoftware = true, startPositionMs = resumeAt) }
                     } else {
                         status.text = "The readable portion of this file could not be recovered"
                         AppToast.showLong(this, status.text)
@@ -241,22 +254,27 @@ class CompatibilityPlayerActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
-        if (::vlcPlayer.isInitialized && vlcPlayer.isPlaying) vlcPlayer.pause()
+        if (!isReleased && ::vlcPlayer.isInitialized) {
+            runCatching { if (vlcPlayer.isPlaying) vlcPlayer.pause() }
+        }
     }
 
     override fun onDestroy() {
+        isReleased = true
         handler.removeCallbacksAndMessages(null)
         if (::vlcPlayer.isInitialized) {
-            VideoPlaybackManager.currentPosition.value = vlcPlayer.time.coerceAtLeast(0L)
-            vlcPlayer.setEventListener(null)
-            vlcPlayer.detachViews()
-            vlcPlayer.release()
+            runCatching {
+                VideoPlaybackManager.currentPosition.value = vlcPlayer.time.coerceAtLeast(0L)
+                vlcPlayer.setEventListener(null)
+                vlcPlayer.detachViews()
+                vlcPlayer.release()
+            }
         }
-        currentMedia?.release()
+        runCatching { currentMedia?.release() }
         currentMedia = null
         try { activePfd?.close() } catch (_: Exception) {}
         activePfd = null
-        if (::libVlc.isInitialized) libVlc.release()
+        if (::libVlc.isInitialized) runCatching { libVlc.release() }
         super.onDestroy()
     }
 

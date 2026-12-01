@@ -42,6 +42,7 @@ class VideoPlaybackService : MediaSessionService() {
     private var cachedArtworkKey: String? = null
     private var cachedArtworkBitmap: android.graphics.Bitmap? = null
     private var loadingArtworkKey: String? = null
+    private var hasEnteredForeground = false
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var artworkJob: Job? = null
 
@@ -308,12 +309,30 @@ class VideoPlaybackService : MediaSessionService() {
         session.setCustomLayout(buildCustomLayout())
     }
 
+    private fun startForegroundCompat(notification: android.app.Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                VIDEO_NOTIFICATION_ID,
+                notification,
+                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            )
+        } else {
+            startForeground(VIDEO_NOTIFICATION_ID, notification)
+        }
+        hasEnteredForeground = true
+    }
+
     fun updateForegroundNotification() {
         val player = VideoPlaybackManager.player
         val curUrl = VideoPlaybackManager.currentVideoUrl.value
         if (player == null || curUrl.isNullOrBlank()) {
             try {
+                // If started via startForegroundService() while player was tearing down, satisfy API 26+ contract first.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !hasEnteredForeground) {
+                    runCatching { startForegroundCompat(buildMediaNotification()) }
+                }
                 stopForeground(STOP_FOREGROUND_REMOVE)
+                hasEnteredForeground = false
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                 nm?.cancel(VIDEO_NOTIFICATION_ID)
             } catch (_: Exception) {}
@@ -327,17 +346,9 @@ class VideoPlaybackService : MediaSessionService() {
 
         try {
             val notification = buildMediaNotification()
-            val activelyPlaying = player.isPlaying || VideoPlaybackManager.isPlaying.value
-            if (activelyPlaying) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(
-                        VIDEO_NOTIFICATION_ID,
-                        notification,
-                        android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                    )
-                } else {
-                    startForeground(VIDEO_NOTIFICATION_ID, notification)
-                }
+            val activelyPlaying = player.isPlaying || player.playWhenReady || VideoPlaybackManager.isPlaying.value
+            if (activelyPlaying || !hasEnteredForeground) {
+                startForegroundCompat(notification)
             } else {
                 stopForeground(STOP_FOREGROUND_DETACH)
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -375,35 +386,21 @@ class VideoPlaybackService : MediaSessionService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val rewindIntent = Intent(this, VideoPlaybackService::class.java).apply { action = ACTION_REWIND }
-        val rewindPendingIntent = PendingIntent.getService(
-            this, 21, rewindIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val prevIntent = Intent(this, VideoPlaybackService::class.java).apply { action = ACTION_PREV }
-        val prevPendingIntent = PendingIntent.getService(
-            this, 22, prevIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val playPauseIntent = Intent(this, VideoPlaybackService::class.java).apply { action = ACTION_PLAY_PAUSE }
-        val playPausePendingIntent = PendingIntent.getService(
-            this, 23, playPauseIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val nextIntent = Intent(this, VideoPlaybackService::class.java).apply { action = ACTION_NEXT }
-        val nextPendingIntent = PendingIntent.getService(
-            this, 24, nextIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val forwardIntent = Intent(this, VideoPlaybackService::class.java).apply { action = ACTION_FORWARD }
-        val forwardPendingIntent = PendingIntent.getService(
-            this, 25, forwardIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val stopIntent = Intent(this, VideoPlaybackService::class.java).apply { action = ACTION_STOP }
-        val stopPendingIntent = PendingIntent.getService(
-            this, 26, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        fun videoActionPendingIntent(requestCode: Int, actionName: String): PendingIntent {
+            val actionIntent = Intent(this, VideoPlaybackService::class.java).apply { action = actionName }
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && actionName != ACTION_STOP) {
+                PendingIntent.getForegroundService(this, requestCode, actionIntent, flags)
+            } else {
+                PendingIntent.getService(this, requestCode, actionIntent, flags)
+            }
+        }
+        val rewindPendingIntent = videoActionPendingIntent(21, ACTION_REWIND)
+        val prevPendingIntent = videoActionPendingIntent(22, ACTION_PREV)
+        val playPausePendingIntent = videoActionPendingIntent(23, ACTION_PLAY_PAUSE)
+        val nextPendingIntent = videoActionPendingIntent(24, ACTION_NEXT)
+        val forwardPendingIntent = videoActionPendingIntent(25, ACTION_FORWARD)
+        val stopPendingIntent = videoActionPendingIntent(26, ACTION_STOP)
 
         val hasPlaylist = (VideoPlaybackManager.activePlaylistQueue?.size ?: 0) > 1
 
@@ -422,7 +419,7 @@ class VideoPlaybackService : MediaSessionService() {
         } catch (_: Exception) {}
 
         val builder = androidx.core.app.NotificationCompat.Builder(this, VIDEO_NOTIFICATION_CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notif_app)
             .setContentTitle(title)
             .setContentText(subText)
             .setContentIntent(contentPendingIntent)
@@ -504,7 +501,11 @@ class VideoPlaybackService : MediaSessionService() {
                 VideoPlaybackManager.onPlayNextAction?.invoke()
             }
             ACTION_STOP -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !hasEnteredForeground) {
+                    runCatching { startForegroundCompat(buildMediaNotification()) }
+                }
                 VideoPlaybackManager.manualPause()
+                hasEnteredForeground = false
                 stopService(this)
                 return START_NOT_STICKY
             }

@@ -184,16 +184,17 @@ object DownloadSitesManager {
                 .url(REMOTE_SITES_URL)
                 .header("User-Agent", "Mozilla/5.0")
                 .build()
-            val resp = DnsOverHttpsClient.client.newCall(req).execute()
-            if (resp.isSuccessful) {
-                val body = resp.body?.string()
-                if (!body.isNullOrBlank()) {
-                    val root = JSONObject(body)
-                    val sitesObj = root.optJSONObject("sites")
-                    val siteEntry = sitesObj?.optJSONObject(site.id)
-                    val domain = siteEntry?.optString("domain")
-                    if (!domain.isNullOrBlank() && domain.startsWith("http")) {
-                        return domain.trim().trimEnd('/')
+            DnsOverHttpsClient.client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val body = resp.body?.string()
+                    if (!body.isNullOrBlank()) {
+                        val root = JSONObject(body)
+                        val sitesObj = root.optJSONObject("sites")
+                        val siteEntry = sitesObj?.optJSONObject(site.id)
+                        val domain = siteEntry?.optString("domain")
+                        if (!domain.isNullOrBlank() && domain.startsWith("http")) {
+                            return domain.trim().trimEnd('/')
+                        }
                     }
                 }
             }
@@ -211,10 +212,11 @@ object DownloadSitesManager {
                     .url("${site.portalUrl}?type=KatmovieHD")
                     .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
                     .build()
-                val katResp = noRedirectClient.newCall(katReq).execute()
-                val loc = katResp.header("Location")
-                if (!loc.isNullOrBlank() && loc.startsWith("http")) {
-                    return loc.trim().trimEnd('/')
+                noRedirectClient.newCall(katReq).execute().use { katResp ->
+                    val loc = katResp.header("Location")
+                    if (!loc.isNullOrBlank() && loc.startsWith("http")) {
+                        return loc.trim().trimEnd('/')
+                    }
                 }
             } catch (_: Exception) {}
         }

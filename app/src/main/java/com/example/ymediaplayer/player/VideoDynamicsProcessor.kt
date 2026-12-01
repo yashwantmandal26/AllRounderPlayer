@@ -59,6 +59,9 @@ internal class VideoDynamicsProcessor : BaseAudioProcessor() {
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) return AudioProcessor.AudioFormat.NOT_SET
+        if (inputAudioFormat.channelCount !in 1..8 || inputAudioFormat.sampleRate <= 0) {
+            return AudioProcessor.AudioFormat.NOT_SET
+        }
         dynamics.configure(inputAudioFormat.sampleRate)
         return inputAudioFormat
     }

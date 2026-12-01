@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1112,7 +1113,7 @@ fun RichSongInfoDialog(
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     contentPadding = PaddingValues(vertical = 2.dp)
                                 ) {
-                                    items(artistCredits, key = { "${it.name}_${it.role}" }) { credit ->
+                                    itemsIndexed(artistCredits, key = { idx, credit -> "${idx}_${credit.name}_${credit.role}" }) { _, credit ->
                                         Column(
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                             modifier = Modifier
@@ -1252,8 +1253,8 @@ fun RichSongInfoDialog(
                                                     .clip(RoundedCornerShape(8.dp))
                                                     .background(c.accentBlue.copy(alpha = 0.12f))
                                                     .clickable {
-                                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                                        cm.setPrimaryClip(ClipData.newPlainText("Song Link", song.path))
+                                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                        cm?.setPrimaryClip(ClipData.newPlainText("Song Link", song.path))
                                                         AppToast.show(context, "Link copied")
                                                     }
                                                     .padding(horizontal = 10.dp, vertical = 5.dp)

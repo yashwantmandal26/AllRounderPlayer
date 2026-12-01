@@ -91,6 +91,7 @@ class MusicService : MediaSessionService() {
     private var knownExternalDeviceIds: Set<Int> = emptySet()
     private var audioRouteCallback: android.media.AudioDeviceCallback? = null
     private var musicHaptics: VideoHaptics? = null
+    private var hasEnteredForeground = false
     private val musicSoundProcessor = MusicSoundProcessor()
     private val hapticPreferences by lazy { getSharedPreferences("ymedia_prefs", Context.MODE_PRIVATE) }
     private val hapticPreferenceListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -1344,25 +1345,19 @@ class MusicService : MediaSessionService() {
         )
 
         // Action PendingIntents
-        val prevIntent = Intent(this, MusicService::class.java).apply { action = ACTION_PREV }
-        val prevPendingIntent = PendingIntent.getService(
-            this, 1, prevIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val playPauseIntent = Intent(this, MusicService::class.java).apply { action = ACTION_PLAY_PAUSE }
-        val playPausePendingIntent = PendingIntent.getService(
-            this, 2, playPauseIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val nextIntent = Intent(this, MusicService::class.java).apply { action = ACTION_NEXT }
-        val nextPendingIntent = PendingIntent.getService(
-            this, 3, nextIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val stopIntent = Intent(this, MusicService::class.java).apply { action = ACTION_STOP }
-        val stopPendingIntent = PendingIntent.getService(
-            this, 6, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        fun serviceActionPendingIntent(requestCode: Int, actionName: String): PendingIntent {
+            val actionIntent = Intent(this, MusicService::class.java).apply { action = actionName }
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && actionName != ACTION_STOP) {
+                PendingIntent.getForegroundService(this, requestCode, actionIntent, flags)
+            } else {
+                PendingIntent.getService(this, requestCode, actionIntent, flags)
+            }
+        }
+        val prevPendingIntent = serviceActionPendingIntent(1, ACTION_PREV)
+        val playPausePendingIntent = serviceActionPendingIntent(2, ACTION_PLAY_PAUSE)
+        val nextPendingIntent = serviceActionPendingIntent(3, ACTION_NEXT)
+        val stopPendingIntent = serviceActionPendingIntent(6, ACTION_STOP)
 
         val mediaStyle = androidx.media.app.NotificationCompat.MediaStyle()
             .setShowActionsInCompactView(0, 1, 2)
@@ -1374,7 +1369,7 @@ class MusicService : MediaSessionService() {
         } catch (_: Exception) {}
 
         val builder = androidx.core.app.NotificationCompat.Builder(this, MUSIC_NOTIFICATION_CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notif_app)
             .setContentTitle(title)
             .setContentText(artist)
             .setContentIntent(contentPendingIntent)
@@ -1422,10 +1417,29 @@ class MusicService : MediaSessionService() {
         return builder.build()
     }
 
+    private fun startForegroundCompat(notification: android.app.Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                MUSIC_NOTIFICATION_ID,
+                notification,
+                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            )
+        } else {
+            startForeground(MUSIC_NOTIFICATION_ID, notification)
+        }
+        hasEnteredForeground = true
+    }
+
     fun updateForegroundNotification() {
         if (isMiniPlayerDismissed.value || currentMusicItem.value == null) {
             try {
+                // If started via startForegroundService() (e.g. cold start before pendingSong prepares),
+                // satisfy the API 26+ startForeground() contract before removing the notification.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !hasEnteredForeground) {
+                    runCatching { startForegroundCompat(buildMediaNotification()) }
+                }
                 stopForeground(STOP_FOREGROUND_REMOVE)
+                hasEnteredForeground = false
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                 nm?.cancel(MUSIC_NOTIFICATION_ID)
             } catch (_: Exception) {}
@@ -1434,17 +1448,13 @@ class MusicService : MediaSessionService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
                 val notification = buildMediaNotification()
-                val activelyPlaying = if (isUsingFallbackEngine.value) isMusicPlaying.value else (playerInstance?.isPlaying == true)
-                if (activelyPlaying) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        startForeground(
-                            MUSIC_NOTIFICATION_ID,
-                            notification,
-                            android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                        )
-                    } else {
-                        startForeground(MUSIC_NOTIFICATION_ID, notification)
-                    }
+                val activelyPlaying = if (isUsingFallbackEngine.value) {
+                    isMusicPlaying.value
+                } else {
+                    playerInstance?.isPlaying == true || playerInstance?.playWhenReady == true
+                }
+                if (activelyPlaying || !hasEnteredForeground) {
+                    startForegroundCompat(notification)
                 } else {
                     // A paused player doesn't need foreground-service priority. Detaching
                     // leaves its controls visible and lets the user dismiss the notification.
@@ -1500,6 +1510,10 @@ class MusicService : MediaSessionService() {
             ACTION_PREV -> playPrevious()
             ACTION_NEXT -> playNext()
             ACTION_STOP -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !hasEnteredForeground) {
+                    runCatching { startForegroundCompat(buildMediaNotification()) }
+                }
+                hasEnteredForeground = false
                 stopAndDismiss()
                 stopSelfResult(startId)
                 return START_NOT_STICKY

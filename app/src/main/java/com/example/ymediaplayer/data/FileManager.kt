@@ -104,9 +104,13 @@ class FileManager(private val context: Context) {
             else FileOperationResult.Failure("Video could not be renamed")
         } catch (e: SecurityException) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && uri.authority == MediaStore.AUTHORITY) {
-                FileOperationResult.NeedsConfirmation(
-                    MediaStore.createWriteRequest(context.contentResolver, listOf(uri)).intentSender,
-                    retry = { renameVideo(uri, newName) })
+                try {
+                    FileOperationResult.NeedsConfirmation(
+                        MediaStore.createWriteRequest(context.contentResolver, listOf(uri)).intentSender,
+                        retry = { renameVideo(uri, newName) })
+                } catch (reqErr: Exception) {
+                    FileOperationResult.Failure(reqErr.message ?: "Could not request write access")
+                }
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && e is RecoverableSecurityException) {
                 FileOperationResult.NeedsConfirmation(e.userAction.actionIntent.intentSender,
                     retry = { renameVideo(uri, newName) })
@@ -121,7 +125,9 @@ class FileManager(private val context: Context) {
         if (uri.scheme == "content") return@withContext renameContentVideo(uri, newName)
         if (uri.scheme != "file") return@withContext FileOperationResult.Failure("Unsupported file location")
         try {
-            val file = File(requireNotNull(uri.path))
+            val filePath = uri.path?.takeIf { it.isNotBlank() }
+                ?: return@withContext FileOperationResult.Failure("Invalid file path")
+            val file = File(filePath)
             if (!file.isFile) return@withContext FileOperationResult.Failure("Video no longer exists")
             val destination = File(file.parentFile, newName)
             if (destination == file) FileOperationResult.Success
@@ -132,7 +138,12 @@ class FileManager(private val context: Context) {
     }
 
     private fun shareUri(uri: Uri): Uri = if (uri.scheme == "file") {
-        androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.provider", File(requireNotNull(uri.path)))
+        val path = uri.path?.takeIf { it.isNotBlank() }
+        if (path != null) {
+            runCatching {
+                androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.provider", File(path))
+            }.getOrDefault(uri)
+        } else uri
     } else uri
 
     fun buildShareIntent(uri: Uri): Intent =

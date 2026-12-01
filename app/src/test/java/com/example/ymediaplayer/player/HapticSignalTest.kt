@@ -61,4 +61,13 @@ class HapticSignalTest {
         assertTrue(textures.last().first < 1100000)
         assertTrue(textures.last().second.amplitudes.max() > textures.first().second.amplitudes.max())
     }
+
+    @Test fun handlesNanSpeedAndEmptyOrNanTextureLevelsSafely() {
+        val sample = HapticSignal.texture(floatArrayOf(0.2f, 0.4f))
+        assertTrue(sample.atSpeed(Float.NaN).durationMs > 0L)
+        assertTrue(HapticSignal.texture(floatArrayOf()).durationMs > 0L)
+        val nanMixed = HapticSignal.texture(floatArrayOf(Float.NaN, 0.5f))
+        assertEquals(2, nanMixed.amplitudes.size)
+        assertEquals(0, nanMixed.amplitudes[0])
+    }
 }

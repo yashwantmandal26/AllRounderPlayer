@@ -1,11 +1,10 @@
 package com.example.ymediaplayer.mycinema.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
@@ -19,7 +18,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -31,6 +31,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.ymediaplayer.ui.HapticType
 import com.example.ymediaplayer.ui.performHaptic
 import androidx.compose.ui.text.font.FontWeight
@@ -39,18 +41,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import androidx.compose.foundation.Image
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.res.painterResource
 import com.example.ymediaplayer.R
 import com.example.ymediaplayer.mycinema.data.DownloadSite
 import com.example.ymediaplayer.mycinema.data.DownloadSitesManager
 import com.example.ymediaplayer.mycinema.data.TmdbItem
 import com.example.ymediaplayer.mycinema.data.TorrentEpisodeParser
-import kotlinx.coroutines.launch
 import com.example.ymediaplayer.mycinema.data.TorrentSource
 import com.example.ymediaplayer.mycinema.service.TorrentDownloadState
 import com.example.ymediaplayer.mycinema.service.TorrentEngine
 import com.example.ymediaplayer.theme.LocalAppColors
+
+private data class TorrentPreviewSelection(
+    val source: TorrentSource,
+    val selectedFileInfo: TorrentEngine.TorrentFileInfo? = null
+)
 
 private fun TorrentSource.qualityRank(): Int = when (normalizedQuality) {
     "2160p" -> 4
@@ -80,7 +85,6 @@ private fun sortTorrentSources(sources: List<TorrentSource>, sortOption: String)
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TorrentSourcesBottomSheet(
     item: TmdbItem,
@@ -91,46 +95,19 @@ fun TorrentSourcesBottomSheet(
     onDownloadClick: (TorrentSource) -> Unit
 ) {
     val c = LocalAppColors.current
-    val context = LocalContext.current
     val view = LocalView.current
-    val coroutineScope = rememberCoroutineScope()
 
-    var resolvingSiteId by remember { mutableStateOf<String?>(null) }
-    var downloadSiteNotice by remember { mutableStateOf<String?>(null) }
     var packSourceForEpisodePicker by remember { mutableStateOf<TorrentSource?>(null) }
+    var activePreviewSelection by remember { mutableStateOf<TorrentPreviewSelection?>(null) }
 
-    fun handleDownloadSiteClick(site: DownloadSite) {
-        if (resolvingSiteId != null) return
-        view.performHaptic(HapticType.LIGHT)
-        resolvingSiteId = site.id
-        downloadSiteNotice = null
-        coroutineScope.launch {
-            try {
-                val result = DownloadSitesManager.resolveDownloadSiteUrl(
-                    context = context,
-                    siteId = site.id,
-                    title = item.baseDisplayName,
-                    year = item.displayYear
-                )
-                if (result.notice != null) {
-                    downloadSiteNotice = result.notice
-                }
-                DownloadSitesManager.openInBrowser(context, result.searchUrl)
-            } catch (e: Exception) {
-                com.example.ymediaplayer.ui.AppToast.show(context, "Could not open ${site.name}: ${e.message}")
-            } finally {
-                resolvingSiteId = null
-            }
-        }
-    }
-
-    var selectedLangFilter by remember { mutableStateOf("All") } // "All", "Hindi", "Korean", "Tamil", "Telugu", "Malayalam", "Kannada", "Bangla", "English", "Dual"
+    var selectedLangFilter by remember { mutableStateOf("All") } // "All", "Hindi", "Indonesian", "Korean", "Tamil", "Telugu", "Malayalam", "Kannada", "Bangla", "English", "Dual"
     var selectedQualityFilter by remember { mutableStateOf("All") } // "All", "2160p", "1080p", "720p"
     var selectedSeasonFilter by remember(item.id, item.selectedSeason, item.selectedEpisode) { mutableStateOf("All") } // "All", "Packs", "S1", "S2"...
     var selectedSortOption by remember { mutableStateOf("SPEED") } // "SPEED", "SIZE", "QUALITY"
 
     fun selectedAudioLanguageCode(): String? = when (selectedLangFilter) {
         "Hindi" -> "hi"
+        "Indonesian" -> "id"
         "Korean" -> "ko"
         "Tamil" -> "ta"
         "Telugu" -> "te"
@@ -149,6 +126,7 @@ fun TorrentSourcesBottomSheet(
     }
 
     val hindiCount = remember(sources) { sources.count { it.hasHindi } }
+    val indonesianCount = remember(sources) { sources.count { it.hasIndonesian } }
     val koreanCount = remember(sources) { sources.count { it.hasKorean } }
     val tamilCount = remember(sources) { sources.count { it.hasTamil } }
     val teluguCount = remember(sources) { sources.count { it.hasTelugu } }
@@ -182,6 +160,7 @@ fun TorrentSourcesBottomSheet(
         val filtered = sources.filter { source ->
             val langMatch = when (selectedLangFilter) {
                 "Hindi" -> source.hasHindi
+                "Indonesian" -> source.hasIndonesian
                 "Korean" -> source.hasKorean
                 "Tamil" -> source.hasTamil
                 "Telugu" -> source.hasTelugu
@@ -215,67 +194,122 @@ fun TorrentSourcesBottomSheet(
         filteredSources.take(3).mapIndexed { index, source -> source.magnet to (index + 1) }.toMap()
     }
 
-    ModalBottomSheet(
+    Dialog(
         onDismissRequest = onDismiss,
-        containerColor = c.cardBgElevated,
-        tonalElevation = 8.dp,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.85f)
-                .padding(horizontal = 16.dp)
-        ) {
-            // Header Row
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AsyncImage(
-                    model = item.fullPosterUrl,
-                    contentDescription = item.baseDisplayName,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(width = 46.dp, height = 64.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(c.glassBg)
-                )
-
-                Spacer(Modifier.width(12.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = item.displayNameWithEpisode,
-                        color = c.textPrimary,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    val epPrefix = item.episodeCodeTag?.let { "$it • " } ?: ""
-                    Text(
-                        text = "${item.displayYear}${if (item.displayYear.isNotBlank()) " • " else ""}$epPrefix${if (isLoading && sources.isEmpty()) "Searching fastest scrapers..." else if (isLoading) "Found ${sources.size} • Searching more..." else "${sources.size} sources available"}",
-                        color = c.textSecondary,
-                        fontSize = 12.5.sp
-                    )
+        val currentPreview = activePreviewSelection
+        if (currentPreview != null) {
+            TorrentSourcePreviewScreen(
+                item = item,
+                source = currentPreview.source,
+                selectedFileInfo = currentPreview.selectedFileInfo,
+                onBack = { activePreviewSelection = null },
+                onStreamClick = {
+                    val reqS = item.selectedSeason
+                    val reqE = item.selectedEpisode
+                    val rawHash = Regex("xt=urn:btih:([a-zA-Z0-9]+)", RegexOption.IGNORE_CASE)
+                        .find(currentPreview.source.magnet)?.groupValues?.getOrNull(1)
+                    val normHash = rawHash?.let(TorrentEngine::normalizeInfoHash)
+                    if (normHash != null) {
+                        if (currentPreview.selectedFileInfo != null) {
+                            TorrentEngine.setSelectedFileIndex(normHash, currentPreview.selectedFileInfo.index)
+                        } else if (reqS != null && reqE != null) {
+                            TorrentEngine.setTargetEpisode(normHash, reqS, reqE)
+                        }
+                    }
+                    onStreamClick(currentPreview.source, selectedAudioLanguageCode())
+                },
+                onDownloadClick = {
+                    val reqS = item.selectedSeason
+                    val reqE = item.selectedEpisode
+                    val rawHash = Regex("xt=urn:btih:([a-zA-Z0-9]+)", RegexOption.IGNORE_CASE)
+                        .find(currentPreview.source.magnet)?.groupValues?.getOrNull(1)
+                    val normHash = rawHash?.let(TorrentEngine::normalizeInfoHash)
+                    if (normHash != null) {
+                        if (currentPreview.selectedFileInfo != null) {
+                            TorrentEngine.setSelectedFileIndex(normHash, currentPreview.selectedFileInfo.index)
+                        } else if (reqS != null && reqE != null) {
+                            TorrentEngine.setTargetEpisode(normHash, reqS, reqE)
+                        }
+                    }
+                    onDownloadClick(currentPreview.source)
                 }
-
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        Icons.Rounded.Close,
-                        contentDescription = "Close",
-                        tint = c.textSecondary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+            )
+        } else {
+            BackHandler {
+                onDismiss()
             }
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = c.baseBackground
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp)
+                ) {
+                    // Header Row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = {
+                                view.performHaptic(HapticType.LIGHT)
+                                onDismiss()
+                            },
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Back",
+                                tint = c.textPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+
+                        Spacer(Modifier.width(6.dp))
+
+                        AsyncImage(
+                            model = item.fullPosterUrl,
+                            contentDescription = item.baseDisplayName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(width = 44.dp, height = 60.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(c.glassBg)
+                        )
+
+                        Spacer(Modifier.width(12.dp))
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.displayNameWithEpisode,
+                                color = c.textPrimary,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            val epPrefix = item.episodeCodeTag?.let { "$it • " } ?: ""
+                            Text(
+                                text = "${item.displayYear}${if (item.displayYear.isNotBlank()) " • " else ""}$epPrefix${if (isLoading && sources.isEmpty()) "Searching fastest scrapers..." else if (isLoading) "Found ${sources.size} • Searching more..." else "${sources.size} sources • Tap any to preview"}",
+                                color = c.textSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
 
             // Sort controls
             LazyRow(
@@ -329,6 +363,13 @@ fun TorrentSourcesBottomSheet(
                             onClick = { selectedLangFilter = if (selectedLangFilter == "Hindi") "All" else "Hindi" }
                         )
                     }
+                }
+                item {
+                    FilterPill(
+                        label = "🇮🇩 Indonesian ($indonesianCount)",
+                        isSelected = selectedLangFilter == "Indonesian",
+                        onClick = { selectedLangFilter = if (selectedLangFilter == "Indonesian") "All" else "Indonesian" }
+                    )
                 }
                 if (koreanCount > 0) {
                     item {
@@ -586,29 +627,6 @@ fun TorrentSourcesBottomSheet(
                             ) {
                                 Text("Reset Filters", color = c.accentBlue, fontSize = 12.sp)
                             }
-                        } else {
-                            Spacer(Modifier.height(14.dp))
-                            Text(
-                                text = "Still can't find? Try web download sites:",
-                                color = Color.White.copy(alpha = 0.5f),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(0.9f),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                DownloadSitesManager.SITES.forEach { site ->
-                                    DownloadSiteButton(
-                                        site = site,
-                                        isResolving = resolvingSiteId == site.id,
-                                        enabled = resolvingSiteId == null,
-                                        modifier = Modifier.weight(1f),
-                                        onClick = { handleDownloadSiteClick(site) }
-                                    )
-                                }
-                            }
                         }
                     }
                 }
@@ -621,62 +639,23 @@ fun TorrentSourcesBottomSheet(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(filteredSources, key = { it.magnet }) { source ->
-                        val registerTargetEpisode = {
-                            val reqS = item.selectedSeason
-                            val reqE = item.selectedEpisode
-                            if (reqS != null && reqE != null) {
-                                val rawHash = Regex("xt=urn:btih:([a-zA-Z0-9]+)", RegexOption.IGNORE_CASE)
-                                    .find(source.magnet)?.groupValues?.getOrNull(1)
-                                val normHash = rawHash?.let(TorrentEngine::normalizeInfoHash)
-                                if (normHash != null) {
-                                    TorrentEngine.setTargetEpisode(normHash, reqS, reqE)
-                                }
-                            }
-                        }
                         TorrentSourceCard(
                             source = source,
                             rank = sourceRanks[source.magnet],
-                            onStreamClick = {
+                            onSelectSource = {
+                                view.performHaptic(HapticType.LIGHT)
                                 if (TorrentEpisodeParser.isPackSource(source)) {
                                     packSourceForEpisodePicker = source
                                 } else {
-                                    registerTargetEpisode()
-                                    onStreamClick(source, selectedAudioLanguageCode())
-                                }
-                            },
-                            onPackClick = {
-                                packSourceForEpisodePicker = source
-                            },
-                            onDownloadClick = {
-                                registerTargetEpisode()
-                                onDownloadClick(source)
-                            },
-                            onCopyMagnet = {
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                clipboard.setPrimaryClip(ClipData.newPlainText("Magnet", source.magnet))
-                                com.example.ymediaplayer.ui.AppToast.show(context, "Magnet Link Copied!")
-                            },
-                            onOpenExternal = {
-                                try {
-                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(source.magnet)).apply {
-                                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                                    }
-                                    context.startActivity(intent)
-                                } catch (e: Exception) {
-                                    com.example.ymediaplayer.ui.AppToast.show(context, "No external torrent client found")
+                                    activePreviewSelection = TorrentPreviewSelection(source = source)
                                 }
                             }
                         )
                     }
                 }
             }
-
-            // ─── CAN'T FIND? BOTTOM DOCKED BAR ─────────────────────────────────────
-            DownloadSitesFooter(
-                resolvingSiteId = resolvingSiteId,
-                downloadSiteNotice = downloadSiteNotice,
-                onSiteClick = { site -> handleDownloadSiteClick(site) }
-            )
+        }
+            }
         }
 
         // Pack Episode Picker Modal
@@ -692,7 +671,11 @@ fun TorrentSourcesBottomSheet(
                     if (hash != null) {
                         TorrentEngine.setSelectedFileIndex(hash, epFile.index)
                     }
-                    onStreamClick(src, selectedAudioLanguageCode())
+                    packSourceForEpisodePicker = null
+                    activePreviewSelection = TorrentPreviewSelection(
+                        source = src,
+                        selectedFileInfo = epFile
+                    )
                 }
             )
         }
@@ -749,11 +732,7 @@ private fun QualityFilterPill(
 private fun TorrentSourceCard(
     source: TorrentSource,
     rank: Int?,
-    onStreamClick: () -> Unit,
-    onPackClick: () -> Unit,
-    onDownloadClick: () -> Unit,
-    onCopyMagnet: () -> Unit,
-    onOpenExternal: () -> Unit
+    onSelectSource: () -> Unit
 ) {
     val c = LocalAppColors.current
     val isPack = TorrentEpisodeParser.isPackSource(source)
@@ -772,18 +751,17 @@ private fun TorrentSourceCard(
     val infoHash = hashMatch?.groupValues?.getOrNull(1)?.let(TorrentEngine::normalizeInfoHash)
     val activeDownload = infoHash?.let { allDownloads[it] }
 
-    val isDownloading = activeDownload != null && (activeDownload.status == TorrentDownloadState.Status.DOWNLOADING || activeDownload.status == TorrentDownloadState.Status.CONNECTING)
-    val isFinished = activeDownload != null && activeDownload.status == TorrentDownloadState.Status.FINISHED
+    val isDownloading = activeDownload != null && !activeDownload.isStream && (activeDownload.status == TorrentDownloadState.Status.DOWNLOADING || activeDownload.status == TorrentDownloadState.Status.CONNECTING)
+    val isFinished = activeDownload != null && !activeDownload.isStream && activeDownload.status == TorrentDownloadState.Status.FINISHED
 
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(c.cardBg)
-            .border(1.dp, if (isDownloading) Color(0xFF00E676).copy(0.4f) else c.glassBorder, RoundedCornerShape(14.dp))
-            .padding(12.dp)
+    Surface(
+        onClick = onSelectSource,
+        shape = RoundedCornerShape(14.dp),
+        color = c.cardBg,
+        border = BorderStroke(1.dp, if (isDownloading) Color(0xFF00E676).copy(0.45f) else c.glassBorder),
+        modifier = Modifier.fillMaxWidth()
     ) {
-        Column {
+        Column(modifier = Modifier.padding(12.dp)) {
             // Header Row: Quality, Size, Seeds on left | Provider Pill on right
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -927,6 +905,19 @@ private fun TorrentSourceCard(
                             .padding(horizontal = 5.dp, vertical = 2.dp)
                     ) {
                         Text(text = rip, color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                // Indonesian
+                if (source.hasIndonesian) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color(0xFFEF5350).copy(alpha = 0.18f))
+                            .border(0.6.dp, Color(0xFFEF5350).copy(alpha = 0.5f), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                    ) {
+                        Text(text = "🇮🇩 INDONESIAN", color = Color(0xFFFF8A80), fontSize = 9.sp, fontWeight = FontWeight.Bold)
                     }
                 }
 
@@ -1102,118 +1093,62 @@ private fun TorrentSourceCard(
 
             Spacer(Modifier.height(10.dp))
 
-            // Action Buttons
+            // Subtle tap prompt row (Stream & Download live inside the source preview screen)
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(c.glassBgNested)
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                // Stream / Choose Episode Button
-                if (isPack) {
-                    Button(
-                        onClick = onPackClick,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFFFF6B00).copy(alpha = 0.18f),
-                            contentColor = Color(0xFFFF9E00)
-                        ),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFF6B00).copy(0.45f)),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(38.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
-                    ) {
-                        Icon(Icons.Rounded.VideoLibrary, contentDescription = "Episodes", modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = "Choose Episode",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                } else {
-                    Button(
-                        onClick = onStreamClick,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = c.accentBlue.copy(alpha = 0.15f),
-                            contentColor = c.accentBlue
-                        ),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, c.accentBlue.copy(0.4f)),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(38.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Stream", modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(3.dp))
-                        Text(
-                            text = "Stream Now",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                // Download Button
-                Button(
-                    onClick = onDownloadClick,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isFinished) c.accentBlue else Color(0xFF00C853),
-                        contentColor = Color.White
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(38.dp),
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Icon(
-                        if (isFinished) Icons.Rounded.CheckCircle else Icons.Rounded.Download,
-                        contentDescription = "Download",
-                        modifier = Modifier.size(16.dp)
+                        imageVector = when {
+                            isFinished -> Icons.Rounded.CheckCircle
+                            isDownloading -> Icons.Rounded.Download
+                            isPack -> Icons.Rounded.VideoLibrary
+                            else -> Icons.Rounded.PhotoLibrary
+                        },
+                        contentDescription = null,
+                        tint = when {
+                            isFinished -> Color(0xFF00E676)
+                            isDownloading -> Color(0xFF00E676)
+                            isPack -> Color(0xFFFF9E00)
+                            else -> c.accentBlue
+                        },
+                        modifier = Modifier.size(14.dp)
                     )
-                    Spacer(Modifier.width(3.dp))
                     Text(
                         text = when {
-                            isFinished -> "Downloaded"
-                            isDownloading -> "${activeDownload.progressPercent}%"
-                            else -> "Download"
+                            isFinished -> "Downloaded • Tap to preview screenshots or play"
+                            isDownloading -> "Downloading ${activeDownload.progressPercent}% • Tap for screenshots & options"
+                            isPack -> "Season Pack • Tap to choose episode"
+                            else -> "Tap to view 4 screenshots, stream or download"
                         },
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
+                        color = when {
+                            isFinished || isDownloading -> Color(0xFF00E676)
+                            isPack -> Color(0xFFFF9E00)
+                            else -> c.textSecondary
+                        },
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
-                        softWrap = false,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                // Copy Magnet
-                IconButton(
-                    onClick = onCopyMagnet,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(c.glassBg)
-                ) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy Magnet", tint = c.textSecondary, modifier = Modifier.size(16.dp))
-                }
-
-                // Open External Client
-                IconButton(
-                    onClick = onOpenExternal,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(c.glassBg)
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "External Client", tint = c.textSecondary, modifier = Modifier.size(16.dp))
-                }
+                Icon(
+                    Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = "Open",
+                    tint = c.textSecondary,
+                    modifier = Modifier.size(17.dp)
+                )
             }
         }
     }
@@ -1280,23 +1215,14 @@ private fun TorrentSourceSkeletonCard() {
                     .clip(RoundedCornerShape(4.dp))
                     .background(c.textSecondary.copy(alpha = 0.3f))
             )
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(34.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(c.accentBlue.copy(alpha = 0.25f))
-                )
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(34.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(c.textSecondary.copy(alpha = 0.2f))
-                )
-            }
+            Spacer(Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(28.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(c.textSecondary.copy(alpha = 0.16f))
+            )
         }
     }
 }
@@ -1435,7 +1361,7 @@ private fun PackEpisodePickerBottomSheet(
 
     DisposableEffect(hash) {
         onDispose {
-            if (hash.isNotBlank() && !selectionHandoff.get()) {
+            if (hash.isNotBlank() && !selectionHandoff.get() && TorrentEngine.isStreamTorrent(hash)) {
                 TorrentEngine.cleanupStream(context, hash)
             }
         }
@@ -1447,7 +1373,7 @@ private fun PackEpisodePickerBottomSheet(
             return@LaunchedEffect
         }
 
-        val startedHash = TorrentEngine.startStream(context, source, item.displayNameWithEpisode)
+        val startedHash = TorrentEngine.startPreview(context, source, item.displayNameWithEpisode)
         if (startedHash == null) {
             metadataTimedOut = true
             return@LaunchedEffect
@@ -1512,7 +1438,7 @@ private fun PackEpisodePickerBottomSheet(
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "Choose Episode to Stream",
+                        text = "Choose Episode to Preview",
                         color = Color.White,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.ExtraBold
@@ -1668,12 +1594,12 @@ private fun PackEpisodePickerBottomSheet(
                                     modifier = Modifier.height(32.dp)
                                 ) {
                                     Icon(
-                                        Icons.Rounded.PlayArrow,
+                                        Icons.Rounded.PhotoLibrary,
                                         contentDescription = null,
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Stream", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    Text("Preview", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }

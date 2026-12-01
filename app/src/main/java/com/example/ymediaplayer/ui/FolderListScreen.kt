@@ -515,7 +515,7 @@ fun FolderListScreen(
     }
 
     // Load data off main thread
-    LaunchedEffect(refreshTrigger) {
+    LaunchedEffect(refreshTrigger, hasVideoPermission) {
         if (allFolders.isEmpty()) {
             val diskCached = repository.getCachedFolders()
             if (!diskCached.isNullOrEmpty()) {
@@ -594,19 +594,23 @@ fun FolderListScreen(
             computeHomeVideoShelves(initialUniqueVideos, appPreferences)
         } else emptyList<VideoItem>() to emptyList()
     }
-    var displayFolders by remember {
-        mutableStateOf(
-            if (cachedInitialFolders.isNotEmpty()) {
-                computeDisplayVideoFolders(
-                    allFolders = cachedInitialFolders,
-                    searchQuery = searchQuery,
-                    sortOrder = sortOrder,
-                    activeChip = activeChip,
-                    favorites = favorites,
-                    pinnedIds = appPreferences.getPinnedFolders()
-                )
-            } else emptyList()
-        )
+    val progressVersion = appPreferences.lastProgressUpdate.longValue
+    val pinnedFolderIds = remember(progressVersion) {
+        appPreferences.getPinnedFolders()
+    }
+    val displayFolders = remember(allFolders, searchQuery, sortOrder, activeChip, favorites, pinnedFolderIds) {
+        if (allFolders.isEmpty()) {
+            emptyList()
+        } else {
+            computeDisplayVideoFolders(
+                allFolders = allFolders,
+                searchQuery = searchQuery,
+                sortOrder = sortOrder,
+                activeChip = activeChip,
+                favorites = favorites,
+                pinnedIds = pinnedFolderIds
+            )
+        }
     }
     var allUniqueVideos by remember { mutableStateOf(initialUniqueVideos) }
 
@@ -617,42 +621,30 @@ fun FolderListScreen(
         }.sortFoldersWithOrder(sortOrder)
     }
 
-    val progressVersion = appPreferences.lastProgressUpdate.longValue
-
     var recentlyAddedVideos by remember { mutableStateOf(initialShelves.first) }
     var continueWatchingVideos by remember { mutableStateOf(initialShelves.second) }
     var lastComputedShelfSig by remember {
         mutableStateOf<List<Any?>?>(
             if (cachedInitialFolders.isNotEmpty()) {
-                listOf(cachedInitialFolders, searchQuery, sortOrder, activeChip, favorites, progressVersion, refreshTrigger)
+                listOf(cachedInitialFolders, progressVersion, refreshTrigger)
             } else null
         )
     }
 
-    LaunchedEffect(allFolders, searchQuery, sortOrder, activeChip, favorites, progressVersion, refreshTrigger) {
-        val sig = listOf(allFolders, searchQuery, sortOrder, activeChip, favorites, progressVersion, refreshTrigger)
+    LaunchedEffect(allFolders, progressVersion, refreshTrigger) {
+        val sig = listOf(allFolders, progressVersion, refreshTrigger)
         if (sig == lastComputedShelfSig) return@LaunchedEffect
-        lastComputedShelfSig = sig
         withContext(Dispatchers.Default) {
-            val pinnedIds = appPreferences.getPinnedFolders()
-            val processed = computeDisplayVideoFolders(
-                allFolders = allFolders,
-                searchQuery = searchQuery,
-                sortOrder = sortOrder,
-                activeChip = activeChip,
-                favorites = favorites,
-                pinnedIds = pinnedIds
-            )
             val unique = allFolders.flatMap { it.videos }.distinctBy { it.uri.toString() }
             val (recent, cw) = computeHomeVideoShelves(unique, appPreferences)
             withContext(Dispatchers.Main) {
-                displayFolders = processed
                 allUniqueVideos = unique
                 recentlyAddedVideos = recent
                 continueWatchingVideos = cw
                 if (allFolders.isNotEmpty()) {
                     HomeVideoScrollMemory.cachedFoldersSnapshot = allFolders
                 }
+                lastComputedShelfSig = sig
             }
         }
     }
@@ -826,7 +818,11 @@ fun FolderListScreen(
                             onShareSelected = {
                                 val uris = displayFolders.flatMap { it.videos }.filter { selectedVideoIds.contains(it.id) }.map { it.uri }
                                 val intent = fileManager.buildShareMultipleIntent(uris)
-                                context.startActivity(android.content.Intent.createChooser(intent, "Share videos"))
+                                try {
+                                    context.startActivity(android.content.Intent.createChooser(intent, "Share videos"))
+                                } catch (_: Exception) {
+                                    AppToast.show(context, "No app found to share")
+                                }
                                 selectedVideoIds = emptySet()
                             },
                             onSelectAll = {
@@ -1272,7 +1268,11 @@ fun FolderListScreen(
                                             putExtra(com.example.ymediaplayer.ui.VideoPlayerActivity.EXTRA_POSTER_URL, movie.posterUrl)
                                         }
                                     }
-                                    context.startActivity(movieIntent)
+                                    try {
+                                        context.startActivity(movieIntent)
+                                    } catch (_: Exception) {
+                                        AppToast.show(context, "Could not open player")
+                                    }
                                 },
                                 onStreamSource = { item, source, requestedAudioLanguage ->
                                     val displayTitle = item.displayNameWithEpisode
@@ -1308,7 +1308,11 @@ fun FolderListScreen(
                                             putExtra(com.example.ymediaplayer.ui.VideoPlayerActivity.EXTRA_CINEMA_IS_SERIES, item.isSeries)
                                             putExtra(com.example.ymediaplayer.ui.VideoPlayerActivity.EXTRA_PREFERRED_AUDIO_LANGUAGE, requestedAudioLanguage ?: "")
                                         }
-                                        context.startActivity(streamIntent)
+                                        try {
+                                            context.startActivity(streamIntent)
+                                        } catch (_: Exception) {
+                                            AppToast.show(context, "Could not open player")
+                                        }
                                     } else {
                                         AppToast.show(context, "Failed to start streaming")
                                     }
@@ -1436,9 +1440,6 @@ fun FolderListScreen(
                     val flatVideos = remember(displayFolders) {
                         displayFolders.filter { it.id != "recently_added" }.flatMap { it.videos }.distinctBy { it.id }
                     }
-                    val pinnedFolderIds = remember(progressVersion) {
-                        appPreferences.getPinnedFolders()
-                    }
                     val chunkedFlatGrid2 = remember(flatVideos, adaptive.videoGrid2Columns) {
                         flatVideos.chunked(adaptive.videoGrid2Columns)
                     }
@@ -1553,7 +1554,7 @@ fun FolderListScreen(
                                         Text("VIDEOS (${searchMatchingVideos.size})", color = c.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                     }
                                 }
-                                items(searchMatchingVideos, key = { "search_vid_${it.id}" }, contentType = { "search_video" }) { video ->
+                                itemsIndexed(searchMatchingVideos, key = { idx, it -> "search_vid_${idx}_${it.id}" }, contentType = { _, _ -> "search_video" }) { _, video ->
                                     VideoDetailedListItem(
                                         video = video,
                                         isFavorite = favorites.contains(video.uri.toString()),
@@ -1609,7 +1610,7 @@ fun FolderListScreen(
                         }
                         when (currentMediaViewType) {
                             MediaViewType.DETAILED_LIST -> {
-                                itemsIndexed(flatVideos, key = { _, v -> "flat_det_${v.id}" }, contentType = { _, _ -> "flat_det" }) { _, video ->
+                                itemsIndexed(flatVideos, key = { idx, v -> "flat_det_${idx}_${v.id}" }, contentType = { _, _ -> "flat_det" }) { _, video ->
                                     SwipeableVideoRow(
                                         video = video,
                                         isFavorite = favorites.contains(video.uri.toString()),
@@ -1628,7 +1629,11 @@ fun FolderListScreen(
                                         onDelete = { requestVideoDeletion(listOf(video)) },
                                         onShare = {
                                             val intent = fileManager.buildShareIntent(video.uri)
-                                            context.startActivity(android.content.Intent.createChooser(intent, "Share video"))
+                                            try {
+                                                context.startActivity(android.content.Intent.createChooser(intent, "Share video"))
+                                            } catch (_: Exception) {
+                                                AppToast.show(context, "No app found to share")
+                                            }
                                         },
                                         onSelectToggle = {
                                             selectedVideoIds = if (selectedVideoIds.contains(video.id))
@@ -1638,7 +1643,7 @@ fun FolderListScreen(
                                 }
                             }
                             MediaViewType.COMPACT_LIST -> {
-                                itemsIndexed(flatVideos, key = { _, v -> "flat_cmp_${v.id}" }, contentType = { _, _ -> "flat_cmp" }) { _, video ->
+                                itemsIndexed(flatVideos, key = { idx, v -> "flat_cmp_${idx}_${v.id}" }, contentType = { _, _ -> "flat_cmp" }) { _, video ->
                                     VideoCompactListItem(
                                         video = video,
                                         isFavorite = favorites.contains(video.uri.toString()),
@@ -1663,7 +1668,7 @@ fun FolderListScreen(
                                 }
                             }
                             MediaViewType.LARGE_CARD -> {
-                                itemsIndexed(flatVideos, key = { _, v -> "flat_lrg_${v.id}" }, contentType = { _, _ -> "flat_lrg" }) { _, video ->
+                                itemsIndexed(flatVideos, key = { idx, v -> "flat_lrg_${idx}_${v.id}" }, contentType = { _, _ -> "flat_lrg" }) { _, video ->
                                     VideoLargeCard(
                                         video = video,
                                         isFavorite = favorites.contains(video.uri.toString()),
@@ -1689,7 +1694,7 @@ fun FolderListScreen(
                             }
                             MediaViewType.GRID_2 -> {
                                 val g2Cols = adaptive.videoGrid2Columns
-                                itemsIndexed(chunkedFlatGrid2, key = { _, pair -> "flat_g2_${pair.first().id}" }, contentType = { _, _ -> "flat_g2" }) { _, rowVideos ->
+                                itemsIndexed(chunkedFlatGrid2, key = { idx, pair -> "flat_g2_${idx}_${pair.first().id}" }, contentType = { _, _ -> "flat_g2" }) { _, rowVideos ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth().padding(horizontal = adaptive.horizontalGutter, vertical = 5.dp),
                                         horizontalArrangement = Arrangement.spacedBy(if (adaptive.isCompactNarrow) 8.dp else 10.dp)
@@ -1727,7 +1732,7 @@ fun FolderListScreen(
                             }
                             MediaViewType.GRID_3 -> {
                                 val g3Cols = adaptive.videoGrid3Columns
-                                itemsIndexed(chunkedFlatGrid3, key = { _, trio -> "flat_g3_${trio.first().id}" }, contentType = { _, _ -> "flat_g3" }) { _, rowVideos ->
+                                itemsIndexed(chunkedFlatGrid3, key = { idx, trio -> "flat_g3_${idx}_${trio.first().id}" }, contentType = { _, _ -> "flat_g3" }) { _, rowVideos ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth().padding(horizontal = adaptive.horizontalGutter, vertical = 4.dp),
                                         horizontalArrangement = Arrangement.spacedBy(if (adaptive.isCompactNarrow) 6.dp else 8.dp)
@@ -1804,7 +1809,7 @@ fun FolderListScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     modifier = Modifier.padding(bottom = 6.dp)
                                 ) {
-                                    items(recentlyAddedVideos, key = { "recent_${it.id}" }) { video ->
+                                    itemsIndexed(recentlyAddedVideos, key = { idx, it -> "recent_${idx}_${it.id}" }) { _, video ->
                                         RecentlyAddedVideoCard(
                                             video = video,
                                             appPreferences = appPreferences,
@@ -2213,7 +2218,11 @@ fun FolderListScreen(
                     VideoActionItem(Icons.Rounded.DriveFileRenameOutline, "Rename", c.textPrimary) { renameVideoTarget = video; videoActionTarget = null }
                     VideoActionItem(Icons.Rounded.Share, "Share", c.textPrimary) {
                         val intent = fileManager.buildShareIntent(video.uri)
-                        context.startActivity(android.content.Intent.createChooser(intent, "Share video"))
+                        try {
+                            context.startActivity(android.content.Intent.createChooser(intent, "Share video"))
+                        } catch (_: Exception) {
+                            AppToast.show(context, "No app found to share")
+                        }
                         videoActionTarget = null
                     }
                     VideoActionItem(Icons.Rounded.Info, "Video Info", c.textPrimary) { videoInfoTarget = video; videoActionTarget = null }
@@ -2265,7 +2274,11 @@ fun FolderListScreen(
                     VideoActionItem(Icons.Rounded.Share, "Share All Videos", c.textPrimary) {
                         val uris = folder.videos.map { it.uri }
                         val intent = fileManager.buildShareMultipleIntent(uris)
-                        context.startActivity(android.content.Intent.createChooser(intent, "Share folder"))
+                        try {
+                            context.startActivity(android.content.Intent.createChooser(intent, "Share folder"))
+                        } catch (_: Exception) {
+                            AppToast.show(context, "No app found to share")
+                        }
                         folderActionTarget = null
                     }
                     if (folder.id != "last_played" && folder.id != "all_videos") {
@@ -2277,7 +2290,9 @@ fun FolderListScreen(
 
         // Rename Dialog
         renameVideoTarget?.let { video ->
-            val fileName = if (video.uri.scheme == "file") java.io.File(requireNotNull(video.uri.path)).name else video.title
+            val fileName = if (video.uri.scheme == "file") {
+                video.uri.path?.takeIf { it.isNotBlank() }?.let { java.io.File(it).name } ?: video.title
+            } else video.title
             var newName by remember { mutableStateOf(fileName.substringBeforeLast(".", fileName)) }
             val ext = fileName.substringAfterLast(".", "")
             AlertDialog(
@@ -2390,8 +2405,8 @@ fun FolderListScreen(
                                         appendLine("Added: ${fileManager.formatDate(info.dateAdded)}")
                                         if (info.path.isNotEmpty()) appendLine("Path: ${info.path}")
                                     }
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    clipboard.setPrimaryClip(ClipData.newPlainText("Video Details", allDetails))
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    clipboard?.setPrimaryClip(ClipData.newPlainText("Video Details", allDetails))
                                     AppToast.show(context, "Video details copied")
                                 },
                                 modifier = Modifier.size(36.dp)
@@ -2412,8 +2427,8 @@ fun FolderListScreen(
                                 value = info.path,
                                 c = c,
                                 onCopy = {
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    clipboard.setPrimaryClip(ClipData.newPlainText("File Location", info.path))
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    clipboard?.setPrimaryClip(ClipData.newPlainText("File Location", info.path))
                                     AppToast.show(context, "Location copied")
                                 }
                             )
@@ -2451,7 +2466,11 @@ fun FolderListScreen(
                             putExtra(com.example.ymediaplayer.ui.VideoPlayerActivity.EXTRA_TORRENT_HASH, activeDl.id)
                             putExtra(com.example.ymediaplayer.ui.VideoPlayerActivity.EXTRA_IS_STREAMING, false)
                         }
-                        context.startActivity(streamIntent)
+                        try {
+                            context.startActivity(streamIntent)
+                        } catch (_: Exception) {
+                            AppToast.show(context, "Could not open player")
+                        }
                     } else {
                         val fileTitle = java.io.File(videoPath).nameWithoutExtension
                         com.example.ymediaplayer.service.MusicService.pauseMusic()
@@ -2463,7 +2482,11 @@ fun FolderListScreen(
                             putExtra(com.example.ymediaplayer.ui.VideoPlayerActivity.EXTRA_VIDEO_TITLE, fileTitle)
                             putExtra(com.example.ymediaplayer.ui.VideoPlayerActivity.EXTRA_IS_STREAMING, false)
                         }
-                        context.startActivity(playIntent)
+                        try {
+                            context.startActivity(playIntent)
+                        } catch (_: Exception) {
+                            AppToast.show(context, "Could not open player")
+                        }
                     }
                 }
             )

@@ -59,7 +59,11 @@ class TorrentDownloadService : Service() {
         }
     }
 
-    private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private val serviceScope = CoroutineScope(
+        Dispatchers.Main + SupervisorJob() + CoroutineExceptionHandler { _, throwable ->
+            android.util.Log.e("TorrentDownloadService", "Service coroutine failure", throwable)
+        }
+    )
     private var tickerJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private val notifiedFinishedHashes = mutableSetOf<String>()
@@ -131,42 +135,48 @@ class TorrentDownloadService : Service() {
         tickerJob = serviceScope.launch {
             while (isActive) {
                 delay(1000)
-                withContext(Dispatchers.IO) {
-                    val prefs = com.example.ymediaplayer.data.AppPreferences(this@TorrentDownloadService)
-                    if (prefs.isWifiOnlyDownloadEnabled() && !TorrentEngine.isConnectedToWifi(this@TorrentDownloadService)) {
-                        TorrentEngine.downloads.value.values.filter { it.isActiveDownload }.forEach { TorrentEngine.pause(it.id) }
+                try {
+                    withContext(Dispatchers.IO) {
+                        val prefs = com.example.ymediaplayer.data.AppPreferences(this@TorrentDownloadService)
+                        if (prefs.isWifiOnlyDownloadEnabled() && !TorrentEngine.isConnectedToWifi(this@TorrentDownloadService)) {
+                            TorrentEngine.downloads.value.values.filter { it.isActiveDownload }.forEach { TorrentEngine.pause(it.id) }
+                        }
+                        TorrentEngine.updateProgressTicks()
                     }
-                    TorrentEngine.updateProgressTicks()
-                }
-                val activeList = TorrentEngine.downloads.value.values.filter { !it.isStream }.toList()
+                    val activeList = TorrentEngine.downloads.value.values.filter { !it.isStream }.toList()
 
-                // Check for any newly finished downloads and notify immediately
-                for (d in activeList) {
-                    if (d.status == TorrentDownloadState.Status.FINISHED && !notifiedFinishedHashes.contains(d.id)) {
-                        notifiedFinishedHashes.add(d.id)
-                        val path = d.savePath ?: TorrentEngine.getFilePath(this@TorrentDownloadService, d.id)
-                        if (path != null) {
-                            MediaScannerConnection.scanFile(this@TorrentDownloadService, arrayOf(path), null) { _, _ -> }
-                            showCompletedNotification(d.title, path)
-                            com.example.ymediaplayer.data.VideoRepository.invalidateCache()
+                    // Check for any newly finished downloads and notify immediately
+                    for (d in activeList) {
+                        if (d.status == TorrentDownloadState.Status.FINISHED && !notifiedFinishedHashes.contains(d.id)) {
+                            notifiedFinishedHashes.add(d.id)
+                            val path = d.savePath ?: TorrentEngine.getFilePath(this@TorrentDownloadService, d.id)
+                            if (path != null) {
+                                MediaScannerConnection.scanFile(this@TorrentDownloadService, arrayOf(path), null) { _, _ -> }
+                                showCompletedNotification(d.title, path)
+                                com.example.ymediaplayer.data.VideoRepository.invalidateCache()
+                            }
                         }
                     }
-                }
 
-                val downloading = selectDownloadForNotification(activeList)
+                    val downloading = selectDownloadForNotification(activeList)
 
-                if (downloading != null) {
-                    val notification = buildProgressNotification(downloading)
-                    val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                    manager.notify(NOTIFICATION_ID, notification)
-                }
-                if (activeList.none { it.isActiveDownload }) {
-                    releaseWakeLock()
-                    // Keep a paused notification with a working Resume action,
-                    // but release the foreground-service budget and CPU lock.
-                    stopForeground(if (downloading != null) STOP_FOREGROUND_DETACH else STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                    break
+                    if (downloading != null) {
+                        val notification = buildProgressNotification(downloading)
+                        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                        manager?.notify(NOTIFICATION_ID, notification)
+                    }
+                    if (activeList.none { it.isActiveDownload }) {
+                        releaseWakeLock()
+                        // Keep a paused notification with a working Resume action,
+                        // but release the foreground-service budget and CPU lock.
+                        stopForeground(if (downloading != null) STOP_FOREGROUND_DETACH else STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                        break
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    android.util.Log.e("TorrentDownloadService", "Ticker tick failed", t)
                 }
             }
         }
@@ -186,7 +196,7 @@ class TorrentDownloadService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("🍿 MYCinema: $title")
             .setContentText("Connecting to peers & starting download...")
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notif_app)
             .setContentIntent(pendingIntent)
             .setProgress(100, 0, true)
             .setOngoing(true)
@@ -246,7 +256,7 @@ class TorrentDownloadService : Service() {
             .setContentText(shortContent)
             .setSubText(subText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notif_app)
             .setContentIntent(pendingIntent)
             .setProgress(100, download.progressPercent, false)
             .setOngoing(!isPaused)
@@ -280,7 +290,7 @@ class TorrentDownloadService : Service() {
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("🍿 Download Complete!")
             .setContentText("\"$title\" is ready for offline playback")
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notif_app)
             .setContentIntent(playPending)
             .setAutoCancel(true)
             .addAction(android.R.drawable.ic_media_play, "Play Movie", playPending)

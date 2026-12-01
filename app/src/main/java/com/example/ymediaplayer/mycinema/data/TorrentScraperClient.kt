@@ -58,6 +58,9 @@ class TorrentScraperClient {
         private val KOREAN_REGEX = Pattern.compile(
             "(?i)(\\b|[\\[(])(korean|kor[._ -]?(dub|sub|audio|5\\.1)?|한국어|한국|조선말)(\\b|[])])|🇰🇷"
         )
+        internal val INDONESIAN_REGEX = Pattern.compile(
+            "(?i)(?:\\b|[\\[(])(indonesian|bahasa(?:[._ -]+indonesia)?|sub[._ -]?indo|indo(?:[._ -]?(?:dub|sub|audio|5\\.1|ddp|ac3))?|ind[._ -]+(?:sub|dub|audio))(?:\\b|[])])|\\[id]|🇮🇩"
+        )
         private val HEVC_REGEX = Pattern.compile("(?i)\\b(hevc|x265|h\\.?265|10bit)\\b")
         private val QUALITY_REGEX = Pattern.compile("(?i)\\b(2160p|4k|1080p|720p|480p)\\b")
         private val SEEDS_REGEX = Pattern.compile("(?:👤|Seeders:|Seeds:)\\s*([0-9]+)", Pattern.CASE_INSENSITIVE)
@@ -90,6 +93,7 @@ class TorrentScraperClient {
             val scrapers = listOf<suspend () -> List<TorrentSource>>(
                 { fetchTorrentioSources(imdbId, fallbackTitle, isSeries, isHindiSpecific = false, season = season, episode = episode) },
                 { fetchTorrentioSources(imdbId, fallbackTitle, isSeries, isHindiSpecific = true, season = season, episode = episode) },
+                { withTimeoutOrNull(3500L) { fetchTorrentioSources(imdbId, fallbackTitle, isSeries, isHindiSpecific = false, isIndonesianSpecific = true, season = season, episode = episode) } ?: emptyList() },
                 { if (!isSeries) fetchYtsSources(imdbId, fallbackTitle) else emptyList() },
                 { withTimeoutOrNull(3500L) { fetchMediaFusionSources(imdbId, fallbackTitle, isSeries, season = season, episode = episode) } ?: emptyList() },
                 { if (isSeries) withTimeoutOrNull(3500L) { fetchEztvSources(imdbId, season = season, episode = episode) } ?: emptyList() else emptyList() }
@@ -160,6 +164,11 @@ class TorrentScraperClient {
             async { fetchTorrentioSources(imdbId, fallbackTitle, isSeries, isHindiSpecific = true, season = season, episode = episode) },
             async {
                 withTimeoutOrNull(3500L) {
+                    fetchTorrentioSources(imdbId, fallbackTitle, isSeries, isHindiSpecific = false, isIndonesianSpecific = true, season = season, episode = episode)
+                } ?: emptyList()
+            },
+            async {
+                withTimeoutOrNull(3500L) {
                     fetchMediaFusionSources(imdbId, fallbackTitle, isSeries, season = season, episode = episode)
                 } ?: emptyList()
             },
@@ -215,6 +224,7 @@ class TorrentScraperClient {
         fallbackTitle: String,
         isSeries: Boolean,
         isHindiSpecific: Boolean,
+        isIndonesianSpecific: Boolean = false,
         season: Int? = null,
         episode: Int? = null
     ): List<TorrentSource> = withContext(Dispatchers.IO) {
@@ -223,10 +233,10 @@ class TorrentScraperClient {
             val targetS = season ?: 1
             val targetE = episode ?: 1
             val idParam = if (isSeries && !imdbId.contains(":")) "$imdbId:$targetS:$targetE" else imdbId
-            val baseUrl = if (isHindiSpecific) {
-                "https://torrentio.strem.fun/sort=seeders|language=hindi/stream/$endpoint/$idParam.json"
-            } else {
-                "https://torrentio.strem.fun/sort=seeders|qualityfilter=cam,screener/stream/$endpoint/$idParam.json"
+            val baseUrl = when {
+                isHindiSpecific -> "https://torrentio.strem.fun/sort=seeders|language=hindi/stream/$endpoint/$idParam.json"
+                isIndonesianSpecific -> "https://torrentio.strem.fun/sort=seeders|language=indonesian/stream/$endpoint/$idParam.json"
+                else -> "https://torrentio.strem.fun/sort=seeders|qualityfilter=cam,screener/stream/$endpoint/$idParam.json"
             }
 
             val request = Request.Builder().url(baseUrl).build()
@@ -238,7 +248,11 @@ class TorrentScraperClient {
                 parseStreams(
                     streams = streams,
                     fallbackTitle = fallbackTitle,
-                    provider = if (isHindiSpecific) "Torrentio Hindi" else "Torrentio",
+                    provider = when {
+                        isHindiSpecific -> "Torrentio Hindi"
+                        isIndonesianSpecific -> "Torrentio Indo"
+                        else -> "Torrentio"
+                    },
                     forceHindi = isHindiSpecific,
                     requestedSeason = if (isSeries) season else null,
                     requestedEpisode = if (isSeries) episode else null
@@ -246,7 +260,12 @@ class TorrentScraperClient {
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            android.util.Log.w("TorrentScraper", "Torrentio (${if (isHindiSpecific) "Hindi" else "Main"}) failed: ${e.message}")
+            val tag = when {
+                isHindiSpecific -> "Hindi"
+                isIndonesianSpecific -> "Indonesian"
+                else -> "Main"
+            }
+            android.util.Log.w("TorrentScraper", "Torrentio ($tag) failed: ${e.message}")
             emptyList()
         }
     }
@@ -346,6 +365,7 @@ class TorrentScraperClient {
             val isMalayalam = MALAYALAM_REGEX.matcher(fullText).find()
             val isEnglish = ENGLISH_REGEX.matcher(fullText).find() || provider == "YTS" || provider == "EZTV"
             val isKorean = KOREAN_REGEX.matcher(fullText).find()
+            val isIndonesian = INDONESIAN_REGEX.matcher(fullText).find()
             val isHevc = HEVC_REGEX.matcher(fullText).find()
             val magnet = buildMagnet(infoHash, cleanTitle)
 
@@ -366,6 +386,7 @@ class TorrentScraperClient {
                 isMalayalam = isMalayalam,
                 isEnglish = isEnglish,
                 isKorean = isKorean,
+                isIndonesian = isIndonesian,
                 isHevc = isHevc,
                 parsedSeason = parsedInfo.primarySeason,
                 parsedEpisode = parsedInfo.primaryEpisode,
@@ -423,6 +444,7 @@ class TorrentScraperClient {
                         val isBengali = BENGALI_REGEX.matcher(movieTitle).find()
                         val isMalayalam = MALAYALAM_REGEX.matcher(movieTitle).find()
                         val isKorean = KOREAN_REGEX.matcher(movieTitle).find()
+                        val isIndonesian = INDONESIAN_REGEX.matcher(movieTitle).find()
                         val magnet = buildMagnet(hash, movieTitle)
 
                         list.add(
@@ -443,6 +465,7 @@ class TorrentScraperClient {
                                 isMalayalam = isMalayalam,
                                 isEnglish = true,
                                 isKorean = isKorean,
+                                isIndonesian = isIndonesian,
                                 isHevc = isHevc
                             )
                         )
@@ -500,6 +523,7 @@ class TorrentScraperClient {
                             val isBengali = BENGALI_REGEX.matcher(rawTitle).find()
                             val isMalayalam = MALAYALAM_REGEX.matcher(rawTitle).find()
                             val isKorean = KOREAN_REGEX.matcher(rawTitle).find()
+                            val isIndonesian = INDONESIAN_REGEX.matcher(rawTitle).find()
                             val isHevc = HEVC_REGEX.matcher(rawTitle).find()
 
                             val source = TorrentSource(
@@ -520,6 +544,7 @@ class TorrentScraperClient {
                                 isMalayalam = isMalayalam,
                                 isEnglish = true,
                                 isKorean = isKorean,
+                                isIndonesian = isIndonesian,
                                 isHevc = isHevc,
                                 parsedSeason = parsedInfo.primarySeason,
                                 parsedEpisode = parsedInfo.primaryEpisode,

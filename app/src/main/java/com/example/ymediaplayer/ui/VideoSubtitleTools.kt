@@ -140,7 +140,13 @@ internal fun VideoSubtitleTools(state: VideoSubtitleState, view: PlayerView, des
                     Text("Subtitle tools", style = MaterialTheme.typography.titleLarge)
                     Text("Import an SRT or WebVTT file to adjust timing and search dialogue.", style = MaterialTheme.typography.bodySmall)
                     Row {
-                        TextButton(onClick = { import.launch(arrayOf("*/*")) }) { Text("Import subtitles") }
+                        TextButton(onClick = {
+                            try {
+                                import.launch(arrayOf("*/*"))
+                            } catch (_: Exception) {
+                                AppToast.show(context, "No file picker available")
+                            }
+                        }) { Text("Import subtitles") }
                         if (state.uri != null) TextButton(onClick = { state.useEmbedded() }) { Text("Use embedded") }
                     }
                     if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())

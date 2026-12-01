@@ -203,8 +203,9 @@ private fun CircularSpectrumVisualTheme(
             )
 
             // Map 48 log-spectrum bins across 96 bars (symmetrical bass-to-treble flanks with slight right harmonic offset)
+            if (spec.isEmpty()) return@Canvas
             val halfBars = RADIAL_BAR_COUNT / 2
-            val specLen = spec.size.coerceAtLeast(1)
+            val specLen = spec.size
             for (k in 0 until halfBars) {
                 val t = k.toFloat() / (halfBars - 1).coerceAtLeast(1)
                 val fPos = t * (specLen - 1)

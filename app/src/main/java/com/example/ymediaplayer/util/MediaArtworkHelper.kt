@@ -49,9 +49,20 @@ object MediaArtworkHelper {
         return BitmapFactory.decodeFile(path, opts)
     }
 
+    private const val MAX_ARTWORK_STREAM_BYTES = 10 * 1024 * 1024
+
     private fun decodeSampledStream(stream: java.io.InputStream, maxDim: Int = MAX_ARTWORK_DIMENSION): Bitmap? {
-        val bytes = stream.readBytes()
-        return decodeSampledBytes(bytes, maxDim)
+        val baos = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = stream.read(buf)
+            if (read <= 0) break
+            total += read
+            if (total > MAX_ARTWORK_STREAM_BYTES) return null
+            baos.write(buf, 0, read)
+        }
+        return decodeSampledBytes(baos.toByteArray(), maxDim)
     }
 
     /**
@@ -178,13 +189,19 @@ object MediaArtworkHelper {
     }
 
     fun compressToJpegBytes(bitmap: Bitmap): ByteArray {
-        val scaled = if (bitmap.width > MAX_ARTWORK_DIMENSION || bitmap.height > MAX_ARTWORK_DIMENSION) {
-            val ratio = MAX_ARTWORK_DIMENSION.toFloat() / maxOf(bitmap.width, bitmap.height)
-            val w = (bitmap.width * ratio).toInt().coerceAtLeast(1)
-            val h = (bitmap.height * ratio).toInt().coerceAtLeast(1)
-            Bitmap.createScaledBitmap(bitmap, w, h, true)
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return ByteArray(0)
+        val workingBitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bitmap.config == Bitmap.Config.HARDWARE) {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return ByteArray(0)
         } else {
             bitmap
+        }
+        val scaled = if (workingBitmap.width > MAX_ARTWORK_DIMENSION || workingBitmap.height > MAX_ARTWORK_DIMENSION) {
+            val ratio = MAX_ARTWORK_DIMENSION.toFloat() / maxOf(workingBitmap.width, workingBitmap.height)
+            val w = (workingBitmap.width * ratio).toInt().coerceAtLeast(1)
+            val h = (workingBitmap.height * ratio).toInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(workingBitmap, w, h, true)
+        } else {
+            workingBitmap
         }
 
         val baos = ByteArrayOutputStream()

@@ -275,6 +275,7 @@ object AudioFileTagWriter {
         album: String,
         artworkBytes: ByteArray?
     ): Boolean {
+        if (!audioFile.isFile || audioFile.length() > 80L * 1024L * 1024L) return false
         val original = audioFile.readBytes()
         var audioStart = 0
         if (original.size >= 10 &&

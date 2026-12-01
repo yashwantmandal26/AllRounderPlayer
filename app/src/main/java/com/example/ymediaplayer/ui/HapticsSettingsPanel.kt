@@ -34,7 +34,7 @@ internal fun HapticsSettingsPanel(
     val context = LocalContext.current
     val prefs = remember { AppPreferences(context) }
     val colors = LocalAppColors.current
-    val manager = remember { requireNotNull(context.getSystemService(AudioManager::class.java)) }
+    val manager = remember { context.getSystemService(AudioManager::class.java) }
     val activeRoute = rememberHapticRoute(manager)
     var route by rememberSaveable { mutableStateOf(activeRoute) }
     val editing = remember(route, resetVersion) { mutableStateOf(prefs.getVideoHapticTuning(route)) }

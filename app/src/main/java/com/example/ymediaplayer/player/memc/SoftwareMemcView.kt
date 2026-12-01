@@ -180,8 +180,10 @@ class SoftwareMemcView(context: Context) : GLSurfaceView(context) {
             if (width <= 0 || height <= 0) return
             sourceWidth = width
             sourceHeight = height
-            surfaceTexture?.setDefaultBufferSize(width, height)
-            queueEvent { allocateFrameTextures() }
+            queueEvent {
+                surfaceTexture?.setDefaultBufferSize(width, height)
+                allocateFrameTextures()
+            }
         }
 
         fun reallocateForMode() {
@@ -244,6 +246,10 @@ class SoftwareMemcView(context: Context) : GLSurfaceView(context) {
 
         private fun captureDecoderFrame() {
             val texture = surfaceTexture ?: return
+            if (targetWidth <= 0 || targetHeight <= 0 || frameTextures[0] == 0) {
+                allocateFrameTextures()
+                if (targetWidth <= 0 || targetHeight <= 0 || frameTextures[0] == 0) return
+            }
             texture.updateTexImage()
             texture.getTransformMatrix(transform)
             val timestampNs = texture.timestamp

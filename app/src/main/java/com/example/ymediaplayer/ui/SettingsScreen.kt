@@ -440,7 +440,7 @@ fun SettingsScreen(
                         "Background Audio Play" to "Continue playing audio minimized",
                         "Double-Tap Seek Step" to "seconds skip",
                         "Controls Auto-Hide Timeout" to "seconds Never auto-hide",
-                        "Now Playing Screen Style" to "Square Card DJ Disc Full Backdrop artwork"
+                        "Now Playing Screen Style" to "Square Card DJ Disc Pulse Spectrum artwork"
                     ))
 
             val showBasicGestures = (q.isBlank() && currentCat == SettingsCategory.BASIC) ||
@@ -874,7 +874,7 @@ fun SettingsScreen(
                             title = "Now Playing Screen Style",
                             subtitle = when (musicArtworkStyle.uppercase()) {
                                 "VINYL" -> "DJ Disc"
-                                "FULL_ART" -> "Full Backdrop"
+                                "SPECTRUM" -> "Pulse Spectrum"
                                 else -> "Square Card"
                             },
                             icon = Icons.Rounded.Album,
@@ -2220,10 +2220,10 @@ fun SettingsScreen(
                 options = listOf(
                     "CARD" to "Square Card",
                     "VINYL" to "DJ Disc",
-                    "FULL_ART" to "Full Backdrop",
+                    "SPECTRUM" to "Pulse Spectrum",
                 ),
                 selectedKey = when (musicArtworkStyle.uppercase()) {
-                    "VINYL", "FULL_ART" -> musicArtworkStyle.uppercase()
+                    "VINYL", "SPECTRUM" -> musicArtworkStyle.uppercase()
                     else -> "CARD"
                 },
                 onSelect = {

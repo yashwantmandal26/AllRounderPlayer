@@ -100,4 +100,13 @@ class MusicSoundProcessorTest {
         val silence = dsp.output
         while (silence.hasRemaining()) assertEquals(0, silence.short.toInt())
     }
+
+    @Test fun nanStrengthDoesNotThrowDuringQueueInput() {
+        val dsp = processor(MusicProcessingMode.BASS_PUNCH)
+        dsp.strength = Float.NaN
+        val input = pcm(rate = 16000) { t, _ -> 0.25 * sin(2 * PI * 220 * t) }
+        val expectedBytes = input.remaining()
+        dsp.queueInput(input)
+        assertEquals(expectedBytes, dsp.output.remaining())
+    }
 }

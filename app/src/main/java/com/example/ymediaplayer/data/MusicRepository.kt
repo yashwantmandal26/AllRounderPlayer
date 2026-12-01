@@ -141,14 +141,15 @@ class MusicRepository(private val context: Context) {
             null,
             sortOrder
         )?.use { cursor ->
-            val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+            val idColumn = cursor.getColumnIndex(MediaStore.Audio.Media._ID)
+            if (idColumn < 0) return@use
             val titleColumn = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE)
             val displayNameColumn = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
             val artistColumn = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST)
             val albumColumn = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM)
-            val albumIdColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
-            val durationColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
-            val sizeColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
+            val albumIdColumn = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
+            val durationColumn = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
+            val sizeColumn = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
             val pathColumn = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
             val dateAddedColumn = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
             val dateModColumn = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
@@ -169,10 +170,10 @@ class MusicRepository(private val context: Context) {
                     else -> "Unknown Track"
                 }
                 val artist = (if (artistColumn >= 0) cursor.getString(artistColumn) else null)?.takeIf { it != "<unknown>" && it.isNotBlank() } ?: "Unknown Artist"
-                val album = cursor.getString(albumColumn) ?: "Unknown Album"
-                val albumId = cursor.getLong(albumIdColumn)
-                val duration = cursor.getLong(durationColumn)
-                val size = cursor.getLong(sizeColumn)
+                val album = (if (albumColumn >= 0) cursor.getString(albumColumn) else null)?.takeIf { it.isNotBlank() } ?: "Unknown Album"
+                val albumId = if (albumIdColumn >= 0) cursor.getLong(albumIdColumn) else 0L
+                val duration = if (durationColumn >= 0) cursor.getLong(durationColumn) else 0L
+                val size = if (sizeColumn >= 0) cursor.getLong(sizeColumn) else 0L
                 val path = if (pathColumn >= 0) cursor.getString(pathColumn).orEmpty() else ""
                 val dateAddedRaw = if (dateAddedColumn >= 0) cursor.getLong(dateAddedColumn) else 0L
                 val dateModRaw = if (dateModColumn >= 0) cursor.getLong(dateModColumn) else 0L

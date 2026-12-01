@@ -21,6 +21,7 @@ data class TorrentSource(
     val isMalayalam: Boolean = false,
     val isEnglish: Boolean = false,
     val isKorean: Boolean = false,
+    val isIndonesian: Boolean = false,
     val isHevc: Boolean = false,
     val parsedSeason: Int? = null,
     val parsedEpisode: Int? = null,
@@ -59,6 +60,19 @@ data class TorrentSource(
         get() = isKorean ||
             (!title.contains("kdrama", ignoreCase = true) &&
                 (title.contains("korean", ignoreCase = true) || title.contains("kor.", ignoreCase = true) || title.contains("[kor", ignoreCase = true) || title.contains("한국", ignoreCase = true) || title.contains("🇰🇷")))
+
+    val hasIndonesian: Boolean
+        get() = isIndonesian ||
+            title.contains("indonesian", ignoreCase = true) ||
+            title.contains("bahasa", ignoreCase = true) ||
+            title.contains("sub indo", ignoreCase = true) ||
+            title.contains("sub.indo", ignoreCase = true) ||
+            title.contains("sub_indo", ignoreCase = true) ||
+            title.contains("indo.", ignoreCase = true) ||
+            title.contains("[indo", ignoreCase = true) ||
+            title.contains("[id]", ignoreCase = true) ||
+            title.contains("🇮🇩") ||
+            Regex("(?i)\\bindo\\b").containsMatchIn(title)
 
     val normalizedQuality: String
         get() = when {

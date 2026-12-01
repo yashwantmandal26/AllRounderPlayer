@@ -53,7 +53,7 @@ internal fun MusicHapticsControl(
     val fallback by MusicService.isUsingFallbackEngine
     var showTuning by remember { mutableStateOf(false) }
     val manager = remember(context) { context.getSystemService(AudioManager::class.java) }
-    val route = rememberHapticRoute(requireNotNull(manager))
+    val route = rememberHapticRoute(manager)
     val routeLabel = when (route) {
         "bluetooth" -> "Bluetooth earphones"
         "headphones" -> "Wired earphones"

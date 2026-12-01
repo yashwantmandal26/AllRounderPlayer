@@ -847,7 +847,7 @@ fun MusicPlayerFeatureGuide(
 
                     Spacer(Modifier.height(8.dp))
 
-                    Text("Square Card · DJ Disc · Full Backdrop", color = Color.White.copy(0.75f), fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+                    Text("Square Card · DJ Disc · Pulse Spectrum", color = Color.White.copy(0.75f), fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
                 }
             }
 
