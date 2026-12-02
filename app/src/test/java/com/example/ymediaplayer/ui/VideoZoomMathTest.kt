@@ -44,18 +44,47 @@ class VideoZoomMathTest {
     }
 
     @Test
-    fun releaseBelowSnapThresholdResetsToFitZeroPan() {
-        val pinchedDown = VideoZoomMath.ZoomState(scale = 0.88f, panX = 40f, panY = -20f)
-        val settledBelow = VideoZoomMath.settleAfterRelease(pinchedDown, 1080f, 1920f)
-        assertEquals(1.0f, settledBelow.scale, 0.001f)
-        assertEquals(0f, settledBelow.panX, 0.001f)
-        assertEquals(0f, settledBelow.panY, 0.001f)
+    fun releaseNearFitSnapsToFitAndZoomOutStaysCentered() {
+        val nearFitLow = VideoZoomMath.ZoomState(scale = 0.98f, panX = 40f, panY = -20f)
+        val settledLow = VideoZoomMath.settleAfterRelease(nearFitLow, 1080f, 1920f)
+        assertEquals(1.0f, settledLow.scale, 0.001f)
+        assertEquals(0f, settledLow.panX, 0.001f)
+        assertEquals(0f, settledLow.panY, 0.001f)
 
-        val nearFit = VideoZoomMath.ZoomState(scale = 1.03f, panX = 12f, panY = -8f)
-        val settledNear = VideoZoomMath.settleAfterRelease(nearFit, 1080f, 1920f)
-        assertEquals(1.0f, settledNear.scale, 0.001f)
-        assertEquals(0f, settledNear.panX, 0.001f)
-        assertEquals(0f, settledNear.panY, 0.001f)
+        val nearFitHigh = VideoZoomMath.ZoomState(scale = 1.03f, panX = 12f, panY = -8f)
+        val settledHigh = VideoZoomMath.settleAfterRelease(nearFitHigh, 1080f, 1920f)
+        assertEquals(1.0f, settledHigh.scale, 0.001f)
+        assertEquals(0f, settledHigh.panX, 0.001f)
+        assertEquals(0f, settledHigh.panY, 0.001f)
+
+        val zoomedOut = VideoZoomMath.ZoomState(scale = 0.72f, panX = 30f, panY = -15f)
+        val settledOut = VideoZoomMath.settleAfterRelease(zoomedOut, 1080f, 1920f)
+        assertEquals(0.72f, settledOut.scale, 0.001f)
+        assertEquals(0f, settledOut.panX, 0.001f)
+        assertEquals(0f, settledOut.panY, 0.001f)
+
+        val belowMin = VideoZoomMath.ZoomState(scale = 0.45f, panX = 10f, panY = 10f)
+        val settledMin = VideoZoomMath.settleAfterRelease(belowMin, 1080f, 1920f)
+        assertEquals(VideoZoomMath.MIN_ZOOM_SCALE, settledMin.scale, 0.001f)
+        assertEquals(0f, settledMin.panX, 0.001f)
+        assertEquals(0f, settledMin.panY, 0.001f)
+    }
+
+    @Test
+    fun panClampsToActualContentBoundsInsideViewport() {
+        // 600x1000 vertical video inside 1920x1000 landscape viewport at 1.5x -> width is 900 <= 1920 (no horizontal pan)
+        val slightZoom = VideoZoomMath.ZoomState(scale = 1.5f, panX = 0f, panY = 0f)
+        val clamped1 = VideoZoomMath.applyPanStep(
+            current = slightZoom,
+            deltaX = 200f,
+            deltaY = 400f,
+            viewportWidth = 1920f,
+            viewportHeight = 1000f,
+            contentWidth = 600f,
+            contentHeight = 1000f
+        )
+        assertEquals(0f, clamped1.panX, 0.01f)
+        assertEquals(250f, clamped1.panY, 0.01f)
     }
 
     @Test

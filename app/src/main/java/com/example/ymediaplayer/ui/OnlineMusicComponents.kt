@@ -242,15 +242,15 @@ fun OnlineFilterControls(
     var showLangMenu by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        // Row 1: Quick Library Pills (History (N), Favorites (N)) + Discovery Vibe / Chart chips
+        // Row 1: Compact Quick Library Pills (History, Favorites) + Discovery Vibe / Chart chips
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             item(key = "quick_history") {
                 val selected = selectedSection == OnlineLibrarySection.HISTORY
-                val shape = RoundedCornerShape(16.dp)
+                val shape = RoundedCornerShape(12.dp)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -259,19 +259,19 @@ fun OnlineFilterControls(
                         .border(1.dp, if (selected) c.accentBlue else c.glassBorder, shape)
                         .holdActionHint { "View recently played online songs ($historyCount)" }
                         .clickable { onSelectSection(OnlineLibrarySection.HISTORY) }
-                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.History,
                         contentDescription = null,
                         tint = if (selected) c.onAccent else c.accentBlue,
-                        modifier = Modifier.size(14.dp)
+                        modifier = Modifier.size(12.dp)
                     )
-                    Spacer(Modifier.width(5.dp))
+                    Spacer(Modifier.width(3.dp))
                     Text(
                         text = if (historyCount > 0) "History ($historyCount)" else "History",
                         color = if (selected) c.onAccent else c.textPrimary,
-                        fontSize = 12.sp,
+                        fontSize = 10.5.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
                         maxLines = 1
                     )
@@ -280,7 +280,7 @@ fun OnlineFilterControls(
 
             item(key = "quick_favorites") {
                 val selected = selectedSection == OnlineLibrarySection.FAVORITES
-                val shape = RoundedCornerShape(16.dp)
+                val shape = RoundedCornerShape(12.dp)
                 val favPink = Color(0xFFFF4D6D)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -290,19 +290,19 @@ fun OnlineFilterControls(
                         .border(1.dp, if (selected) favPink else c.glassBorder, shape)
                         .holdActionHint { "View saved online favorite songs ($favoritesCount)" }
                         .clickable { onSelectSection(OnlineLibrarySection.FAVORITES) }
-                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Favorite,
                         contentDescription = null,
                         tint = if (selected) Color.White else favPink,
-                        modifier = Modifier.size(14.dp)
+                        modifier = Modifier.size(12.dp)
                     )
-                    Spacer(Modifier.width(5.dp))
+                    Spacer(Modifier.width(3.dp))
                     Text(
-                        text = if (favoritesCount > 0) "Favorites ($favoritesCount)" else "Favorites",
+                        text = if (favoritesCount > 0) "Fav ($favoritesCount)" else "Fav",
                         color = if (selected) Color.White else c.textPrimary,
-                        fontSize = 12.sp,
+                        fontSize = 10.5.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
                         maxLines = 1
                     )
@@ -455,6 +455,66 @@ fun OnlineFilterControls(
 }
 
 @Composable
+fun RecentSearchHistoryRow(
+    recentSearches: List<String>,
+    onPickQuery: (String) -> Unit,
+    onDeleteQuery: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val c = LocalAppColors.current
+    if (recentSearches.isEmpty()) return
+    LazyRow(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        items(recentSearches.take(3), key = { "recent_hist_$it" }) { term ->
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(c.cardBgElevated)
+                    .border(1.dp, c.glassBorder, RoundedCornerShape(14.dp))
+                    .clickable { onPickQuery(term) }
+                    .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.History,
+                    contentDescription = null,
+                    tint = c.textSecondary,
+                    modifier = Modifier.size(13.dp)
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = term,
+                    color = c.textPrimary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 150.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .clickable { onDeleteQuery(term) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Delete $term",
+                        tint = c.textSecondary,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun OnlineSearchControls(
     selectedTab: OnlineSearchTab,
     suggestions: List<String>,
@@ -462,6 +522,7 @@ fun OnlineSearchControls(
     searchQuery: String,
     onSelectTab: (OnlineSearchTab) -> Unit,
     onPickQuery: (String) -> Unit,
+    onDeleteRecent: (String) -> Unit = {},
     onClearRecent: () -> Unit
 ) {
     val c = LocalAppColors.current
@@ -496,24 +557,19 @@ fun OnlineSearchControls(
             }
         }
 
-        val chips = if (searchQuery.isNotBlank()) suggestions else recentSearches
-        if (chips.isNotEmpty()) {
+        if (searchQuery.isBlank() && recentSearches.isNotEmpty()) {
+            RecentSearchHistoryRow(
+                recentSearches = recentSearches,
+                onPickQuery = onPickQuery,
+                onDeleteQuery = onDeleteRecent
+            )
+        } else if (searchQuery.isNotBlank() && suggestions.isNotEmpty()) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 3.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (searchQuery.isBlank() && recentSearches.isNotEmpty()) {
-                    item {
-                        TextButton(
-                            onClick = onClearRecent,
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Text("Clear", color = c.textSecondary, fontSize = 11.sp)
-                        }
-                    }
-                }
-                items(chips, key = { "chip_$it" }) { term ->
+                items(suggestions, key = { "chip_$it" }) { term ->
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
@@ -524,7 +580,7 @@ fun OnlineSearchControls(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            if (searchQuery.isBlank()) Icons.Rounded.History else Icons.Rounded.Search,
+                            Icons.Rounded.Search,
                             contentDescription = null,
                             tint = c.textSecondary,
                             modifier = Modifier.size(13.dp)

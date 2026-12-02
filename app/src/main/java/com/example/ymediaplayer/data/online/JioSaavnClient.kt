@@ -5,7 +5,11 @@ import android.text.Html
 import android.util.Base64
 import com.example.ymediaplayer.data.MusicItem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import java.util.Calendar
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -14,6 +18,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -42,6 +47,7 @@ private data class SaavnMoreInfo(
     @SerialName("encrypted_media_url") val encryptedMediaUrl: String = "",
     val duration: String = "",
     @SerialName("320kbps") val has320: String = "",
+    @SerialName("release_date") val releaseDate: String = "",
     val artistMap: SaavnArtistMap = SaavnArtistMap()
 ) {
     val supports320: Boolean get() = has320.equals("true", ignoreCase = true)
@@ -53,6 +59,9 @@ private data class SaavnSongItem(
     val title: String = "",
     val image: String = "",
     val perma_url: String = "",
+    val year: String = "",
+    val language: String = "",
+    val type: String = "",
     @SerialName("play_count") val playCount: JsonPrimitive? = null,
     @SerialName("explicit_content") val explicitContent: String = "",
     @SerialName("more_info") val moreInfo: SaavnMoreInfo = SaavnMoreInfo()
@@ -63,6 +72,19 @@ private data class SaavnSongItem(
             ?.trim()
             ?.toLongOrNull()
             ?: 0L
+
+    val releaseYear: Int
+        get() = year.trim().toIntOrNull()
+            ?: moreInfo.releaseDate.trim().take(4).toIntOrNull()
+            ?: 0
+
+    val releaseSortKey: String
+        get() {
+            val rd = moreInfo.releaseDate.trim()
+            if (rd.length >= 10 && rd[4] == '-') return rd.take(10)
+            val yr = releaseYear
+            return if (yr > 0) "$yr-01-01" else ""
+        }
 }
 
 @Serializable
@@ -83,6 +105,7 @@ object JioSaavnClient {
     private const val DES_KEY = "38346591"
 
     private const val PLAYLIST_TRENDING_TODAY = "110858205"
+    private const val PLAYLIST_INDIA_SUPERHITS_ALL = "1134548194"
     private const val PLAYLIST_SUPERHITS_TOP_50 = "1134543272"
     private const val PLAYLIST_MOST_SEARCHED_HINDI = "946682072"
     private const val PLAYLIST_LOVE_HINDI = "1139074020"
@@ -92,6 +115,7 @@ object JioSaavnClient {
         isLenient = true
         ignoreUnknownKeys = true
         explicitNulls = false
+        coerceInputValues = true
     }
 
     private val httpClient = OkHttpClient.Builder()
@@ -111,29 +135,70 @@ object JioSaavnClient {
     fun buildTrackUri(trackId: String): Uri = Uri.parse("$SCHEME://track/$trackId")
 
     suspend fun searchTracks(query: String, limit: Int = 35): List<MusicItem> = withContext(Dispatchers.IO) {
-        if (query.isBlank()) return@withContext emptyList()
-        val payload = callApi(
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return@withContext emptyList()
+        val count = limit.coerceIn(1, 50).toString()
+        val primary = runCatching {
+            val payload = callApi(
+                "__call" to "search.getResults",
+                "q" to trimmed,
+                "p" to "1",
+                "n" to count
+            )
+            parseSearchResultsSortedByViews(payload)
+        }.getOrNull()
+        if (!primary.isNullOrEmpty()) return@withContext primary.take(limit)
+
+        val fallbackPayload = callApi(
             "__call" to "search.getResults",
-            "q" to query.trim(),
+            "q" to trimmed,
             "p" to "1",
-            "n" to limit.coerceIn(1, 50).toString()
+            "n" to count,
+            ctx = "web6dot0"
         )
-        parseSearchResultsSortedByViews(payload)
+        parseSearchResultsSortedByViews(fallbackPayload).take(limit)
     }
 
-    internal fun parseSearchResultsSortedByViews(payload: String): List<MusicItem> {
-        val parsed = json.decodeFromString<SaavnSearchResponse>(payload)
-        return parsed.results
+    private fun sanitizeSongElement(element: JsonElement): JsonElement {
+        val obj = element as? JsonObject ?: return element
+        val moreRaw = obj["more_info"]
+        val fixedMore: JsonElement? = when (moreRaw) {
+            is JsonObject -> {
+                if (moreRaw["artistMap"] is JsonArray) {
+                    JsonObject(moreRaw.toMutableMap().apply { remove("artistMap") })
+                } else {
+                    moreRaw
+                }
+            }
+            is JsonArray -> JsonObject(emptyMap())
+            else -> moreRaw
+        }
+        return if (fixedMore === moreRaw) {
+            obj
+        } else {
+            JsonObject(obj.toMutableMap().apply {
+                if (fixedMore == null) remove("more_info") else put("more_info", fixedMore)
+            })
+        }
+    }
+
+    private fun decodeSearchItemsSafely(payload: String): List<SaavnSongItem> {
+        val root = runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: return emptyList()
+        val array = (root["results"] as? JsonArray) ?: (root["list"] as? JsonArray) ?: return emptyList()
+        return array.mapNotNull { elem ->
+            runCatching { json.decodeFromJsonElement<SaavnSongItem>(sanitizeSongElement(elem)) }.getOrNull()
+        }
+    }
+
+    internal fun parseSearchResultsSortedByViews(payload: String): List<MusicItem> =
+        decodeSearchItemsSafely(payload)
             .sortedByDescending { it.plays }
             .mapNotNull(::toMusicItem)
-    }
 
-    internal fun sortIdsByPlayCountFromSearchJson(payload: String): List<String> {
-        val parsed = json.decodeFromString<SaavnSearchResponse>(payload)
-        return parsed.results
+    internal fun sortIdsByPlayCountFromSearchJson(payload: String): List<String> =
+        decodeSearchItemsSafely(payload)
             .sortedByDescending { it.plays }
             .map { it.id }
-    }
 
     suspend fun getDiscoveryTracks(
         vibe: OnlineVibeFilter,
@@ -142,31 +207,14 @@ object JioSaavnClient {
         limit: Int = 35
     ): List<MusicItem> = withContext(Dispatchers.IO) {
         val langHint = language.queryHint
+        val currentYear = Calendar.getInstance().get(Calendar.YEAR)
 
         if (vibe == OnlineVibeFilter.TRENDING) {
-            if (language == OnlineLanguage.ALL || language == OnlineLanguage.HINDI) {
-                val playlistId = when (window) {
-                    OnlineChartWindow.DAY -> PLAYLIST_TRENDING_TODAY
-                    OnlineChartWindow.WEEK -> PLAYLIST_SUPERHITS_TOP_50
-                    OnlineChartWindow.MONTH -> PLAYLIST_MOST_SEARCHED_HINDI
-                }
-                val chartSongs = runCatching { getPlaylistTracks(playlistId, limit) }.getOrDefault(emptyList())
-                if (chartSongs.isNotEmpty()) return@withContext chartSongs.take(limit)
-            }
+            return@withContext getFreshTrendingTracks(language, window, currentYear, limit)
+        }
 
-            val playlistSearch = when (window) {
-                OnlineChartWindow.DAY -> "Trending Today $langHint"
-                OnlineChartWindow.WEEK -> "Top 50 $langHint Weekly"
-                OnlineChartWindow.MONTH -> "Top $langHint Hits"
-            }
-            val matchedPlaylist = runCatching {
-                searchCollections(playlistSearch, OnlineSearchTab.PLAYLISTS, 3).firstOrNull()
-            }.getOrNull()
-            if (matchedPlaylist != null) {
-                val plSongs = runCatching { getPlaylistTracks(matchedPlaylist.id, limit) }.getOrDefault(emptyList())
-                if (plSongs.isNotEmpty()) return@withContext plSongs.take(limit)
-            }
-            return@withContext searchTracks("$langHint top trending hits", limit).take(limit)
+        if (vibe == OnlineVibeFilter.NEW_RELEASES) {
+            return@withContext getFreshNewReleases(language, currentYear, limit)
         }
 
         if (vibe == OnlineVibeFilter.EVERGREEN_90S && (language == OnlineLanguage.ALL || language == OnlineLanguage.HINDI)) {
@@ -180,7 +228,7 @@ object JioSaavnClient {
         }
 
         val query = when (vibe) {
-            OnlineVibeFilter.NEW_RELEASES -> if (langHint.isBlank()) "New Hindi Bollywood songs" else "New $langHint songs"
+            OnlineVibeFilter.NEW_RELEASES -> if (langHint.isBlank()) "New Hindi $currentYear songs" else "New $langHint $currentYear songs"
             OnlineVibeFilter.VIRAL -> if (langHint.isBlank()) "Viral Hindi songs India" else "Viral $langHint songs"
             OnlineVibeFilter.ROMANTIC -> "Romantic $langHint love songs"
             OnlineVibeFilter.SAD -> if (langHint.isBlank()) "Sad Hindi songs Arijit" else "Sad $langHint songs"
@@ -191,6 +239,209 @@ object JioSaavnClient {
             OnlineVibeFilter.TRENDING -> "Trending songs"
         }
         searchTracks(query, limit)
+    }
+
+    private suspend fun getFreshTrendingTracks(
+        language: OnlineLanguage,
+        window: OnlineChartWindow,
+        currentYear: Int,
+        limit: Int
+    ): List<MusicItem> = coroutineScope {
+        val targetMinYear = when (window) {
+            OnlineChartWindow.DAY -> currentYear - 1
+            OnlineChartWindow.WEEK -> currentYear - 1
+            OnlineChartWindow.MONTH -> currentYear - 2
+        }
+        val langHint = language.queryHint
+        val targetLang = language.saavnLang
+
+        if (language == OnlineLanguage.ALL || language == OnlineLanguage.HINDI) {
+            val launchDeferred = async {
+                if (window == OnlineChartWindow.DAY) {
+                    runCatching { fetchLaunchData(targetLang) }.getOrNull()
+                } else null
+            }
+            val primaryId = when (window) {
+                OnlineChartWindow.DAY -> PLAYLIST_TRENDING_TODAY
+                OnlineChartWindow.WEEK -> if (language == OnlineLanguage.HINDI) PLAYLIST_SUPERHITS_TOP_50 else PLAYLIST_INDIA_SUPERHITS_ALL
+                OnlineChartWindow.MONTH -> PLAYLIST_MOST_SEARCHED_HINDI
+            }
+            val secondaryId = when (window) {
+                OnlineChartWindow.DAY -> if (language == OnlineLanguage.HINDI) PLAYLIST_SUPERHITS_TOP_50 else PLAYLIST_INDIA_SUPERHITS_ALL
+                OnlineChartWindow.WEEK -> PLAYLIST_TRENDING_TODAY
+                OnlineChartWindow.MONTH -> PLAYLIST_INDIA_SUPERHITS_ALL
+            }
+            val primaryDeferred = async { runCatching { getRawPlaylistItems(primaryId, 60) }.getOrDefault(emptyList()) }
+            val secondaryDeferred = async { runCatching { getRawPlaylistItems(secondaryId, 60) }.getOrDefault(emptyList()) }
+
+            val launchSongs = launchDeferred.await()?.let {
+                extractLaunchItems(it, "new_trending", targetLang, maxAlbumsToExpand = 4)
+            }.orEmpty()
+            val primaryItems = primaryDeferred.await()
+            val secondaryItems = secondaryDeferred.await()
+
+            val combined = if (window == OnlineChartWindow.DAY) {
+                // Prioritize live launch new_trending + Trending Today + Superhits Top 50
+                (launchSongs + primaryItems + secondaryItems)
+            } else {
+                (primaryItems + secondaryItems)
+            }.let { list ->
+                if (language == OnlineLanguage.HINDI) {
+                    list.filter { it.language.isBlank() || it.language.equals("hindi", ignoreCase = true) }
+                        .ifEmpty { list }
+                } else {
+                    list
+                }
+            }
+
+            val filtered = selectFreshTracks(combined, minYear = targetMinYear, fallbackMinYear = currentYear - 2, limit = limit)
+            if (filtered.isNotEmpty()) return@coroutineScope filtered
+        }
+
+        // Language-specific Trending (Punjabi, Tamil, Telugu, English, etc.)
+        val playlistSearch = when (window) {
+            OnlineChartWindow.DAY -> "Trending Today $langHint"
+            OnlineChartWindow.WEEK -> "Top 50 $langHint"
+            OnlineChartWindow.MONTH -> "$langHint Superhits Top 50"
+        }
+        val matchedPlaylists = runCatching {
+            searchCollections(playlistSearch, OnlineSearchTab.PLAYLISTS, 4)
+        }.getOrDefault(emptyList())
+
+        val playlistRaw = matchedPlaylists.take(2).flatMap { pl ->
+            runCatching { getRawPlaylistItems(pl.id, 50) }.getOrDefault(emptyList())
+        }
+        val freshFromPlaylists = selectFreshTracks(
+            playlistRaw,
+            minYear = targetMinYear,
+            fallbackMinYear = currentYear - 2,
+            limit = limit
+        )
+        if (freshFromPlaylists.size >= 8) return@coroutineScope freshFromPlaylists
+
+        val searchRaw = runCatching {
+            searchRawTracks("$langHint $currentYear trending", 40)
+        }.getOrDefault(emptyList())
+        val combined = playlistRaw + searchRaw
+        val freshCombined = selectFreshTracks(
+            combined,
+            minYear = targetMinYear,
+            fallbackMinYear = currentYear - 2,
+            limit = limit
+        )
+        if (freshCombined.isNotEmpty()) return@coroutineScope freshCombined
+
+        searchTracks("$langHint $currentYear hits", limit).take(limit)
+    }
+
+    private suspend fun getFreshNewReleases(
+        language: OnlineLanguage,
+        currentYear: Int,
+        limit: Int
+    ): List<MusicItem> = coroutineScope {
+        val targetLang = language.saavnLang
+        val langHint = language.queryHint
+
+        val launchRoot = runCatching { fetchLaunchData(targetLang) }.getOrNull()
+        val fromLaunch = if (launchRoot != null) {
+            extractLaunchItems(launchRoot, "new_albums", targetLang, maxAlbumsToExpand = 6)
+        } else {
+            emptyList()
+        }
+
+        val albumResults = if (language != OnlineLanguage.ALL || fromLaunch.size < limit) {
+            val albumQuery = if (langHint.isBlank()) "Latest Hindi $currentYear" else "New $langHint $currentYear"
+            val matchedAlbums = runCatching {
+                searchCollections(albumQuery, OnlineSearchTab.ALBUMS, 8)
+            }.getOrDefault(emptyList())
+            matchedAlbums.take(6).map { album ->
+                async { runCatching { getRawAlbumItems(album.id, 10) }.getOrDefault(emptyList()) }
+            }.awaitAll().flatten()
+        } else {
+            emptyList()
+        }
+
+        val merged = (fromLaunch + albumResults).let { list ->
+            if (targetLang != null) {
+                list.filter { it.language.isBlank() || it.language.equals(targetLang, ignoreCase = true) }
+                    .ifEmpty { list }
+            } else {
+                list
+            }
+        }
+
+        val newestFirst = selectNewestReleases(merged, currentYear = currentYear, limit = limit)
+        if (newestFirst.isNotEmpty()) return@coroutineScope newestFirst
+
+        // Last-resort search sorted by release date (not all-time views)
+        val rawFallback = runCatching {
+            searchRawTracks(if (langHint.isBlank()) "New Bollywood $currentYear" else "New $langHint $currentYear", 40)
+        }.getOrDefault(emptyList())
+        selectNewestReleases(rawFallback, currentYear = currentYear, limit = limit)
+    }
+
+    private fun selectFreshRawTracks(
+        items: List<SaavnSongItem>,
+        minYear: Int,
+        fallbackMinYear: Int,
+        limit: Int
+    ): List<SaavnSongItem> {
+        val deduped = items.filter { it.id.isNotBlank() && it.title.isNotBlank() }.distinctBy { it.id }
+        val strict = deduped.filter { it.releaseYear >= minYear }
+        val chosen = when {
+            strict.size >= minOf(10, limit) -> strict
+            else -> {
+                val relaxed = deduped.filter { it.releaseYear >= fallbackMinYear }
+                if (relaxed.isNotEmpty()) relaxed else deduped
+            }
+        }
+        return chosen.take(limit)
+    }
+
+    private fun selectFreshTracks(
+        items: List<SaavnSongItem>,
+        minYear: Int,
+        fallbackMinYear: Int,
+        limit: Int
+    ): List<MusicItem> = selectFreshRawTracks(items, minYear, fallbackMinYear, limit).mapNotNull(::toMusicItem)
+
+    private fun selectNewestRawReleases(
+        items: List<SaavnSongItem>,
+        currentYear: Int,
+        limit: Int
+    ): List<SaavnSongItem> {
+        val deduped = items.filter { it.id.isNotBlank() && it.title.isNotBlank() }.distinctBy { it.id }
+        val recentOnly = deduped.filter { it.releaseYear >= currentYear - 1 }
+            .ifEmpty { deduped.filter { it.releaseYear >= currentYear - 2 } }
+            .ifEmpty { deduped }
+        return recentOnly
+            .sortedWith(
+                compareByDescending<SaavnSongItem> { it.releaseSortKey }
+                    .thenByDescending { it.plays }
+            )
+            .take(limit)
+    }
+
+    private fun selectNewestReleases(
+        items: List<SaavnSongItem>,
+        currentYear: Int,
+        limit: Int
+    ): List<MusicItem> = selectNewestRawReleases(items, currentYear, limit).mapNotNull(::toMusicItem)
+
+    internal fun filterTrendingByYearJson(payload: String, minYear: Int, limit: Int = 35): List<String> {
+        val root = runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: return emptyList()
+        val arr = root["list"] as? JsonArray ?: return emptyList()
+        val items = arr.mapNotNull { elem ->
+            runCatching { json.decodeFromJsonElement(SaavnSongItem.serializer(), elem) }.getOrNull()
+        }
+        return selectFreshRawTracks(items, minYear = minYear, fallbackMinYear = minYear - 1, limit = limit)
+            .map { it.id }
+    }
+
+    internal fun sortNewReleasesNewestFirstJson(payload: String, currentYear: Int, limit: Int = 35): List<String> {
+        val parsed = json.decodeFromString<SaavnSearchResponse>(payload)
+        return selectNewestRawReleases(parsed.results, currentYear = currentYear, limit = limit)
+            .map { it.id }
     }
 
     suspend fun searchCollections(
@@ -259,15 +510,89 @@ object JioSaavnClient {
 
     suspend fun getPlaylistTracks(listId: String, limit: Int = 50): List<MusicItem> =
         withContext(Dispatchers.IO) {
-            val payload = callApi("__call" to "playlist.getDetails", "listid" to listId)
-            parseDetailSongList(payload, "list", limit)
+            getRawPlaylistItems(listId, limit).mapNotNull(::toMusicItem)
         }
 
     private suspend fun getAlbumTracks(albumId: String, limit: Int = 50): List<MusicItem> =
         withContext(Dispatchers.IO) {
-            val payload = callApi("__call" to "content.getAlbumDetails", "albumid" to albumId)
-            parseDetailSongList(payload, "list", limit)
+            getRawAlbumItems(albumId, limit).mapNotNull(::toMusicItem)
         }
+
+    private suspend fun getRawPlaylistItems(listId: String, limit: Int = 60): List<SaavnSongItem> =
+        withContext(Dispatchers.IO) {
+            val payload = callApi("__call" to "playlist.getDetails", "listid" to listId)
+            parseDetailRawSongList(payload, "list", limit)
+        }
+
+    private suspend fun getRawAlbumItems(albumId: String, limit: Int = 50): List<SaavnSongItem> =
+        withContext(Dispatchers.IO) {
+            val payload = callApi("__call" to "content.getAlbumDetails", "albumid" to albumId)
+            parseDetailRawSongList(payload, "list", limit)
+        }
+
+    private suspend fun searchRawTracks(query: String, limit: Int = 40): List<SaavnSongItem> =
+        withContext(Dispatchers.IO) {
+            if (query.isBlank()) return@withContext emptyList()
+            val payload = callApi(
+                "__call" to "search.getResults",
+                "q" to query.trim(),
+                "p" to "1",
+                "n" to limit.coerceIn(1, 50).toString()
+            )
+            runCatching { json.decodeFromString<SaavnSearchResponse>(payload).results }
+                .getOrDefault(emptyList())
+        }
+
+    private suspend fun fetchLaunchData(saavnLanguage: String? = null): JsonObject? =
+        withContext(Dispatchers.IO) {
+            val cookie = if (!saavnLanguage.isNullOrBlank()) {
+                "L=$saavnLanguage; explicit_content=1"
+            } else {
+                "explicit_content=1"
+            }
+            val payload = callApi(
+                params = arrayOf("__call" to "webapi.getLaunchData"),
+                ctx = "web6dot0",
+                cookie = cookie
+            )
+            runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull()
+        }
+
+    private suspend fun extractLaunchItems(
+        launchRoot: JsonObject,
+        arrayKey: String,
+        targetLang: String?,
+        maxAlbumsToExpand: Int
+    ): List<SaavnSongItem> = coroutineScope {
+        val arr = launchRoot[arrayKey] as? JsonArray ?: return@coroutineScope emptyList()
+        val directSongs = mutableListOf<SaavnSongItem>()
+        val albumIds = mutableListOf<String>()
+
+        for (elem in arr) {
+            val obj = elem as? JsonObject ?: continue
+            val type = obj["type"].str().orEmpty().lowercase()
+            val lang = obj["language"].str().orEmpty()
+            if (targetLang != null && lang.isNotBlank() && !lang.equals(targetLang, ignoreCase = true)) {
+                continue
+            }
+            when (type) {
+                "song" -> {
+                    runCatching { json.decodeFromJsonElement(SaavnSongItem.serializer(), obj) }
+                        .getOrNull()
+                        ?.let(directSongs::add)
+                }
+                "album" -> {
+                    obj["id"].str()?.takeIf { it.isNotBlank() }?.let(albumIds::add)
+                }
+            }
+        }
+
+        val expandedAlbumSongs = albumIds.take(maxAlbumsToExpand).map { albumId ->
+            async { runCatching { getRawAlbumItems(albumId, 8) }.getOrDefault(emptyList()) }
+        }.awaitAll().flatten()
+
+        directSongs + expandedAlbumSongs
+    }
 
     private suspend fun getArtistTopTracks(
         artistId: String,
@@ -332,12 +657,11 @@ object JioSaavnClient {
         )
     }
 
-    private fun parseDetailSongList(payload: String, arrayKey: String, limit: Int): List<MusicItem> {
+    private fun parseDetailRawSongList(payload: String, arrayKey: String, limit: Int): List<SaavnSongItem> {
         val root = runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: return emptyList()
         val arr = root[arrayKey] as? JsonArray ?: return emptyList()
         return arr.mapNotNull { elem ->
             runCatching { json.decodeFromJsonElement(SaavnSongItem.serializer(), elem) }.getOrNull()
-                ?.let(::toMusicItem)
         }.take(limit)
     }
 
@@ -375,12 +699,16 @@ object JioSaavnClient {
         )
     }
 
-    private fun callApi(vararg params: Pair<String, String>): String {
+    private fun callApi(
+        vararg params: Pair<String, String>,
+        ctx: String = "android",
+        cookie: String = "explicit_content=1"
+    ): String {
         val url = API_URL.toHttpUrl().newBuilder()
             .addQueryParameter("_format", "json")
             .addQueryParameter("_marker", "0")
             .addQueryParameter("api_version", "4")
-            .addQueryParameter("ctx", "android")
+            .addQueryParameter("ctx", ctx)
             .apply {
                 params.forEach { (k, v) -> addQueryParameter(k, v) }
             }
@@ -397,7 +725,7 @@ object JioSaavnClient {
             .header("X-Forwarded-For", "49.36.0.1")
             .header("X-Real-IP", "49.36.0.1")
             .header("Accept-Language", "en-IN,en;q=0.9")
-            .header("Cookie", "explicit_content=1")
+            .header("Cookie", cookie)
             .build()
 
         return httpClient.newCall(request).execute().use { response ->

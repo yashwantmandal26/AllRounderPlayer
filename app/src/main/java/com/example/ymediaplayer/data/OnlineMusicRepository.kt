@@ -3,6 +3,7 @@ package com.example.ymediaplayer.data
 import com.example.ymediaplayer.data.online.JioSaavnClient
 import com.example.ymediaplayer.data.online.OnlineChartWindow
 import com.example.ymediaplayer.data.online.OnlineCollection
+import com.example.ymediaplayer.data.online.OnlineCountry
 import com.example.ymediaplayer.data.online.OnlineLanguage
 import com.example.ymediaplayer.data.online.OnlineMusicSource
 import com.example.ymediaplayer.data.online.OnlineSearchTab
@@ -30,19 +31,23 @@ class OnlineMusicRepository {
         language: OnlineLanguage,
         window: OnlineChartWindow,
         limit: Int = 35,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        country: OnlineCountry = OnlineCountry.INDIA
     ): Result<List<MusicItem>> = withContext(Dispatchers.IO) {
-        val cacheKey = "${source.id}|${vibe.id}|${language.id}|${window.id}|$limit"
+        val cacheKey = "${source.id}|${vibe.id}|${language.id}|${window.id}|${country.code}|$limit"
         if (!forceRefresh) {
             discoveryCache[cacheKey]?.let { cached ->
                 if (cached.isNotEmpty()) return@withContext Result.success(cached)
             }
         }
         runCatching {
-            val tracks = when (source) {
-                OnlineMusicSource.YOUTUBE_MUSIC ->
-                    YouTubeInnertubeClient.getDiscoveryTracks(vibe, language, window, limit)
-                OnlineMusicSource.JIOSAAVN ->
+            val tracks = when {
+                source == OnlineMusicSource.YOUTUBE_MUSIC ->
+                    YouTubeInnertubeClient.getDiscoveryTracks(vibe, language, window, limit, country)
+                // JioSaavn only has India charts; use real YouTube Music regional charts for other countries
+                vibe == OnlineVibeFilter.TRENDING && language == OnlineLanguage.ALL && country != OnlineCountry.INDIA ->
+                    YouTubeInnertubeClient.getDiscoveryTracks(vibe, language, window, limit, country)
+                else ->
                     JioSaavnClient.getDiscoveryTracks(vibe, language, window, limit)
             }
             if (tracks.isNotEmpty()) {

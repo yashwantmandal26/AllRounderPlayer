@@ -1,121 +1,137 @@
-# AllRounderPlayer 🎬🎵
+# AllRounder Media Player (AllRounderPlayer)
 
-[![Platform](https://img.shields.io/badge/Platform-Android-green.svg)](https://www.android.com/)
-[![Kotlin](https://img.shields.io/badge/Kotlin-2.0+-blue.svg)](https://kotlinlang.org/)
+[![Platform](https://img.shields.io/badge/Platform-Android%20(ARM64)-3DDC84.svg)](https://www.android.com/)
+[![Min SDK](https://img.shields.io/badge/Android-7.0%2B%20(API%2024%2B)-22C55E.svg)](https://developer.android.com/about/versions/nougat)
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.0%2B-7F52FF.svg)](https://kotlinlang.org/)
 [![Jetpack Compose](https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4.svg)](https://developer.android.com/jetpack/compose)
-[![Media3 ExoPlayer](https://img.shields.io/badge/Player-Media3%20ExoPlayer-orange.svg)](https://developer.android.com/media/media3)
-[![Release](https://img.shields.io/badge/Release-v2.8.3-blueviolet.svg)](https://github.com/yashwantmandal26/AllRounderPlayer/releases/tag/v2.8.3)
-[![Download APK](https://img.shields.io/badge/Download-APK%20v2.8.3-success.svg)](https://github.com/yashwantmandal26/AllRounderPlayer/releases/download/v2.8.3/app-release.apk)
+[![Media3 ExoPlayer](https://img.shields.io/badge/Engine-Media3%20%2B%20LibVLC-FF6D00.svg)](https://developer.android.com/media/media3)
+[![Latest Release](https://img.shields.io/badge/Release-v3.4-6366F1.svg)](https://github.com/yashwantmandal26/AllRounderPlayer/releases/tag/v3.4)
+[![Download APK](https://img.shields.io/badge/Download-APK%20v3.4-16A34A.svg)](https://github.com/yashwantmandal26/AllRounderPlayer/releases/download/v3.4/app-release.apk)
 
-**AllRounderPlayer** is a modern, high-performance, and beautifully crafted Android media player app built with 100% Jetpack Compose and Media3 (ExoPlayer). It provides an all-in-one cinematic video playback and rich audio streaming experience with fluid animations, intuitive gestures, and glassmorphic UI aesthetics.
+**AllRounder Media Player** is a fast, ad-free, all-in-one Android entertainment hub built with **100% Jetpack Compose**, **Media3 ExoPlayer**, and a **LibVLC fallback engine**. It unites three complete experiences inside one fluid app — **MYCinema** (movie/series discovery & streaming), **Video** (pro local video player), and **Music** (online streaming from JioSaavn & YouTube Music + offline library) — complete with in-app GitHub self-updates.
 
----
-
-## ✨ Features
-
-### 🎬 Advanced Video Player
-- **Intelligent Aspect Ratio & Auto-Orientation**:
-  - Automatically detects video aspect ratio (e.g. 9:16 vertical vs. 16:9 landscape).
-  - Vertical videos open fullscreen in portrait; widescreen videos open in landscape.
-  - Dynamically responds to device orientation sensor changes with smooth transitions.
-- **Fast Seek Preview**:
-  - Instant scrubbing preview thumbnail with LRU frame caching.
-  - Zero-lag seeking along the video timeline.
-- **Gesture Controls**:
-  - Double-tap anywhere to play/pause or double-tap left/right to skip backward/forward 10s.
-  - Vertical swipe gestures for screen brightness (left side) and media volume (right side).
-  - Dedicated lock mode to prevent accidental touches.
-- **Symmetrical Floating Control Bar**:
-  - Clean, balanced floating control bar containing: **Audio Track Selector**, **Subtitles**, **Speed Control**, **Sleep Timer**, **Loop Mode**, **Night Filter**, **Background Play**, and **Video Details**.
-- **Detailed Metadata & Copy Options**:
-  - Inspect video resolution, bitrate, size, path, codec, and duration.
-  - One-tap quick copy buttons for copying all video details or the full file path to the clipboard.
-- **Background & PiP Playback**:
-  - Seamlessly switch to Picture-in-Picture (PiP) or listen to video audio in the background.
+> **Quick Download:** Get the latest signed Android APK directly from the [**Website**](https://yashwantmandal26.github.io/AllRounderPlayer/) or [**GitHub Releases (v3.4)**](https://github.com/yashwantmandal26/AllRounderPlayer/releases/latest).
 
 ---
 
-### 🎵 High-Fidelity Music Player & Background Service
-- **Always-On Background Playback**:
-  - Powered by Android `MediaSessionService` (`MusicService`) with lock screen controls and notification media session.
-- **Real-Time Animated Beat Visualizer**:
-  - Interactive multi-bar audio frequency visualizer with reflections that react dynamically to play/pause state.
-- **Now Playing Indicator in Video Mode**:
-  - When music is playing in the background, an animated floating pill with real-time equalizer bars appears on the Video screen.
-  - One-tap instant return to the music player.
-- **Fallback Album Art**:
-  - Graceful fallback to styled pulsating music note icons for songs without embedded thumbnail art.
-- **Interactive Fullscreen Player with Artwork Themes**:
-  - 5 customizable visualizer themes: **Vinyl Record** (spinning animation), **Retro Cassette Tape**, **Neon Glow**, **Waveform Stage**, and **3D Frosted Glass Card**.
-- **Built-in Equalizer & Presets**:
-  - 5-band equalizer with presets (Flat, Bass Boost, Rock, Pop, Jazz, Electronic, Vocal, Acoustic, Classical, Hip Hop).
+## ✨ What's New in v3.4 (`versionCode 48`)
+
+- **Reliable JioSaavn & YouTube Music Search**: Fixed JioSaavn catalog parsing (`Hanuman` and devotional/mixed responses) with resilient per-item JSON decoding and `web6dot0` fallback; updated YouTube Music search parser to read multi-column play/view counts (e.g., `7.3B plays`) so the **most watched/played** track sorts cleanly to the top.
+- **Zero-Flash Video Startup**: Removed the brief startup flash of the brightness and volume sliders on video launch — sliders now appear only when swiping up/down or pressing hardware volume keys.
+- **One UI–Inspired Brightness & Volume Sliders**: Smooth curved pill progress bars with swapped top percentage and bottom speaker/brightness icon, plus a clean enlarged `'A'` auto-brightness toggle.
+- **Unlimited Home Discovery & Music Controls**: Removed the 15-item cap on Video **Recently Added** (matching Continue Watching card sizing), smooth finger-driven Music header collapse, tap-to-cycle Music artwork style (`Card` → `DJ Disc` → `Pulse Spectrum`), tap-only Synced Lyrics expansion, and 3-item Search History across Video, Music, and MYCinema.
+- **Smoother Scrolling**: Eliminated redundant per-row preference reads and unnecessary recompositions across Music and Video home carousels.
 
 ---
 
-### 📁 Smart Media Library & File Explorer
-- **Folder & List Management**:
-  - Video folders categorized with thumbnails, video counts, and total folder sizes.
-  - Pinned folders float to the top for immediate access.
-  - Quick single-tap cycle button for layouts (Card, Grid, List views).
-- **Multi-Select & Batch Actions**:
-  - Batch select videos to share, delete, or inspect.
-  - Swipe-to-dismiss gesture on video items for quick deletion or sharing.
-- **Continue Watching & Favorites**:
-  - Remembers exact playback position and resumes seamlessly.
-  - Favorite tracks and videos for instant one-click access.
+## 📱 Complete Feature Guide
+
+### 🎬 Video Player & Local Library
+- **Dual Playback Engine (Media3 ExoPlayer + LibVLC Fallback)**:
+  - Hardware-accelerated Media3 playback for 4K/60fps `MP4`, `MKV`, `WEBM`, `AVI`, etc., with automatic seamless fallback to `LibVLC` for uncommon codecs and audio formats.
+  - Intelligent orientation detection (opens `9:16` reels/vertical clips in portrait and widescreen movies in landscape) + fit/zoom/fill aspect modes.
+- **Pinch-to-Zoom (`0.5x` – `5.0x`) & Free Panning**:
+  - Zoom in or zoom out smoothly around your pinch focal point and drag to inspect any part of the frame with bounded edge clamping.
+- **Precision Gestures & Quick Controls**:
+  - **Left vertical swipe**: Screen brightness with perceptual curve and one-tap **Auto (`A`)** mode.
+  - **Right vertical swipe**: Media volume slider with instant mute/unmute support.
+  - **Horizontal swipe**: Frame-accurate seek with cached LRU thumbnail preview (`VideoSeekPreview`).
+  - **Double-tap**: Left/right edge skip (customizable step) and center play/pause with instant response and crisp pop animation.
+  - **Press & Hold**: Temporary speed boost (e.g., `2.0x`), plus Screen Lock, Auto Picture-in-Picture (`PiP`), Background Audio Play, Night Filter, Sleep Timer, Audio Track selector, and `Play During Calls & Other Media` toggle.
+- **Smooth Dithered Ambient Lighting (`VideoAmbientBackdrop`)**:
+  - Real-time ambient color extraction extends video colors above and below letterboxed videos using raised-cosine alpha falloff and dithering to prevent gradient banding.
+- **Online & Offline Subtitles (`OnlineSubtitleManager`, `VideoSubtitleTools`)**:
+  - Search and load online subtitles (including Indonesian support), customize font size/background/position with live preview, and jump along a searchable dialogue timeline.
+- **Software MEMC & Movie Haptics**:
+  - Optional software motion smoothing (`SoftwareMemcView`) and real-time audio-driven haptic rumble (`VideoHaptics`, `VideoDynamicsProcessor`).
+- **Smart Video Explorer (`FolderListScreen`, `FolderDetailScreen`)**:
+  - Pinned folders, `Continue Watching` resume carousel, unlimited `Recently Added` strip, Card / 2-Col Grid / 3-Col Grid / List views, multi-select batch Share/Delete, swipe gestures, detailed codec/bitrate metadata copy, and recent search history (last 3 queries).
+
+---
+
+### 🎵 Music Player (Online Streaming + Offline Library)
+- **Dual Online Music Platforms (`JioSaavn` & `YouTube Music`)**:
+  - **Trending & Discovery**: Country-selectable **Today's Trending** (`Day` / `Week` / `Month`, including India, Global, USA, UK, Indonesia, and more), **New Releases**, and mood/vibe filters (`Trending`, `New Releases`, `Romantic`, `Workout`, etc.) with language filtering. Switching platforms automatically resets active filters back to default Trending.
+  - **Smart Search & Collections**: Search **Songs**, **Albums**, **Playlists**, and **Artists** with autocomplete suggestions, 3-item search history, and popularity-sorted results (most-watched/played at top).
+  - **Offline Music Download & Tagging**: Download online songs (`OnlineMusicDownloader`) with embedded ID3 metadata (`AudioFileTagWriter`), plus **100-song Online Play History** and **Online Favorites**.
+  - **Rich Song Details (`OnlineSongDetails`)**: Fetch full artist credits, avatars, album/movie info, release date, and play counts.
+- **Interactive Full-Screen Player & Visual Styles**:
+  - Tap the player artwork anytime to cycle through **3D Square Card** → **Interactive DJ Vinyl Disc** → **Circular Pulse Spectrum** (plus adjustable player color themes).
+  - **Live DJ Vinyl Scratching (`VinylScratchAudio`)**: Touch, hold, spin forward to speed up, or scratch backward in real time.
+  - **Word-Synced Karaoke Lyrics (`LrclibLyricsManager`)**: Automatic LRC synced lyrics shown as a compact top Story pill (tap to expand into full-screen word-highlighted lyrics view).
+  - **Song Beat Haptics (`FullMusicHapticDetector`)**: Beat-synchronized vibration feedback alongside a **5-Band Equalizer** (presets + Bass Boost + Virtualizer) and Sleep Timer.
+- **Complete Offline Audio Library**:
+  - Organize by `Explore`, `Tracks`, `Recent`, `Artists`, `Albums`, `Favorites`, `Playlists` & `Smart Mixes`, with optional filters for device recordings/ringtones and an animated persistent **Floating Mini Player** across tabs.
+
+---
+
+### 🍿 MYCinema (Discovery, Downloads & Torrent Streaming)
+- **Curated Cinema Feeds (`MyCinemaRepository`, `TmdbApiClient`)**:
+  - **Recently Released**, **Trending Movies**, **Popular in India**, **Top Web Series**, and **Upcoming Movies**, plus local **Watchlist**, **Favorites**, and **Watch History** with region-safe date handling.
+  - **Offline Cinema Shelf**: Instantly access downloaded local movies at the top of MYCinema.
+- **Torrent Source Discovery & Instant Streaming (`TorrentEngine`, `TorrentScraperClient`)**:
+  - Multi-provider torrent search with DNS-over-HTTPS fallback, audio language filters (including Hindi, English, Indonesian, dual-audio), and size/seed prioritization.
+  - **4-Frame Screenshot Previews (`TorrentScreenshotSampler`)**: Sample and preview video frames before committing to a full download.
+  - **Stream While Downloading**: Sequential piece prioritization (`TorrentStreamDataSource`) lets you start watching in seconds or queue background downloads via `TorrentDownloadService` and `MyCinemaDownloadsModal`.
+
+---
+
+### 🎨 App-Wide Design, Smoothness & Self-Updating
+- **3 Adaptive Surface Modes + Color Palettes**: Switch between **OLED Black**, **Dark Grey Comfort**, and **Clean Light (3-tier Luxury White)**, plus custom accent themes.
+- **Floating Bottom Navigation Pill (`HomeSwitchNavPill`)**: Drag or tap smoothly across `MYCinema`, `Video`, and `Music` with synchronized parallax transitions and live refresh-rate frame pacing (`DisplayRefreshRateHelper`).
+- **Built-In In-App Updater (`UpdateManager`)**: Automatically checks GitHub Releases (`yashwantmandal26/AllRounderPlayer`), displays release notes/version history, and downloads + triggers APK installation right from your phone.
 
 ---
 
 ## 🛠️ Tech Stack & Architecture
 
-- **UI**: [Jetpack Compose](https://developer.android.com/jetpack/compose) (Material 3, animations, gestures, custom canvas drawings)
-- **Media Engine**: [AndroidX Media3 (ExoPlayer)](https://developer.android.com/media/media3)
-- **Image & Thumbnail Loading**: [Coil 3](https://coil-kt.github.io/coil/) with `VideoFrameDecoder`
-- **Audio Effects**: Android AudioFX API (`Equalizer`, `BassBoost`, `Virtualizer`)
-- **Language**: Kotlin 2.0+ with Coroutines & StateFlow
-- **Architecture**: Single-Activity Compose MVVM architecture with Repository pattern
+| Layer | Technology |
+| :--- | :--- |
+| **UI Framework** | Kotlin 2.0+, Jetpack Compose (Material 3, Custom Canvas & GraphicsLayer shaders) |
+| **Media Playback** | AndroidX Media3 ExoPlayer, LibVLC fallback (`VlcVideoFallbackController`), MediaSessionService |
+| **Audio & Haptics** | Android AudioFX (`Equalizer`, `BassBoost`, `Virtualizer`), real-time FFT/Envelope Haptic Detectors |
+| **Networking & Parsing** | OkHttp, Kotlinx Serialization, DNS-over-HTTPS (`DnsOverHttpsClient`), YouTube Innertube, JioSaavn API, TMDB, LRCLIB |
+| **Image & Video Frames** | Coil 3 + custom `VideoThumbnailFrame` LRU frame extraction |
+| **Streaming / P2P** | Embedded libtorrent streaming (`TorrentEngine` & `TorrentStreamDataSource`) |
 
 ---
 
-## 🚀 Getting Started
+## 🚀 Build & Run Locally
 
 ### Prerequisites
-- Android Studio Ladybug / Koala or newer
-- Android SDK 34+
-- Physical device or emulator running Android 8.0 (API 26) or above
+- Android Studio (Meerkat / Ladybug or newer)
+- JDK 17 & Android SDK (`compileSdk 37`, `minSdk 24`)
+- ARM64 Android device (`arm64-v8a`, Android 7.0+)
 
-### Clone and Run
-```bash
-git clone https://github.com/yashwantmandal26/AllRounderPlayer.git
-cd AllRounderPlayer
-```
-Build the debug APK:
-```bash
-./gradlew assembleDebug
-```
-Install directly onto a connected device via ADB:
-```bash
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-```
-
----
-
-## 📜 Permissions
-
-- `READ_MEDIA_VIDEO` & `READ_MEDIA_AUDIO` (Android 13+)
-- `READ_EXTERNAL_STORAGE` (Android 12 and below)
-- `POST_NOTIFICATIONS` (Foreground playback notification)
-- `WAKE_LOCK` (Continuous smooth playback)
+### Setup Signing & Build
+1. Clone the repository:
+   ```bash
+   git clone https://github.com/yashwantmandal26/AllRounderPlayer.git
+   cd AllRounderPlayer
+   ```
+2. Copy `keystore.properties.example` to `keystore.properties` and configure your signing credentials.
+3. Run unit tests & build APK:
+   ```bash
+   ./gradlew testDebugUnitTest assembleRelease
+   ```
+4. Install debug build directly to a connected device:
+   ```bash
+   ./gradlew installDebug
+   ```
 
 ---
 
-## 👨‍💻 Author
-
-**Yashwant Mandal**  
-- GitHub: [@yashwantmandal26](https://github.com/yashwantmandal26)
+## 📜 Key Permissions
+- `READ_MEDIA_VIDEO`, `READ_MEDIA_AUDIO` / `READ_EXTERNAL_STORAGE` — Local video, music, and cinema discovery
+- `INTERNET`, `ACCESS_NETWORK_STATE` — Online music streaming (JioSaavn/YT Music), lyrics, subtitles, TMDB feeds, and GitHub app updates
+- `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, `FOREGROUND_SERVICE_DATA_SYNC`, `WAKE_LOCK` — Background music, PiP audio, and torrent downloads
+- `POST_NOTIFICATIONS` — Playback controls, download progress, and update notifications
+- `VIBRATE` — Music beat & movie action haptics
+- `REQUEST_INSTALL_PACKAGES` — In-app self-update APK installation
 
 ---
 
-## 📄 License
-This project is open-source and available under the [MIT License](LICENSE).
+## 👨‍💻 Author & License
 
+**Yashwant Mandal** — [@yashwantmandal26](https://github.com/yashwantmandal26)  
+Licensed under the [MIT License](LICENSE).

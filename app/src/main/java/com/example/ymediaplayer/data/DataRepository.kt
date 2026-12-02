@@ -666,24 +666,50 @@ class AppPreferences(private val prefs: SharedPreferences) {
         return getMusicFavorites().contains(uri)
     }
 
-    // Online Music Recent Searches (ordered newest-first)
-    fun getOnlineRecentSearches(): List<String> {
-        val raw = prefs.getString("online_recent_searches", null).orEmpty()
+    private fun getRecentSearchesForKey(key: String, maxCount: Int = 3): List<String> {
+        val raw = prefs.getString(key, null).orEmpty()
         if (raw.isBlank()) return emptyList()
-        return raw.split("\n").map { it.trim() }.filter { it.isNotBlank() }.distinct().take(10)
+        return raw.split("\n").map { it.trim() }.filter { it.isNotBlank() }.distinct().take(maxCount)
     }
 
-    fun addOnlineRecentSearch(query: String) {
+    private fun addRecentSearchForKey(key: String, query: String, maxCount: Int = 3) {
         val clean = query.trim().replace("\n", " ")
         if (clean.length < 2) return
-        val updated = (listOf(clean) + getOnlineRecentSearches().filterNot { it.equals(clean, ignoreCase = true) })
-            .take(10)
-        prefs.edit().putString("online_recent_searches", updated.joinToString("\n")).apply()
+        val updated = (listOf(clean) + getRecentSearchesForKey(key, maxCount).filterNot { it.equals(clean, ignoreCase = true) })
+            .take(maxCount)
+        prefs.edit().putString(key, updated.joinToString("\n")).apply()
     }
 
-    fun clearOnlineRecentSearches() {
-        prefs.edit().remove("online_recent_searches").apply()
+    private fun removeRecentSearchForKey(key: String, query: String, maxCount: Int = 3) {
+        val clean = query.trim()
+        val updated = getRecentSearchesForKey(key, maxCount).filterNot { it.equals(clean, ignoreCase = true) }
+        if (updated.isEmpty()) {
+            prefs.edit().remove(key).apply()
+        } else {
+            prefs.edit().putString(key, updated.joinToString("\n")).apply()
+        }
     }
+
+    // Online Music Recent Searches (ordered newest-first, capped at 3)
+    fun getOnlineRecentSearches(): List<String> = getRecentSearchesForKey("online_recent_searches", 3)
+    fun addOnlineRecentSearch(query: String) = addRecentSearchForKey("online_recent_searches", query, 3)
+    fun removeOnlineRecentSearch(query: String) = removeRecentSearchForKey("online_recent_searches", query, 3)
+    fun clearOnlineRecentSearches() { prefs.edit().remove("online_recent_searches").apply() }
+
+    // Offline Music Recent Searches (ordered newest-first, capped at 3)
+    fun getOfflineMusicRecentSearches(): List<String> = getRecentSearchesForKey("offline_music_recent_searches", 3)
+    fun addOfflineMusicRecentSearch(query: String) = addRecentSearchForKey("offline_music_recent_searches", query, 3)
+    fun removeOfflineMusicRecentSearch(query: String) = removeRecentSearchForKey("offline_music_recent_searches", query, 3)
+
+    // Video Home Recent Searches (ordered newest-first, capped at 3)
+    fun getVideoRecentSearches(): List<String> = getRecentSearchesForKey("video_recent_searches", 3)
+    fun addVideoRecentSearch(query: String) = addRecentSearchForKey("video_recent_searches", query, 3)
+    fun removeVideoRecentSearch(query: String) = removeRecentSearchForKey("video_recent_searches", query, 3)
+
+    // MyCinema Recent Searches (ordered newest-first, capped at 3)
+    fun getCinemaRecentSearches(): List<String> = getRecentSearchesForKey("cinema_recent_searches", 3)
+    fun addCinemaRecentSearch(query: String) = addRecentSearchForKey("cinema_recent_searches", query, 3)
+    fun removeCinemaRecentSearch(query: String) = removeRecentSearchForKey("cinema_recent_searches", query, 3)
 
     // Separate Online Music Played History (up to 100 tracks across JioSaavn + YT Music, newest first)
     fun getOnlinePlayedHistory(): List<MusicItem> =

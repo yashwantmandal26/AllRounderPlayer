@@ -76,6 +76,7 @@ class OnlineMusicClientsTest {
         assertEquals(listOf(OnlineChartWindow.DAY, OnlineChartWindow.WEEK, OnlineChartWindow.MONTH), OnlineChartWindow.entries)
         assertEquals(4, OnlineSearchTab.entries.size)
         assertTrue(OnlineLanguage.entries.any { it == OnlineLanguage.HINDI && it.saavnLang == "hindi" })
+        assertTrue(OnlineCountry.entries.any { it == OnlineCountry.INDONESIA && it.code == "ID" })
     }
 
     @Test
@@ -197,13 +198,67 @@ class OnlineMusicClientsTest {
         val saavnPayload = """
             {
               "results": [
-                {"id": "1", "title": "Less Plays", "play_count": "15000", "more_info": {"album": "A", "duration": "200"}},
-                {"id": "2", "title": "Most Plays", "play_count": "95000000", "more_info": {"album": "B", "duration": "210"}},
-                {"id": "3", "title": "Mid Plays", "play_count": 4200000, "more_info": {"album": "C", "duration": "190"}}
+                {"id": "1", "title": "Hanuman Chalisa Slow", "play_count": "15000", "more_info": []},
+                {"id": "2", "title": "Shree Hanuman Chalisa", "play_count": "169103430", "more_info": {"album": "Hanuman", "duration": "589", "artistMap": []}},
+                {"id": "3", "title": "Hanuman Bhajan", "play_count": 19644661, "more_info": {"album": "C", "duration": "190"}}
               ]
             }
         """.trimIndent()
         val saavnSortedIds = JioSaavnClient.sortIdsByPlayCountFromSearchJson(saavnPayload)
         assertEquals(listOf("2", "3", "1"), saavnSortedIds)
+
+        val ytFlexCol2RowJson = """
+            {
+              "playlistItemData": {"videoId": "AETFvQonfV8"},
+              "flexColumns": [
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Shree Hanuman Chalisa"}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Hariharan"}, {"text": " • "}, {"text": "9:41"}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "7.3B plays"}]}}}
+              ]
+            }
+        """.trimIndent()
+        assertEquals(7_300_000_000L, YouTubeInnertubeClient.extractResponsiveRowViewCountJson(ytFlexCol2RowJson))
+    }
+
+    @Test
+    fun `JioSaavn Trending filters out old classics and New Releases sorts newest-first`() {
+        val trendingListJson = """
+            {
+              "list": [
+                {"id": "old95", "title": "Classic 95", "year": "1995", "play_count": "220000000", "more_info": {"release_date": "1995-10-20", "duration": "240"}},
+                {"id": "new26a", "title": "Fresh Hit 26", "year": "2026", "play_count": "3200000", "more_info": {"release_date": "2026-11-02", "duration": "200"}},
+                {"id": "old13", "title": "Old 2013", "year": "2013", "play_count": "370000000", "more_info": {"release_date": "2013-04-04", "duration": "260"}},
+                {"id": "new25", "title": "Recent 25", "year": "2025", "play_count": "65000000", "more_info": {"release_date": "2025-12-01", "duration": "210"}}
+              ]
+            }
+        """.trimIndent()
+        val filteredTrending = JioSaavnClient.filterTrendingByYearJson(trendingListJson, minYear = 2025)
+        assertEquals(listOf("new26a", "new25"), filteredTrending)
+
+        val newReleasesSearchJson = """
+            {
+              "results": [
+                {"id": "oldHuge", "title": "Old Viral", "year": "2016", "play_count": "500000000", "more_info": {"release_date": "2016-05-10", "duration": "220"}},
+                {"id": "oct26", "title": "Oct Song", "year": "2026", "play_count": "9000000", "more_info": {"release_date": "2026-10-01", "duration": "195"}},
+                {"id": "nov26", "title": "Brand New Nov", "year": "2026", "play_count": "120000", "more_info": {"release_date": "2026-11-27", "duration": "185"}}
+              ]
+            }
+        """.trimIndent()
+        val sortedNew = JioSaavnClient.sortNewReleasesNewestFirstJson(newReleasesSearchJson, currentYear = 2026)
+        assertEquals(listOf("nov26", "oct26"), sortedNew)
+    }
+
+    @Test
+    fun `YouTube Music filters out mixes and radios and parses verbose durations`() {
+        assertEquals(194_000L, YouTubeInnertubeClient.parseDurationMs("3 min 14 sec"))
+        assertEquals(225_000L, YouTubeInnertubeClient.parseDurationMs("3:45"))
+
+        val realSong = com.example.ymediaplayer.data.MusicItem(1L, mockUri("ytmusic", "v1"), "Tu Mil Jaaye", "Arijit Singh", "YT", 0L, 210_000L, 0L, "p1")
+        val radioMix = com.example.ymediaplayer.data.MusicItem(2L, mockUri("ytmusic", "v2"), "Top Hits Mix Radio 2026", "Various", "YT", 0L, 240_000L, 0L, "p2")
+        val jukebox = com.example.ymediaplayer.data.MusicItem(3L, mockUri("ytmusic", "v3"), "Romantic Audio Jukebox", "Various", "YT", 0L, 1_800_000L, 0L, "p3")
+
+        assertTrue(YouTubeInnertubeClient.isTrackLikeItem(realSong))
+        assertFalse(YouTubeInnertubeClient.isTrackLikeItem(radioMix))
+        assertFalse(YouTubeInnertubeClient.isTrackLikeItem(jukebox))
     }
 }

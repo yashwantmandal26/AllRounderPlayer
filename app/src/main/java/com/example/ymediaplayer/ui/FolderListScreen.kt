@@ -18,6 +18,9 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -60,6 +63,8 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -241,7 +246,7 @@ internal fun computeHomeVideoShelves(
             video.uri.toString() !in hidden && (excludeSec == 0 || video.duration >= excludeSec * 1000L)
         }.sortedWith(
             compareByDescending<VideoItem> { it.dateAdded }.thenByDescending { it.id }
-        ).take(15)
+        )
     }
 
     val cw = if (!appPreferences.isShowContinueWatching()) {
@@ -350,6 +355,17 @@ fun FolderListScreen(
     // Search & sort state
     var isSearching by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var isVideoSearchBarFocused by remember { mutableStateOf(false) }
+    var videoRecentSearches by remember { mutableStateOf(appPreferences.getVideoRecentSearches()) }
+    val videoFocusManager = LocalFocusManager.current
+    LaunchedEffect(searchQuery) {
+        val trimmed = searchQuery.trim()
+        if (trimmed.length >= 2) {
+            kotlinx.coroutines.delay(950L)
+            appPreferences.addVideoRecentSearch(trimmed)
+            videoRecentSearches = appPreferences.getVideoRecentSearches()
+        }
+    }
     var sortOrder by remember {
         mutableStateOf(runCatching { SortOrder.valueOf(appPreferences.getSortOrder()) }.getOrDefault(SortOrder.DATE))
     }
@@ -1409,7 +1425,20 @@ fun FolderListScreen(
                                 ),
                                 cursorBrush = SolidColor(c.accentBlue),
                                 singleLine = true,
-                                modifier = Modifier.weight(1f),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(
+                                    onSearch = {
+                                        val trimmed = searchQuery.trim()
+                                        if (trimmed.length >= 2) {
+                                            appPreferences.addVideoRecentSearch(trimmed)
+                                            videoRecentSearches = appPreferences.getVideoRecentSearches()
+                                        }
+                                        videoFocusManager.clearFocus()
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .onFocusChanged { isVideoSearchBarFocused = it.isFocused },
                                 decorationBox = { innerTextField ->
                                     if (searchQuery.isEmpty()) {
                                         Text(
@@ -1435,6 +1464,24 @@ fun FolderListScreen(
                                 }
                             }
                         }
+                    }
+
+                    AnimatedVisibility(
+                        visible = isVideoSearchBarFocused && searchQuery.isBlank() && videoRecentSearches.isNotEmpty()
+                    ) {
+                        RecentSearchHistoryRow(
+                            recentSearches = videoRecentSearches,
+                            onPickQuery = { term ->
+                                searchQuery = term
+                                appPreferences.addVideoRecentSearch(term)
+                                videoRecentSearches = appPreferences.getVideoRecentSearches()
+                            },
+                            onDeleteQuery = { term ->
+                                appPreferences.removeVideoRecentSearch(term)
+                                videoRecentSearches = appPreferences.getVideoRecentSearches()
+                            },
+                            modifier = Modifier.widthIn(max = adaptive.contentMaxWidth)
+                        )
                     }
 
                     val flatVideos = remember(displayFolders) {
@@ -1809,7 +1856,7 @@ fun FolderListScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     modifier = Modifier.padding(bottom = 6.dp)
                                 ) {
-                                    itemsIndexed(recentlyAddedVideos, key = { idx, it -> "recent_${idx}_${it.id}" }) { _, video ->
+                                    itemsIndexed(recentlyAddedVideos, key = { idx, it -> "recent_${idx}_${it.id}" }, contentType = { _, _ -> "recent_video_card" }) { _, video ->
                                         RecentlyAddedVideoCard(
                                             video = video,
                                             appPreferences = appPreferences,
@@ -1867,7 +1914,7 @@ fun FolderListScreen(
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         modifier = Modifier.padding(bottom = 6.dp)
                                     ) {
-                                        items(continueWatchingVideos, key = { "cw_${it.uri}" }) { video ->
+                                        items(continueWatchingVideos, key = { "cw_${it.uri}" }, contentType = { "cw_video_card" }) { video ->
                                             ContinueWatchingCard(
                                                 video = video,
                                                 appPreferences = appPreferences,
@@ -2749,15 +2796,20 @@ private fun ContinueWatchingCard(
         adaptive.isTablet -> 126.dp
         else -> 110.dp
     }
-    val progress = appPreferences.getVideoProgress(video.uri.toString())
-    val dur = if (video.duration > 0L) video.duration else appPreferences.getVideoDuration(video.uri.toString())
+    val progressRev = appPreferences.lastProgressUpdate.longValue
+    val progress = remember(video.uri, progressRev) { appPreferences.getVideoProgress(video.uri.toString()) }
+    val dur = remember(video.uri, video.duration, progressRev) {
+        if (video.duration > 0L) video.duration else appPreferences.getVideoDuration(video.uri.toString())
+    }
     val ratio = if (dur > 0L) (progress.toFloat() / dur).coerceIn(0f, 1f) else 0f
     val pct = (ratio * 100).toInt()
-    val cornerRadius = when (appPreferences.getUiCornerStyle()) {
+    val cornerStyle = remember(progressRev) { appPreferences.getUiCornerStyle() }
+    val cornerRadius = when (cornerStyle) {
         "SLEEK" -> 14.dp
         "EXTRA" -> 26.dp
         else -> 18.dp
     }
+    val cardShape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
 
     Box(
         modifier = Modifier
@@ -2765,11 +2817,11 @@ private fun ContinueWatchingCard(
             .height(cardHeight)
             .then(if (c.isMatte) Modifier else Modifier.shadow(
                 elevation = 8.dp,
-                shape = RoundedCornerShape(cornerRadius),
+                shape = cardShape,
                 ambientColor = c.cardShadowColor,
                 spotColor = c.cardShadowColor
             ))
-            .clip(RoundedCornerShape(cornerRadius))
+            .clip(cardShape)
             .background(if (c.isMatte) SolidColor(c.cardBg) else Brush.verticalGradient(listOf(c.cardBgElevated, c.cardBg)))
             .border(
                 width = 1.6.dp,
@@ -2780,7 +2832,7 @@ private fun ContinueWatchingCard(
                         c.accentBlue.copy(alpha = 0.45f)
                     )
                 ),
-                shape = RoundedCornerShape(cornerRadius)
+                shape = cardShape
             )
             .bounceClick(onClick = onClick, onLongClick = onLongPress)
     ) {
@@ -2935,18 +2987,21 @@ private fun RecentlyAddedVideoCard(
     val c = LocalAppColors.current
     val context = LocalContext.current
     val adaptive = rememberAdaptiveLayout()
-    val cardWidth = adaptive.carouselCardWidth(narrow = 160.dp, standard = 184.dp, tablet = 216.dp)
+    val cardWidth = adaptive.carouselCardWidth(narrow = 152.dp, standard = 172.dp, tablet = 204.dp)
     val cardHeight = when {
-        adaptive.isCompactNarrow -> 104.dp
-        adaptive.isTablet -> 134.dp
-        else -> 118.dp
+        adaptive.isCompactNarrow -> 98.dp
+        adaptive.isTablet -> 126.dp
+        else -> 110.dp
     }
-    val progress = appPreferences.getVideoProgress(video.uri.toString())
-    val cornerRadius = when (appPreferences.getUiCornerStyle()) {
+    val progressRev = appPreferences.lastProgressUpdate.longValue
+    val progress = remember(video.uri, progressRev) { appPreferences.getVideoProgress(video.uri.toString()) }
+    val cornerStyle = remember(progressRev) { appPreferences.getUiCornerStyle() }
+    val cornerRadius = when (cornerStyle) {
         "SLEEK" -> 14.dp
         "EXTRA" -> 26.dp
         else -> 18.dp
     }
+    val cardShape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
 
     Box(
         modifier = Modifier
@@ -2954,11 +3009,11 @@ private fun RecentlyAddedVideoCard(
             .height(cardHeight)
             .then(if (c.isMatte) Modifier else Modifier.shadow(
                 elevation = 8.dp,
-                shape = RoundedCornerShape(cornerRadius),
+                shape = cardShape,
                 ambientColor = c.cardShadowColor,
                 spotColor = c.cardShadowColor
             ))
-            .clip(RoundedCornerShape(cornerRadius))
+            .clip(cardShape)
             .background(if (c.isMatte) SolidColor(c.cardBg) else Brush.verticalGradient(listOf(c.cardBgElevated, c.cardBg)))
             .border(
                 width = 1.4.dp,
@@ -2966,7 +3021,7 @@ private fun RecentlyAddedVideoCard(
                     SolidColor(c.glassBorder)
                 } else if (progress > 0) Brush.verticalGradient(listOf(Color.White.copy(0.5f), c.accentBlue.copy(0.7f)))
                 else Brush.verticalGradient(listOf(c.cardBorderHighlight, c.glassBorder, c.cardBorderShadow)),
-                shape = RoundedCornerShape(cornerRadius)
+                shape = cardShape
             )
             .bounceClick(onClick = onClick, onLongClick = onLongPress)
     ) {

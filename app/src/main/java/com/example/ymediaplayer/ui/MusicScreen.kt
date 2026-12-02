@@ -41,6 +41,11 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -107,6 +112,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -127,10 +133,12 @@ import com.example.ymediaplayer.data.MusicRepository
 import com.example.ymediaplayer.data.OnlineMusicRepository
 import com.example.ymediaplayer.data.online.OnlineChartWindow
 import com.example.ymediaplayer.data.online.OnlineCollection
+import com.example.ymediaplayer.data.online.OnlineCountry
 import com.example.ymediaplayer.data.online.OnlineLanguage
 import com.example.ymediaplayer.data.online.OnlineMusicSource
 import com.example.ymediaplayer.data.online.OnlineSearchTab
 import com.example.ymediaplayer.data.online.OnlineVibeFilter
+import kotlinx.coroutines.flow.distinctUntilChanged
 import com.example.ymediaplayer.service.MusicService
 import com.example.ymediaplayer.player.LrclibLyricsManager
 import com.example.ymediaplayer.player.SongLyrics
@@ -405,22 +413,31 @@ fun MusicScreen(
     var selectedOnlineVibe by remember { mutableStateOf(OnlineVibeFilter.TRENDING) }
     var selectedOnlineLanguage by remember { mutableStateOf(OnlineLanguage.ALL) }
     var selectedOnlineWindow by remember { mutableStateOf(OnlineChartWindow.DAY) }
+    var selectedOnlineCountry by remember { mutableStateOf(OnlineCountry.INDIA) }
+    var showOnlineCountryMenu by remember { mutableStateOf(false) }
     var selectedOnlineSearchTab by remember { mutableStateOf(OnlineSearchTab.SONGS) }
     var onlineSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
     var onlineRecentSearches by remember { mutableStateOf<List<String>>(emptyList()) }
+    var offlineMusicRecentSearches by remember { mutableStateOf<List<String>>(emptyList()) }
     var onlineSongForOptions by remember { mutableStateOf<MusicItem?>(null) }
 
     LaunchedEffect(Unit) {
-        val (hist, favs, recents) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            Triple(
+        val (hist, favs, recents, offlineRecents) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            listOf(
                 appPreferences.getOnlinePlayedHistory(),
                 appPreferences.getOnlineFavoriteSongs(),
-                appPreferences.getOnlineRecentSearches()
+                appPreferences.getOnlineRecentSearches(),
+                appPreferences.getOfflineMusicRecentSearches()
             )
         }
-        onlineHistorySongs = hist
-        onlineFavoriteSongs = favs
-        onlineRecentSearches = recents
+        @Suppress("UNCHECKED_CAST")
+        onlineHistorySongs = hist as List<MusicItem>
+        @Suppress("UNCHECKED_CAST")
+        onlineFavoriteSongs = favs as List<MusicItem>
+        @Suppress("UNCHECKED_CAST")
+        onlineRecentSearches = recents as List<String>
+        @Suppress("UNCHECKED_CAST")
+        offlineMusicRecentSearches = offlineRecents as List<String>
     }
 
     var allSongs by remember { mutableStateOf<List<MusicItem>>(MusicRepository.getCachedMusic() ?: emptyList()) }
@@ -527,11 +544,23 @@ fun MusicScreen(
     // Library Filtering & Search
     var searchQuery by remember { mutableStateOf("") }
     var isSearching by remember { mutableStateOf(false) }
+    var isMusicSearchBarFocused by remember { mutableStateOf(false) }
     val searchFocusRequester = remember { FocusRequester() }
+    val musicFocusManager = LocalFocusManager.current
     LaunchedEffect(isSearching) {
         if (isSearching) {
             kotlinx.coroutines.delay(150)
             try { searchFocusRequester.requestFocus() } catch (_: Exception) {}
+        }
+    }
+    LaunchedEffect(musicMode, searchQuery) {
+        if (musicMode == "OFFLINE") {
+            val trimmed = searchQuery.trim()
+            if (trimmed.length >= 2) {
+                delay(950L)
+                appPreferences.addOfflineMusicRecentSearch(trimmed)
+                offlineMusicRecentSearches = appPreferences.getOfflineMusicRecentSearches()
+            }
         }
     }
 
@@ -554,6 +583,7 @@ fun MusicScreen(
         selectedOnlineVibe,
         selectedOnlineLanguage,
         selectedOnlineWindow,
+        selectedOnlineCountry,
         selectedOnlineSearchTab,
         onlineReloadNonce
     ) {
@@ -566,7 +596,8 @@ fun MusicScreen(
             selectedOnlineSearchTab.name,
             selectedOnlineVibe,
             selectedOnlineLanguage,
-            selectedOnlineWindow
+            selectedOnlineWindow,
+            selectedOnlineCountry.code
         ).joinToString("|")
         val isManualReload = lastLoadedReloadNonce >= 0 && onlineReloadNonce != lastLoadedReloadNonce
         if (!isManualReload && requestKey == lastLoadedOnlineKey && onlineError == null) {
@@ -580,8 +611,10 @@ fun MusicScreen(
         if (trimmedQuery.isNotBlank()) {
             if (selectedOnlineSearchTab == OnlineSearchTab.SONGS) {
                 onlineCollections = emptyList()
+                onlineSongs = emptyList()
             } else {
                 onlineSongs = emptyList()
+                onlineCollections = emptyList()
             }
             if (lastDebouncedSearchQuery != trimmedQuery) {
                 delay(350L)
@@ -598,7 +631,10 @@ fun MusicScreen(
                         lastLoadedOnlineKey = requestKey
                         lastLoadedReloadNonce = onlineReloadNonce
                     },
-                    onFailure = { error -> onlineError = error.message ?: "Could not search online songs" }
+                    onFailure = { error ->
+                        onlineSongs = emptyList()
+                        onlineError = error.message ?: "Could not search online songs"
+                    }
                 )
             } else {
                 onlineRepository.searchCollections(
@@ -612,7 +648,10 @@ fun MusicScreen(
                         lastLoadedOnlineKey = requestKey
                         lastLoadedReloadNonce = onlineReloadNonce
                     },
-                    onFailure = { error -> onlineError = error.message ?: "Could not search ${selectedOnlineSearchTab.label.lowercase()}" }
+                    onFailure = { error ->
+                        onlineCollections = emptyList()
+                        onlineError = error.message ?: "Could not search ${selectedOnlineSearchTab.label.lowercase()}"
+                    }
                 )
             }
             if (trimmedQuery.length >= 2) {
@@ -628,7 +667,8 @@ fun MusicScreen(
                 vibe = selectedOnlineVibe,
                 language = selectedOnlineLanguage,
                 window = selectedOnlineWindow,
-                forceRefresh = isManualReload
+                forceRefresh = isManualReload,
+                country = selectedOnlineCountry
             ).fold(
                 onSuccess = { tracks ->
                     onlineSongs = tracks
@@ -685,8 +725,10 @@ fun MusicScreen(
             selectedPlaylist = null
         } else if (searchQuery.isNotEmpty()) {
             searchQuery = ""
-        } else if (isSearching) {
+        } else if (isSearching || isMusicSearchBarFocused) {
             isSearching = false
+            isMusicSearchBarFocused = false
+            musicFocusManager.clearFocus()
         }
     }
 
@@ -1235,14 +1277,37 @@ fun MusicScreen(
     val onlineSearchListState = rememberLazyListState()
     val onlineCollectionListState = rememberLazyListState()
 
-    var isHeaderCollapsed by remember { mutableStateOf(false) }
-    var headerScrollDeltaAccum by remember { mutableFloatStateOf(0f) }
-    val effectiveHeaderCollapsed = isHeaderCollapsed && !isSearching && searchQuery.isBlank()
-    val headerCollapseFraction by animateFloatAsState(
-        targetValue = if (effectiveHeaderCollapsed) 1f else 0f,
-        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-        label = "music_header_collapse"
-    )
+    val activeMusicListState = when {
+        musicMode == "ONLINE" -> when {
+            selectedOnlineCollection != null -> onlineCollectionListState
+            searchQuery.isNotBlank() -> onlineSearchListState
+            selectedOnlineSection == OnlineLibrarySection.HISTORY -> onlineHistoryListState
+            selectedOnlineSection == OnlineLibrarySection.FAVORITES -> onlineFavoritesListState
+            else -> onlineFeedListState
+        }
+        searchQuery.isNotEmpty() -> offlineSearchListState
+        else -> when (selectedCategory) {
+            "Explore" -> exploreListState
+            "Recent" -> recentListState
+            "Recordings" -> recordingsListState
+            "Ringtones" -> ringtonesListState
+            "Artists" -> artistsListState
+            "Albums" -> albumsListState
+            "Playlists" -> playlistsListState
+            "Favorites" -> favoritesListState
+            else -> tracksListState
+        }
+    }
+
+    var headerHeightPx by remember { mutableFloatStateOf(0f) }
+    val headerOffsetAnim = remember { Animatable(0f) }
+    val headerScope = rememberCoroutineScope()
+    val canCollapseHeader = !isSearching && searchQuery.isBlank()
+    LaunchedEffect(canCollapseHeader) {
+        if (!canCollapseHeader && headerOffsetAnim.value != 0f) {
+            headerOffsetAnim.animateTo(0f, tween(durationMillis = 260, easing = FastOutSlowInEasing))
+        }
+    }
     LaunchedEffect(
         musicMode,
         selectedArtist,
@@ -1253,36 +1318,68 @@ fun MusicScreen(
         selectedOnlineSearchTab,
         isSearching
     ) {
-        isHeaderCollapsed = false
-        headerScrollDeltaAccum = 0f
+        if (headerOffsetAnim.value != 0f) {
+            headerOffsetAnim.animateTo(0f, tween(durationMillis = 260, easing = FastOutSlowInEasing))
+        }
+    }
+    LaunchedEffect(activeMusicListState) {
+        snapshotFlow {
+            !activeMusicListState.isScrollInProgress &&
+                activeMusicListState.firstVisibleItemIndex == 0 &&
+                activeMusicListState.firstVisibleItemScrollOffset == 0
+        }.distinctUntilChanged().collect { atTopAndIdle ->
+            if (atTopAndIdle && headerOffsetAnim.value < -0.5f) {
+                headerOffsetAnim.animateTo(0f, tween(durationMillis = 280, easing = FastOutSlowInEasing))
+            }
+        }
     }
     val musicHeaderNestedScroll = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source != NestedScrollSource.UserInput) return Offset.Zero
+                if (!canCollapseHeader || headerHeightPx <= 1f) return Offset.Zero
                 val dy = available.y
-                if (dy < -1f) {
-                    headerScrollDeltaAccum = if (headerScrollDeltaAccum < 0f) headerScrollDeltaAccum + dy else dy
-                    if (!isHeaderCollapsed && headerScrollDeltaAccum <= -24f) {
-                        isHeaderCollapsed = true
-                        headerScrollDeltaAccum = 0f
-                    }
-                } else if (dy > 1f) {
-                    headerScrollDeltaAccum = if (headerScrollDeltaAccum > 0f) headerScrollDeltaAccum + dy else dy
-                    if (isHeaderCollapsed && headerScrollDeltaAccum >= 24f) {
-                        isHeaderCollapsed = false
-                        headerScrollDeltaAccum = 0f
+                if (dy < 0f && headerOffsetAnim.value > -headerHeightPx) {
+                    val prev = headerOffsetAnim.value
+                    val next = (prev + dy).coerceIn(-headerHeightPx, 0f)
+                    val consumed = next - prev
+                    if (consumed != 0f) {
+                        headerScope.launch { headerOffsetAnim.snapTo(next) }
+                        return Offset(0f, consumed)
                     }
                 }
                 return Offset.Zero
             }
 
-            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && available.y > 4f && isHeaderCollapsed) {
-                    isHeaderCollapsed = false
-                    headerScrollDeltaAccum = 0f
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (!canCollapseHeader || headerHeightPx <= 1f) return Offset.Zero
+                val dy = available.y
+                if (dy > 0f && headerOffsetAnim.value < 0f) {
+                    val prev = headerOffsetAnim.value
+                    val next = (prev + dy).coerceIn(-headerHeightPx, 0f)
+                    val used = next - prev
+                    if (used != 0f) {
+                        headerScope.launch { headerOffsetAnim.snapTo(next) }
+                        return Offset(0f, used)
+                    }
                 }
                 return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (!canCollapseHeader || headerHeightPx <= 1f) return Velocity.Zero
+                val current = headerOffsetAnim.value
+                if (current < 0f && current > -headerHeightPx) {
+                    val target = if (current <= -headerHeightPx * 0.35f) -headerHeightPx else 0f
+                    headerOffsetAnim.animateTo(
+                        targetValue = target,
+                        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+                    )
+                }
+                return Velocity.Zero
             }
         }
     }
@@ -1523,7 +1620,14 @@ fun MusicScreen(
                         .layout { measurable, constraints ->
                             val placeable = measurable.measure(constraints)
                             val fullH = placeable.height
-                            val offsetInt = -(fullH * headerCollapseFraction).roundToInt().coerceIn(0, fullH)
+                            if (headerHeightPx != fullH.toFloat()) {
+                                headerHeightPx = fullH.toFloat()
+                            }
+                            val offsetInt = if (canCollapseHeader) {
+                                headerOffsetAnim.value.roundToInt().coerceIn(-fullH, 0)
+                            } else {
+                                0
+                            }
                             val visibleH = (fullH + offsetInt).coerceAtLeast(0)
                             layout(placeable.width, visibleH) {
                                 placeable.placeRelative(0, offsetInt)
@@ -1558,7 +1662,31 @@ fun MusicScreen(
                             ),
                             cursorBrush = SolidColor(c.accentBlue),
                             singleLine = true,
-                            modifier = Modifier.weight(1f),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    val trimmed = searchQuery.trim()
+                                    if (trimmed.length >= 2) {
+                                        if (musicMode == "ONLINE") {
+                                            appPreferences.addOnlineRecentSearch(trimmed)
+                                            onlineRecentSearches = appPreferences.getOnlineRecentSearches()
+                                        } else {
+                                            appPreferences.addOfflineMusicRecentSearch(trimmed)
+                                            offlineMusicRecentSearches = appPreferences.getOfflineMusicRecentSearches()
+                                        }
+                                    }
+                                    musicFocusManager.clearFocus()
+                                }
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(searchFocusRequester)
+                                .onFocusChanged { focusState ->
+                                    isMusicSearchBarFocused = focusState.isFocused
+                                    if (focusState.isFocused) {
+                                        isSearching = true
+                                    }
+                                },
                             decorationBox = { innerTextField ->
                                 if (searchQuery.isEmpty()) {
                                     Text(
@@ -1652,13 +1780,17 @@ fun MusicScreen(
                             selectedOnlineSection = OnlineLibrarySection.DISCOVER
                             if (selectedOnlineSource != src) {
                                 selectedOnlineSource = src
+                                selectedOnlineVibe = OnlineVibeFilter.TRENDING
+                                selectedOnlineWindow = OnlineChartWindow.DAY
+                                selectedOnlineLanguage = OnlineLanguage.ALL
+                                selectedOnlineCountry = OnlineCountry.INDIA
                                 onlineSongs = emptyList()
                                 onlineCollections = emptyList()
                                 onlineError = null
                             }
                         }
                     )
-                    if (isSearching || searchQuery.isNotBlank()) {
+                    if (isSearching || isMusicSearchBarFocused || searchQuery.isNotBlank()) {
                         OnlineSearchControls(
                             selectedTab = selectedOnlineSearchTab,
                             suggestions = onlineSuggestions,
@@ -1668,6 +1800,12 @@ fun MusicScreen(
                             onPickQuery = { picked ->
                                 searchQuery = picked
                                 isSearching = true
+                                appPreferences.addOnlineRecentSearch(picked)
+                                onlineRecentSearches = appPreferences.getOnlineRecentSearches()
+                            },
+                            onDeleteRecent = { term ->
+                                appPreferences.removeOnlineRecentSearch(term)
+                                onlineRecentSearches = appPreferences.getOnlineRecentSearches()
                             },
                             onClearRecent = {
                                 appPreferences.clearOnlineRecentSearches()
@@ -1691,6 +1829,21 @@ fun MusicScreen(
                 }
 
                 // ─── Modern Online Category Pills ───────────────────────────
+                if (musicMode == "OFFLINE" && (isMusicSearchBarFocused || isSearching) && searchQuery.isBlank() && offlineMusicRecentSearches.isNotEmpty()) {
+                    RecentSearchHistoryRow(
+                        recentSearches = offlineMusicRecentSearches,
+                        onPickQuery = { term ->
+                            searchQuery = term
+                            isSearching = true
+                            appPreferences.addOfflineMusicRecentSearch(term)
+                            offlineMusicRecentSearches = appPreferences.getOfflineMusicRecentSearches()
+                        },
+                        onDeleteQuery = { term ->
+                            appPreferences.removeOfflineMusicRecentSearch(term)
+                            offlineMusicRecentSearches = appPreferences.getOfflineMusicRecentSearches()
+                        }
+                    )
+                }
                 if (musicMode == "OFFLINE" && !isSearching && searchQuery.isEmpty()) {
                     val categories = remember(includeRecordings, includeRingtones) {
                         buildList {
@@ -1879,7 +2032,7 @@ fun MusicScreen(
                             selectedOnlineSection == OnlineLibrarySection.FAVORITES -> onlineFavoritesListState
                             else -> onlineFeedListState
                         },
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.fillMaxSize().smoothFrameRate(LocalObservedRefreshRate.current),
                         contentPadding = PaddingValues(bottom = if (currentlyPlaying != null) 210.dp else 120.dp)
                     ) {
                         item(key = "music_online_top_anchor") { Spacer(Modifier.height(1.dp)) }
@@ -1938,13 +2091,21 @@ fun MusicScreen(
                             }
                         } else {
                             item {
+                                val showCountryPicker = searchQuery.isBlank() &&
+                                    selectedOnlineSection == OnlineLibrarySection.DISCOVER &&
+                                    selectedOnlineVibe.supportsWindow &&
+                                    selectedOnlineLanguage == OnlineLanguage.ALL
                                 val titleText = when {
                                     searchQuery.isNotBlank() -> "${selectedOnlineSearchTab.label.uppercase(Locale.getDefault())} RESULTS"
                                     selectedOnlineSection == OnlineLibrarySection.HISTORY -> "ONLINE HISTORY (${onlineHistorySongs.size}/100)"
                                     selectedOnlineSection == OnlineLibrarySection.FAVORITES -> "ONLINE FAVORITES (${onlineFavoriteSongs.size})"
                                     selectedOnlineVibe.supportsWindow -> {
-                                        val langTag = if (selectedOnlineLanguage == OnlineLanguage.ALL) "INDIA" else selectedOnlineLanguage.shortLabel.uppercase(Locale.getDefault())
-                                        "${selectedOnlineWindow.subtitleLabel.uppercase(Locale.getDefault())} ${selectedOnlineVibe.label.uppercase(Locale.getDefault())} · $langTag"
+                                        if (selectedOnlineLanguage == OnlineLanguage.ALL) {
+                                            "${selectedOnlineWindow.subtitleLabel.uppercase(Locale.getDefault())} ${selectedOnlineVibe.label.uppercase(Locale.getDefault())}"
+                                        } else {
+                                            val langTag = selectedOnlineLanguage.shortLabel.uppercase(Locale.getDefault())
+                                            "${selectedOnlineWindow.subtitleLabel.uppercase(Locale.getDefault())} ${selectedOnlineVibe.label.uppercase(Locale.getDefault())} · $langTag"
+                                        }
                                     }
                                     else -> {
                                         val langTag = if (selectedOnlineLanguage == OnlineLanguage.ALL) "" else " · ${selectedOnlineLanguage.shortLabel.uppercase(Locale.getDefault())}"
@@ -1969,16 +2130,73 @@ fun MusicScreen(
                                             else -> OnlineSourceBrandIcon(selectedOnlineSource, size = 18.dp)
                                         }
                                         Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            titleText,
-                                            color = c.textPrimary,
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            letterSpacing = 0.8.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
+                                        Row(
+                                            modifier = Modifier.weight(1f),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                titleText,
+                                                color = c.textPrimary,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                letterSpacing = 0.8.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (showCountryPicker) {
+                                                Spacer(Modifier.width(6.dp))
+                                                Box {
+                                                    val chipShape = RoundedCornerShape(8.dp)
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        modifier = Modifier
+                                                            .clip(chipShape)
+                                                            .background(c.cardBgElevated)
+                                                            .border(1.dp, c.glassBorder, chipShape)
+                                                            .clickable { showOnlineCountryMenu = true }
+                                                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = "${selectedOnlineCountry.flag} ${selectedOnlineCountry.label.uppercase(Locale.getDefault())}",
+                                                            color = c.accentBlue,
+                                                            fontSize = 10.5.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            letterSpacing = 0.5.sp,
+                                                            maxLines = 1
+                                                        )
+                                                        Spacer(Modifier.width(2.dp))
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                                                            contentDescription = "Select country",
+                                                            tint = c.accentBlue,
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                    }
+                                                    DropdownMenu(
+                                                        expanded = showOnlineCountryMenu,
+                                                        onDismissRequest = { showOnlineCountryMenu = false },
+                                                        modifier = Modifier.background(c.cardBgElevated)
+                                                    ) {
+                                                        OnlineCountry.entries.forEach { country ->
+                                                            DropdownMenuItem(
+                                                                text = {
+                                                                    Text(
+                                                                        "${country.flag} ${country.label}",
+                                                                        color = if (country == selectedOnlineCountry) c.accentBlue else c.textPrimary,
+                                                                        fontSize = 13.sp,
+                                                                        fontWeight = if (country == selectedOnlineCountry) FontWeight.Bold else FontWeight.Medium
+                                                                    )
+                                                                },
+                                                                onClick = {
+                                                                    selectedOnlineCountry = country
+                                                                    showOnlineCountryMenu = false
+                                                                }
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                         if (loadingNow) {
                                             Spacer(Modifier.width(8.dp))
                                             CircularProgressIndicator(color = c.accentBlue, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
@@ -2019,7 +2237,11 @@ fun MusicScreen(
                         }
 
                         if (showingCollections) {
-                            itemsIndexed(onlineCollections, key = { idx, col -> "col_${idx}_${col.source.id}_${col.id}" }) { _, col ->
+                            itemsIndexed(
+                                items = onlineCollections,
+                                key = { idx, col -> "col_${idx}_${col.source.id}_${col.id}" },
+                                contentType = { _, _ -> "online_collection_row" }
+                            ) { _, col ->
                                 OnlineCollectionRow(
                                     collection = col,
                                     onClick = { selectedOnlineCollection = col }
@@ -2028,18 +2250,20 @@ fun MusicScreen(
                         } else {
                             items(
                                 count = visibleSongs.size,
-                                key = { idx -> "online_${visibleSongs[idx].uri}_$idx" }
+                                key = { idx -> "online_${visibleSongs[idx].uri}_$idx" },
+                                contentType = { "music_row" }
                             ) { idx ->
                                 val song = visibleSongs[idx]
                                 val isCurrent = currentlyPlaying?.uri == song.uri
-                                val playRev = appPreferences.lastProgressUpdate.longValue
-                                val playCount = remember(song.uri, playRev) {
-                                    appPreferences.getPlayCount(song.uri.toString())
-                                }
+                                val isHistoryTab = showingPersonalOnlineTab && selectedOnlineSection == OnlineLibrarySection.HISTORY
                                 val sourceBadge = if (showingPersonalOnlineTab) {
                                     if (com.example.ymediaplayer.data.online.JioSaavnClient.isJioSaavnUri(song.uri)) "JioSaavn" else "YT Music"
                                 } else null
-                                val historyBadge = if (showingPersonalOnlineTab && selectedOnlineSection == OnlineLibrarySection.HISTORY) {
+                                val historyBadge = if (isHistoryTab) {
+                                    val playRev = appPreferences.lastProgressUpdate.longValue
+                                    val playCount = remember(song.uri, playRev) {
+                                        appPreferences.getPlayCount(song.uri.toString())
+                                    }
                                     val countText = if (playCount > 0) {
                                         if (playCount == 1) "Played 1 time" else "Played $playCount times"
                                     } else null
@@ -5474,6 +5698,8 @@ fun FullScreenMusicPlayer(
         minOf(screenWidthDp - 72, screenHeightDp - (430 + storyReserveDp)).coerceIn(200, 312).dp
     }
     val bigCardSize = baseBigCardSize * 1.02f * 1.01f
+    val squareCardSize = bigCardSize * 1.01f * 1.01f
+    val spectrumCardSize = bigCardSize * 1.02f
     val baseVinylSize = if (isTwoPaneLandscape) {
         minOf((screenWidthDp / 2) - 72, screenHeightDp - (128 + storyReserveDp)).coerceIn(180, 340).dp
     } else if (adaptive.isCompactNarrow || screenHeightDp < 760) {
@@ -5483,7 +5709,7 @@ fun FullScreenMusicPlayer(
     } else {
         minOf(screenWidthDp - 64, screenHeightDp - (415 + storyReserveDp)).coerceIn(210, 314).dp
     }
-    val vinylSize = baseVinylSize * 1.02f
+    val vinylSize = baseVinylSize * 1.02f * 1.02f
     val fullLyricsPaneHeight = when {
         isTwoPaneLandscape -> (screenHeightDp - 120).coerceIn(180, 340).dp
         adaptive.isCompactNarrow || screenHeightDp < 760 -> 252.dp
@@ -5493,7 +5719,8 @@ fun FullScreenMusicPlayer(
     val alignedVolumePillHeight = when {
         isFullLyricsOpen -> fullLyricsPaneHeight
         artworkStyle.uppercase() == "VINYL" -> vinylSize
-        else -> bigCardSize
+        artworkStyle.uppercase() == "SPECTRUM" -> spectrumCardSize
+        else -> squareCardSize
     }
 
     val musicBackdropLayer = rememberGraphicsLayer()
@@ -5940,7 +6167,7 @@ fun FullScreenMusicPlayer(
                             detectTapGestures(
                                 onTap = {
                                     view.performHaptic(HapticType.LIGHT)
-                                    updateLyricsMode(MusicLyricsMode.FULL_VIEW)
+                                    onToggleArtworkStyle()
                                 },
                                 onDoubleTap = {
                                     if (!latestIsFavorite) {
@@ -5957,7 +6184,13 @@ fun FullScreenMusicPlayer(
                     // Calm, soft ambient backdrop behind artwork; reads energy only in graphicsLayer draw phase.
                     Box(
                         modifier = Modifier
-                            .size(if (artworkStyle.uppercase() == "VINYL") vinylSize + 24.dp else bigCardSize + 18.dp)
+                            .size(
+                                when (artworkStyle.uppercase()) {
+                                    "VINYL" -> vinylSize + 24.dp
+                                    "SPECTRUM" -> spectrumCardSize + 18.dp
+                                    else -> squareCardSize + 18.dp
+                                }
+                            )
                             .clip(CircleShape)
                             .graphicsLayer {
                                 alpha = if (isPlaying) {
@@ -6128,7 +6361,7 @@ fun FullScreenMusicPlayer(
                                                             delay(370L)
                                                             if (lastDiscTapTime == now) {
                                                                 view.performHaptic(HapticType.LIGHT)
-                                                                updateLyricsMode(MusicLyricsMode.FULL_VIEW)
+                                                                onToggleArtworkStyle()
                                                                 lastDiscTapTime = 0L
                                                             }
                                                         }
@@ -6356,7 +6589,7 @@ fun FullScreenMusicPlayer(
                             energy = { visualFrameTick; smoothEnergyState.floatValue },
                             bands = { displayBands },
                             waveform = { displayWave },
-                            cardSize = bigCardSize,
+                            cardSize = if (currentTheme == "SPECTRUM") spectrumCardSize else squareCardSize,
                             bass = { visualFrameTick; smoothBassState.floatValue },
                             spectrum = { visualFrameTick; displaySpectrum }
                         )
@@ -6475,7 +6708,7 @@ fun FullScreenMusicPlayer(
                         Icon(
                             if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                             contentDescription = "Favorite",
-                            tint = if (isFavorite) Color(0xFFFF4D6D) else (if (useLightCanvasControls) Color.White.copy(0.75f) else Color(0xFF94A3B8)),
+                            tint = if (isFavorite) Color(0xFFFF4D6D) else Color.White,
                             modifier = Modifier
                                 .size(if (screenHeightDp < 700) 28.dp else 32.dp)
                                 .graphicsLayer {

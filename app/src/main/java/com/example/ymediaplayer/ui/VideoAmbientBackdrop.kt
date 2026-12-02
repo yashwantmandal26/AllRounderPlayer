@@ -1,6 +1,13 @@
 package com.example.ymediaplayer.ui
 
 import android.graphics.Bitmap
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.RuntimeShader
+import android.graphics.Shader
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.view.PixelCopy
@@ -34,7 +41,9 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -50,7 +59,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -361,29 +372,134 @@ internal fun VideoAmbientBackdrop(
     val effectiveGlow = glowStrength.coerceIn(0.2f, 2.0f)
     val layerAlpha = (effectiveGlow * 0.94f).coerceIn(0.18f, 1.0f)
 
+    val dstInPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
+            isDither = true
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+        }
+    }
+    val agslFeatherShader = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            runCatching {
+                RuntimeShader(
+                    """
+                    uniform float2 uSize;
+                    uniform float4 uVert; // (fadeTopZero, peakTop, peakBottom, fadeBottomZero) normalized 0..1
+                    uniform float4 uHoriz; // (fadeLeftZero, peakLeft, peakRight, fadeRightZero) normalized 0..1
+                    uniform float uUseHoriz;
+
+                    float raisedCosine(float x, float a, float b) {
+                        float t = clamp((x - a) / max(b - a, 0.0001), 0.0, 1.0);
+                        return 0.5 - 0.5 * cos(3.14159265 * t);
+                    }
+
+                    half4 main(float2 fragCoord) {
+                        float ny = fragCoord.y / max(uSize.y, 1.0);
+                        float ay = 1.0;
+                        if (ny < uVert.y) {
+                            ay = raisedCosine(ny, uVert.x, uVert.y);
+                        } else if (ny > uVert.z) {
+                            ay = 1.0 - raisedCosine(ny, uVert.z, uVert.w);
+                        }
+
+                        float ax = 1.0;
+                        if (uUseHoriz > 0.5) {
+                            float nx = fragCoord.x / max(uSize.x, 1.0);
+                            if (nx < uHoriz.y) {
+                                ax = raisedCosine(nx, uHoriz.x, uHoriz.y);
+                            } else if (nx > uHoriz.z) {
+                                ax = 1.0 - raisedCosine(nx, uHoriz.z, uHoriz.w);
+                            }
+                        }
+
+                        // Interleaved Gradient Noise dithering to eliminate 8-bit OLED banding
+                        float ign = fract(52.9829189 * fract(dot(fragCoord, float2(0.06711056, 0.00583715))));
+                        float a = clamp(ay * ax + (ign - 0.5) * (1.5 / 255.0), 0.0, 1.0);
+                        if (ay <= 0.0001 || ax <= 0.0001) {
+                            a = 0.0;
+                        }
+                        return half4(0.0, 0.0, 0.0, half(a));
+                    }
+                    """.trimIndent()
+                )
+            }.getOrNull()
+        } else {
+            null
+        }
+    }
+
+    fun computeAmbientBounds(
+        screenW: Float,
+        screenH: Float,
+        image: ImageBitmap
+    ): FloatArray {
+        val imgW = image.width.toFloat().coerceAtLeast(1f)
+        val imgH = image.height.toFloat().coerceAtLeast(1f)
+        val imgAspect = imgW / imgH
+        val screenAspect = screenW / screenH
+        val (vidW, vidH) = if (screenAspect > imgAspect) {
+            (screenH * imgAspect) to screenH
+        } else {
+            screenW to (screenW / imgAspect)
+        }
+        val targetW = vidW * ambientScale
+        val targetH = vidH * ambientScale
+        val dstLeft = ((screenW - targetW) / 2f).roundToInt().toFloat()
+        val dstTop = ((screenH - targetH) / 2f).roundToInt().toFloat()
+        val dstWidth = targetW.roundToInt().coerceAtLeast(1).toFloat()
+        val dstHeight = targetH.roundToInt().coerceAtLeast(1).toFloat()
+        return floatArrayOf(dstLeft, dstTop, dstLeft + dstWidth, dstTop + dstHeight)
+    }
+
+    fun buildCosineStops(
+        fadeStart: Float,
+        peakStart: Float,
+        peakEnd: Float,
+        fadeEnd: Float
+    ): Pair<IntArray, FloatArray> {
+        val stepsPerSide = 12
+        val total = 2 + stepsPerSide * 2
+        val colors = IntArray(total)
+        val positions = FloatArray(total)
+        var idx = 0
+        colors[idx] = 0x00000000
+        positions[idx++] = 0f
+        for (i in 0 until stepsPerSide) {
+            val t = i.toFloat() / (stepsPerSide - 1).toFloat()
+            val pos = fadeStart + (peakStart - fadeStart) * t
+            val alpha = (0.5 - 0.5 * cos(PI * t)).toFloat().coerceIn(0f, 1f)
+            colors[idx] = ((alpha * 255f).roundToInt().coerceIn(0, 255) shl 24)
+            positions[idx++] = pos.coerceIn(0f, 1f)
+        }
+        for (i in 0 until stepsPerSide) {
+            val t = i.toFloat() / (stepsPerSide - 1).toFloat()
+            val pos = peakEnd + (fadeEnd - peakEnd) * t
+            val alpha = (1.0 - (0.5 - 0.5 * cos(PI * t))).toFloat().coerceIn(0f, 1f)
+            colors[idx] = ((alpha * 255f).roundToInt().coerceIn(0, 255) shl 24)
+            positions[idx++] = pos.coerceIn(0f, 1f)
+        }
+        colors[idx] = 0x00000000
+        positions[idx] = 1f
+        return colors to positions
+    }
+
+    // Offscreen-composited Ambient Glow Layer: blur first, then apply dithered cosine DstIn feathering
     Box(
         Modifier
             .fillMaxSize()
-            .blur(radius = 20.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
+            .graphicsLayer {
+                alpha = layerAlpha
+                compositingStrategy = CompositingStrategy.Offscreen
+            }
     ) {
-        // Offscreen-composited Ambient Glow Layer with full-canvas DstIn feathering
         Box(
             Modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    alpha = layerAlpha
-                    compositingStrategy = CompositingStrategy.Offscreen
-                }
+                .blur(radius = 26.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
                 .drawBehind {
                     val cf = crossfadeAlpha.value.coerceIn(0f, 1f)
                     val prev = previousFrame.value
                     val curr = currentFrame.value
-
-                    var drawnLeft = 0
-                    var drawnTop = 0
-                    var drawnRight = 0
-                    var drawnBottom = 0
-                    var hasDrawn = false
 
                     fun DrawScope.renderAmbientImage(image: ImageBitmap, alphaRatio: Float) {
                         if (alphaRatio <= 0.005f) return
@@ -391,30 +507,11 @@ internal fun VideoAmbientBackdrop(
                         val screenH = size.height
                         if (screenW <= 0f || screenH <= 0f) return
 
-                        val imgW = image.width.toFloat().coerceAtLeast(1f)
-                        val imgH = image.height.toFloat().coerceAtLeast(1f)
-                        val imgAspect = imgW / imgH
-                        val screenAspect = screenW / screenH
-
-                        val (vidW, vidH) = if (screenAspect > imgAspect) {
-                            (screenH * imgAspect) to screenH
-                        } else {
-                            screenW to (screenW / imgAspect)
-                        }
-
-                        val targetW = vidW * ambientScale
-                        val targetH = vidH * ambientScale
-
-                        val dstLeft = ((screenW - targetW) / 2f).roundToInt()
-                        val dstTop = ((screenH - targetH) / 2f).roundToInt()
-                        val dstWidth = targetW.roundToInt().coerceAtLeast(1)
-                        val dstHeight = targetH.roundToInt().coerceAtLeast(1)
-
-                        drawnLeft = dstLeft
-                        drawnTop = dstTop
-                        drawnRight = dstLeft + dstWidth
-                        drawnBottom = dstTop + dstHeight
-                        hasDrawn = true
+                        val bounds = computeAmbientBounds(screenW, screenH, image)
+                        val dstLeft = bounds[0].roundToInt()
+                        val dstTop = bounds[1].roundToInt()
+                        val dstWidth = (bounds[2] - bounds[0]).roundToInt().coerceAtLeast(1)
+                        val dstHeight = (bounds[3] - bounds[1]).roundToInt().coerceAtLeast(1)
 
                         drawImage(
                             image = image,
@@ -432,82 +529,76 @@ internal fun VideoAmbientBackdrop(
                     if (curr != null) {
                         renderAmbientImage(curr, if (prev != null) cf else 1f)
                     }
+                }
+        )
 
-                    // Full-canvas DstIn feathering inset slightly inside the integer bitmap bounds
-                    // guarantees 0 alpha at and beyond every edge so no 1px horizontal/vertical line can ever remain.
-                    if (hasDrawn && size.height > 8f && size.width > 8f) {
-                        val h = size.height
-                        val w = size.width
-                        val visTop = drawnTop.toFloat().coerceIn(0f, h)
-                        val visBottom = drawnBottom.toFloat().coerceIn(0f, h)
-                        if (visBottom > visTop + 4f) {
-                            val t0 = (visTop / h).coerceIn(0f, 0.45f)
-                            val b0 = (visBottom / h).coerceIn(0.55f, 1f)
-                            val span = (b0 - t0).coerceAtLeast(0.05f)
-                            val inset = (span * 0.015f).coerceAtLeast(3f / h)
-                            val fadeTopZero = (t0 + inset).coerceAtMost(t0 + span * 0.07f)
-                            val fadeBottomZero = (b0 - inset).coerceAtLeast(b0 - span * 0.07f)
+        // Dithered raised-cosine DstIn feathering over the blurred layer eliminates 8-bit OLED banding
+        Box(
+            Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    val refImage = currentFrame.value ?: previousFrame.value ?: return@drawBehind
+                    val h = size.height
+                    val w = size.width
+                    if (h <= 8f || w <= 8f) return@drawBehind
 
-                            val stops = buildList {
-                                add(0.00f to Color.Transparent)
-                                if (fadeTopZero > 0.001f) add(fadeTopZero to Color.Transparent)
-                                add((t0 + span * 0.09f) to Color.Black.copy(alpha = 0.08f))
-                                add((t0 + span * 0.20f) to Color.Black.copy(alpha = 0.42f))
-                                add((t0 + span * 0.32f) to Color.Black.copy(alpha = 0.85f))
-                                add((t0 + span * 0.40f) to Color.Black)
-                                add((t0 + span * 0.60f) to Color.Black)
-                                add((t0 + span * 0.68f) to Color.Black.copy(alpha = 0.85f))
-                                add((t0 + span * 0.80f) to Color.Black.copy(alpha = 0.42f))
-                                add((t0 + span * 0.91f) to Color.Black.copy(alpha = 0.08f))
-                                if (fadeBottomZero < 0.999f) add(fadeBottomZero to Color.Transparent)
-                                add(1.00f to Color.Transparent)
-                            }.sortedBy { it.first }
+                    val bounds = computeAmbientBounds(w, h, refImage)
+                    val drawnLeft = bounds[0]
+                    val drawnTop = bounds[1]
+                    val drawnRight = bounds[2]
+                    val drawnBottom = bounds[3]
 
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    colorStops = stops.toTypedArray(),
-                                    startY = 0f,
-                                    endY = h
-                                ),
-                                topLeft = Offset.Zero,
-                                size = size,
-                                blendMode = BlendMode.DstIn
+                    val visTop = drawnTop.coerceIn(0f, h)
+                    val visBottom = drawnBottom.coerceIn(0f, h)
+                    if (visBottom <= visTop + 4f) return@drawBehind
+
+                    val t0 = (visTop / h).coerceIn(0f, 0.45f)
+                    val b0 = (visBottom / h).coerceIn(0.55f, 1f)
+                    val span = (b0 - t0).coerceAtLeast(0.05f)
+                    val inset = (span * 0.015f).coerceAtLeast(3f / h)
+                    val fadeTopZero = (t0 + inset).coerceAtMost(t0 + span * 0.07f)
+                    val fadeBottomZero = (b0 - inset).coerceAtLeast(b0 - span * 0.07f)
+                    val peakTop = t0 + span * 0.40f
+                    val peakBottom = t0 + span * 0.60f
+
+                    val useHoriz = drawnLeft > 0f || drawnRight < w || w > h
+                    val visLeft = drawnLeft.coerceIn(0f, w)
+                    val visRight = drawnRight.coerceIn(0f, w)
+                    val l0 = (visLeft / w).coerceIn(0f, 0.45f)
+                    val r0 = (visRight / w).coerceIn(0.55f, 1f)
+                    val spanX = (r0 - l0).coerceAtLeast(0.05f)
+                    val insetX = (spanX * 0.015f).coerceAtLeast(3f / w)
+                    val fadeLeftZero = (l0 + insetX).coerceAtMost(l0 + spanX * 0.07f)
+                    val fadeRightZero = (r0 - insetX).coerceAtLeast(r0 - spanX * 0.07f)
+                    val peakLeft = l0 + spanX * 0.34f
+                    val peakRight = l0 + spanX * 0.66f
+
+                    drawIntoCanvas { canvas ->
+                        val nativeCanvas = canvas.nativeCanvas
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && agslFeatherShader != null) {
+                            agslFeatherShader.setFloatUniform("uSize", w, h)
+                            agslFeatherShader.setFloatUniform("uVert", fadeTopZero, peakTop, peakBottom, fadeBottomZero)
+                            agslFeatherShader.setFloatUniform("uHoriz", fadeLeftZero, peakLeft, peakRight, fadeRightZero)
+                            agslFeatherShader.setFloatUniform("uUseHoriz", if (useHoriz && visRight > visLeft + 4f) 1f else 0f)
+                            dstInPaint.shader = agslFeatherShader
+                            nativeCanvas.drawRect(0f, 0f, w, h, dstInPaint)
+                            dstInPaint.shader = null
+                        } else {
+                            val (vColors, vPos) = buildCosineStops(fadeTopZero, peakTop, peakBottom, fadeBottomZero)
+                            dstInPaint.shader = LinearGradient(
+                                0f, 0f, 0f, h,
+                                vColors, vPos, Shader.TileMode.CLAMP
                             )
-                        }
-
-                        val visLeft = drawnLeft.toFloat().coerceIn(0f, w)
-                        val visRight = drawnRight.toFloat().coerceIn(0f, w)
-                        if ((drawnLeft > 0 || drawnRight < w || w > h) && visRight > visLeft + 4f) {
-                            val l0 = (visLeft / w).coerceIn(0f, 0.45f)
-                            val r0 = (visRight / w).coerceIn(0.55f, 1f)
-                            val spanX = (r0 - l0).coerceAtLeast(0.05f)
-                            val insetX = (spanX * 0.015f).coerceAtLeast(3f / w)
-                            val fadeLeftZero = (l0 + insetX).coerceAtMost(l0 + spanX * 0.07f)
-                            val fadeRightZero = (r0 - insetX).coerceAtLeast(r0 - spanX * 0.07f)
-
-                            val hStops = buildList {
-                                add(0.00f to Color.Transparent)
-                                if (fadeLeftZero > 0.001f) add(fadeLeftZero to Color.Transparent)
-                                add((l0 + spanX * 0.10f) to Color.Black.copy(alpha = 0.16f))
-                                add((l0 + spanX * 0.24f) to Color.Black.copy(alpha = 0.72f))
-                                add((l0 + spanX * 0.34f) to Color.Black)
-                                add((l0 + spanX * 0.66f) to Color.Black)
-                                add((l0 + spanX * 0.76f) to Color.Black.copy(alpha = 0.72f))
-                                add((l0 + spanX * 0.90f) to Color.Black.copy(alpha = 0.16f))
-                                if (fadeRightZero < 0.999f) add(fadeRightZero to Color.Transparent)
-                                add(1.00f to Color.Transparent)
-                            }.sortedBy { it.first }
-
-                            drawRect(
-                                brush = Brush.horizontalGradient(
-                                    colorStops = hStops.toTypedArray(),
-                                    startX = 0f,
-                                    endX = w
-                                ),
-                                topLeft = Offset.Zero,
-                                size = size,
-                                blendMode = BlendMode.DstIn
-                            )
+                            nativeCanvas.drawRect(0f, 0f, w, h, dstInPaint)
+                            if (useHoriz && visRight > visLeft + 4f) {
+                                val (hColors, hPos) = buildCosineStops(fadeLeftZero, peakLeft, peakRight, fadeRightZero)
+                                dstInPaint.shader = LinearGradient(
+                                    0f, 0f, w, 0f,
+                                    hColors, hPos, Shader.TileMode.CLAMP
+                                )
+                                nativeCanvas.drawRect(0f, 0f, w, h, dstInPaint)
+                            }
+                            dstInPaint.shader = null
                         }
                     }
                 }

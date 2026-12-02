@@ -249,7 +249,7 @@ object TorrentEngine {
     }
 
     const val DEFAULT_STREAM_BUFFER_BYTES = 8 * 1024 * 1024L // 8 MB startup buffer for smoother torrent playback
-    const val PREVIEW_BUFFER_BYTES = 3 * 1024 * 1024L // 3 MB header buffer for fast pre-download screenshot sampling
+    const val PREVIEW_BUFFER_BYTES = 2 * 1024 * 1024L // 2 MB header buffer for fastest pre-download screenshot sampling
 
     data class TorrentFileInfo(
         val index: Int,

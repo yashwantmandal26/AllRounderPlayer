@@ -180,29 +180,35 @@ class TorrentMediaDataSource(
 object TorrentScreenshotSampler {
 
     const val TARGET_SCREENSHOT_COUNT = 4
+    const val FIRST_TEN_MINUTES_MS = 10L * 60_000L
     private const val MAX_PREVIEW_WIDTH = 960
     private const val MAX_PREVIEW_HEIGHT = 540
     private const val METADATA_TIMEOUT_MS = 25_000L
     private const val HEADER_BUFFER_TIMEOUT_MS = 25_000L
 
     /**
-     * Computes 4 representative `(timestampMs, percentOfVideo)` points spread across the video,
-     * skipping opening studio logos and end credits.
+     * Computes 4 representative `(timestampMs, percentOfVideo)` points within the first
+     * 10 minutes of the movie (starting past opening studio logos & title cards) so
+     * screenshots appear as fast as possible while showing real footage.
      */
     internal fun computeScreenshotTimestamps(durationMs: Long): List<Pair<Long, Int>> {
         if (durationMs <= 0L) {
             return listOf(
-                10_000L to 10,
-                35_000L to 35,
-                65_000L to 60,
-                100_000L to 85
+                150_000L to 2,
+                270_000L to 4,
+                390_000L to 6,
+                510_000L to 9
             )
         }
-        val fractions = if (durationMs > 20_000L) {
-            listOf(0.12 to 12, 0.36 to 36, 0.60 to 60, 0.84 to 84)
-        } else {
-            listOf(0.15 to 15, 0.40 to 40, 0.65 to 65, 0.88 to 88)
+        if (durationMs > FIRST_TEN_MINUTES_MS) {
+            val baseOffsetsMs = listOf(150_000L, 270_000L, 390_000L, 510_000L) // 2:30, 4:30, 6:30, 8:30
+            return baseOffsetsMs.map { ts ->
+                val clampedTs = ts.coerceIn(0L, (durationMs - 1_000L).coerceAtLeast(0L))
+                val pct = ((clampedTs * 100L) / durationMs).toInt().coerceIn(1, 99)
+                clampedTs to pct
+            }
         }
+        val fractions = listOf(0.22 to 22, 0.42 to 42, 0.62 to 62, 0.82 to 82)
         return fractions.map { (fraction, pct) ->
             val ts = (durationMs * fraction).toLong().coerceIn(0L, (durationMs - 1_000L).coerceAtLeast(0L))
             ts to pct
@@ -221,30 +227,116 @@ object TorrentScreenshotSampler {
         }
     }
 
-    private fun isMostlyBlackFrame(bitmap: Bitmap): Boolean {
+    /**
+     * Detects black screens, fade-ins, studio logo cards, and opening title/credits slates
+     * (uniform dark or solid background with isolated text) so we show real movie footage.
+     */
+    internal fun isIntroOrTextCardFrame(bitmap: Bitmap): Boolean {
         return try {
             val w = bitmap.width
             val h = bitmap.height
-            if (w <= 4 || h <= 4) return false
-            val stepX = (w / 6).coerceAtLeast(1)
-            val stepY = (h / 6).coerceAtLeast(1)
-            var samples = 0
-            var brightSamples = 0
+            if (w <= 8 || h <= 8) return false
+
+            val cols = 16
+            val rows = 9
+            val stepX = (w / (cols + 1)).coerceAtLeast(1)
+            val stepY = (h / (rows + 1)).coerceAtLeast(1)
+
+            var total = 0
+            var darkCount = 0
+            var brightCount = 0
+            var borderCount = 0
+            var borderFlatCount = 0
+            var sumLuma = 0.0
+            var sumSqLuma = 0.0
+            val bucketCounts = HashMap<Int, Int>(32)
+
+            // Reference corner pixel for border uniformity check
+            val refPx = bitmap.getPixel(stepX, stepY)
+            val refR = Color.red(refPx)
+            val refG = Color.green(refPx)
+            val refB = Color.blue(refPx)
+
+            for (row in 1..rows) {
+                val y = row * stepY
+                for (col in 1..cols) {
+                    val x = col * stepX
+                    val px = bitmap.getPixel(x, y)
+                    val r = Color.red(px)
+                    val g = Color.green(px)
+                    val b = Color.blue(px)
+                    val luma = (r * 299 + g * 587 + b * 114) / 1000
+
+                    total++
+                    if (luma < 28) darkCount++
+                    if (luma > 235) brightCount++
+                    sumLuma += luma
+                    sumSqLuma += luma.toDouble() * luma.toDouble()
+
+                    // Quantize to 4-bit per channel (12-bit color bucket)
+                    val bucket = ((r ushr 4) shl 8) or ((g ushr 4) shl 4) or (b ushr 4)
+                    bucketCounts[bucket] = (bucketCounts[bucket] ?: 0) + 1
+
+                    if (row == 1 || row == rows || col == 1 || col == cols) {
+                        borderCount++
+                        val diff = kotlin.math.abs(r - refR) + kotlin.math.abs(g - refG) + kotlin.math.abs(b - refB)
+                        if (diff <= 36) borderFlatCount++
+                    }
+                }
+            }
+
+            if (total == 0) return false
+            val darkRatio = darkCount.toFloat() / total.toFloat()
+            val brightRatio = brightCount.toFloat() / total.toFloat()
+            if (darkRatio >= 0.80f || brightRatio >= 0.85f) return true
+
+            val meanLuma = sumLuma / total
+            val variance = (sumSqLuma / total) - (meanLuma * meanLuma)
+            val lumaStdDev = kotlin.math.sqrt(variance.coerceAtLeast(0.0))
+
+            val maxBucketCount = bucketCounts.values.maxOrNull() ?: 0
+            val dominantBgRatio = maxBucketCount.toFloat() / total.toFloat()
+            val borderFlatRatio = if (borderCount > 0) borderFlatCount.toFloat() / borderCount.toFloat() else 0f
+
+            // Flat/solid title card or studio slate: dominant flat background or flat margins + low tonal variance
+            dominantBgRatio >= 0.72f || lumaStdDev < 16.0 || (borderFlatRatio >= 0.88f && dominantBgRatio >= 0.55f)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun visualRichnessScore(bitmap: Bitmap): Double {
+        return try {
+            val w = bitmap.width
+            val h = bitmap.height
+            if (w <= 4 || h <= 4) return 0.0
+            val stepX = (w / 10).coerceAtLeast(1)
+            val stepY = (h / 8).coerceAtLeast(1)
+            var count = 0
+            var nonBlack = 0
+            var sum = 0.0
+            var sumSq = 0.0
             var y = stepY
             while (y < h - stepY) {
                 var x = stepX
                 while (x < w - stepX) {
                     val px = bitmap.getPixel(x, y)
                     val luma = (Color.red(px) * 299 + Color.green(px) * 587 + Color.blue(px) * 114) / 1000
-                    if (luma > 24) brightSamples++
-                    samples++
+                    if (luma > 28) nonBlack++
+                    sum += luma
+                    sumSq += luma.toDouble() * luma.toDouble()
+                    count++
                     x += stepX
                 }
                 y += stepY
             }
-            samples > 0 && brightSamples == 0
+            if (count == 0) return 0.0
+            val mean = sum / count
+            val stdDev = kotlin.math.sqrt(((sumSq / count) - (mean * mean)).coerceAtLeast(0.0))
+            val nonBlackRatio = nonBlack.toDouble() / count.toDouble()
+            stdDev * (0.2 + nonBlackRatio)
         } catch (_: Exception) {
-            false
+            0.0
         }
     }
 
@@ -544,31 +636,60 @@ object TorrentScreenshotSampler {
 
                 var actualMs = targetMs
                 var frame = runCatching { extractScaledFrame(mmr, targetMs * 1000L) }.getOrNull()
-                if (frame != null && isMostlyBlackFrame(frame) && durationMs > targetMs + 20_000L) {
-                    val altMs = targetMs + 15_000L
-                    val altFrame = runCatching { extractScaledFrame(mmr, altMs * 1000L) }.getOrNull()
-                    if (altFrame != null && !isMostlyBlackFrame(altFrame)) {
-                        frame.recycle()
-                        frame = altFrame
-                        actualMs = altMs
-                    } else {
-                        altFrame?.recycle()
+                val initialFrame = frame
+                if (initialFrame != null && isIntroOrTextCardFrame(initialFrame)) {
+                    var bestFrame: Bitmap = initialFrame
+                    var bestMs = actualMs
+                    var bestScore = visualRichnessScore(initialFrame)
+                    val maxSearchTs = when {
+                        durationMs > FIRST_TEN_MINUTES_MS -> minOf(durationMs - 5_000L, FIRST_TEN_MINUTES_MS)
+                        durationMs > 15_000L -> durationMs - 3_000L
+                        else -> targetMs + 60_000L
                     }
+                    val stepOffsets = listOf(25_000L, 55_000L, 90_000L)
+                    for (offsetMs in stepOffsets) {
+                        val altMs = targetMs + offsetMs
+                        if (altMs > maxSearchTs) break
+                        val altFrame = runCatching { extractScaledFrame(mmr, altMs * 1000L) }.getOrNull()
+                            ?: continue
+                        if (!isIntroOrTextCardFrame(altFrame)) {
+                            bestFrame.recycle()
+                            bestFrame = altFrame
+                            bestMs = altMs
+                            break
+                        }
+                        val altScore = visualRichnessScore(altFrame)
+                        if (altScore > bestScore) {
+                            bestFrame.recycle()
+                            bestFrame = altFrame
+                            bestMs = altMs
+                            bestScore = altScore
+                        } else {
+                            altFrame.recycle()
+                        }
+                    }
+                    frame = bestFrame
+                    actualMs = bestMs
                 }
                 if (frame == null) {
-                    // Fallback to buffered head region if container index/seek table is missing
-                    val fallbackMs = 8_000L + slotIdx * 12_000L
+                    // Fast fallback inside buffered head / first 10 minutes
+                    val fallbackMs = 15_000L + slotIdx * 20_000L
                     frame = runCatching { extractScaledFrame(mmr, fallbackMs * 1000L) }.getOrNull()
                     if (frame != null) actualMs = fallbackMs
                 }
 
                 if (frame != null) {
+                    val actualPct = if (durationMs > 0L) {
+                        ((actualMs * 100L) / durationMs).toInt().coerceIn(1, 99)
+                    } else {
+                        pct
+                    }
                     capturedFrames.add(
                         TorrentScreenshotFrame(
                             index = slotIdx,
                             bitmap = frame,
                             timestampMs = actualMs,
-                            percentOfVideo = pct
+                            percentOfVideo = actualPct
                         )
                     )
                     emit(

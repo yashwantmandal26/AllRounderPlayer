@@ -65,22 +65,61 @@ private fun TorrentSource.qualityRank(): Int = when (normalizedQuality) {
     else -> 0
 }
 
+private data class TorrentLanguageOption(
+    val id: String,
+    val labelPrefix: String,
+    val audioCode: String,
+    val alwaysShow: Boolean = false,
+    val matcher: (TorrentSource) -> Boolean
+)
+
+private val TORRENT_LANGUAGE_OPTIONS = listOf(
+    TorrentLanguageOption("Hindi", "🇮🇳 Hindi", "hi", alwaysShow = true) { it.hasHindi },
+    TorrentLanguageOption("English", "🇺🇸 English", "en", alwaysShow = true) { it.hasEnglish },
+    TorrentLanguageOption("Dual", "🌐 Dual Audio", "dual") { it.isDualAudio },
+    TorrentLanguageOption("Tamil", "🎬 Tamil", "ta") { it.hasTamil },
+    TorrentLanguageOption("Telugu", "🎬 Telugu", "te") { it.hasTelugu },
+    TorrentLanguageOption("Malayalam", "🌴 Malayalam", "ml") { it.hasMalayalam },
+    TorrentLanguageOption("Kannada", "🎬 Kannada", "kn") { it.hasKannada },
+    TorrentLanguageOption("Bangla", "🎭 Bangla", "bn") { it.hasBengali },
+    TorrentLanguageOption("Marathi", "🎬 Marathi", "mr") { it.hasMarathi },
+    TorrentLanguageOption("Punjabi", "🎬 Punjabi", "pa") { it.hasPunjabi },
+    TorrentLanguageOption("Gujarati", "🎬 Gujarati", "gu") { it.hasGujarati },
+    TorrentLanguageOption("Japanese", "🇯🇵 Japanese", "ja") { it.hasJapanese },
+    TorrentLanguageOption("Korean", "🇰🇷 Korean", "ko") { it.hasKorean },
+    TorrentLanguageOption("Spanish", "🇪🇸 Spanish", "es") { it.hasSpanish },
+    TorrentLanguageOption("French", "🇫🇷 French", "fr") { it.hasFrench },
+    TorrentLanguageOption("German", "🇩🇪 German", "de") { it.hasGerman },
+    TorrentLanguageOption("Italian", "🇮🇹 Italian", "it") { it.hasItalian },
+    TorrentLanguageOption("Russian", "🇷🇺 Russian", "ru") { it.hasRussian },
+    TorrentLanguageOption("Arabic", "🇸🇦 Arabic", "ar") { it.hasArabic },
+    TorrentLanguageOption("Portuguese", "🇧🇷 Portuguese", "pt") { it.hasPortuguese },
+    TorrentLanguageOption("Chinese", "🇨🇳 Chinese", "zh") { it.hasChinese },
+    TorrentLanguageOption("Turkish", "🇹🇷 Turkish", "tr") { it.hasTurkish },
+    TorrentLanguageOption("Thai", "🇹🇭 Thai", "th") { it.hasThai },
+    TorrentLanguageOption("Indonesian", "🇮🇩 Indonesian", "id") { it.hasIndonesian }
+)
+
 private fun TorrentSource.sizeForSorting(): Long = parsedSizeBytes.takeIf { it > 0L } ?: Long.MAX_VALUE
 
 private fun sortTorrentSources(sources: List<TorrentSource>, sortOption: String): List<TorrentSource> = when (sortOption) {
     "SIZE" -> sources.sortedWith(
-        compareBy<TorrentSource> { it.sizeForSorting() }
+        compareBy<TorrentSource> { it.languagePriorityRank }
+            .thenBy { it.sizeForSorting() }
             .thenByDescending { it.seeds }
     )
     "QUALITY" -> sources.sortedWith(
-        compareByDescending<TorrentSource> { it.qualityRank() }
+        compareBy<TorrentSource> { it.languagePriorityRank }
+            .thenByDescending { it.qualityRank() }
+            .thenByDescending { it.fastDownloadScore }
             .thenByDescending { it.seeds }
             .thenBy { it.sizeForSorting() }
     )
     else -> sources.sortedWith(
-        compareByDescending<TorrentSource> { it.healthScore }
+        compareBy<TorrentSource> { it.languagePriorityRank }
+            .thenBy { it.fastQualityTier }
+            .thenByDescending { it.fastDownloadScore }
             .thenByDescending { it.seeds }
-            .thenByDescending { it.peers }
             .thenBy { it.sizeForSorting() }
     )
 }
@@ -100,24 +139,13 @@ fun TorrentSourcesBottomSheet(
     var packSourceForEpisodePicker by remember { mutableStateOf<TorrentSource?>(null) }
     var activePreviewSelection by remember { mutableStateOf<TorrentPreviewSelection?>(null) }
 
-    var selectedLangFilter by remember { mutableStateOf("All") } // "All", "Hindi", "Indonesian", "Korean", "Tamil", "Telugu", "Malayalam", "Kannada", "Bangla", "English", "Dual"
+    var selectedLangFilter by remember(item.id, item.selectedSeason, item.selectedEpisode) { mutableStateOf("Hindi") }
     var selectedQualityFilter by remember { mutableStateOf("All") } // "All", "2160p", "1080p", "720p"
     var selectedSeasonFilter by remember(item.id, item.selectedSeason, item.selectedEpisode) { mutableStateOf("All") } // "All", "Packs", "S1", "S2"...
     var selectedSortOption by remember { mutableStateOf("SPEED") } // "SPEED", "SIZE", "QUALITY"
 
-    fun selectedAudioLanguageCode(): String? = when (selectedLangFilter) {
-        "Hindi" -> "hi"
-        "Indonesian" -> "id"
-        "Korean" -> "ko"
-        "Tamil" -> "ta"
-        "Telugu" -> "te"
-        "Malayalam" -> "ml"
-        "Kannada" -> "kn"
-        "Bangla" -> "bn"
-        "English" -> "en"
-        "Dual" -> "dual"
-        else -> null
-    }
+    fun selectedAudioLanguageCode(): String? =
+        TORRENT_LANGUAGE_OPTIONS.firstOrNull { it.id == selectedLangFilter }?.audioCode
 
     val isSeriesItem = remember(item, sources) {
         item.isSeries || sources.any {
@@ -125,16 +153,12 @@ fun TorrentSourcesBottomSheet(
         }
     }
 
-    val hindiCount = remember(sources) { sources.count { it.hasHindi } }
-    val indonesianCount = remember(sources) { sources.count { it.hasIndonesian } }
-    val koreanCount = remember(sources) { sources.count { it.hasKorean } }
-    val tamilCount = remember(sources) { sources.count { it.hasTamil } }
-    val teluguCount = remember(sources) { sources.count { it.hasTelugu } }
-    val malayalamCount = remember(sources) { sources.count { it.hasMalayalam } }
-    val kannadaCount = remember(sources) { sources.count { it.hasKannada } }
-    val bengaliCount = remember(sources) { sources.count { it.hasBengali } }
-    val englishCount = remember(sources) { sources.count { it.hasEnglish } }
-    val dualAudioCount = remember(sources) { sources.count { it.isDualAudio } }
+    val languageCounts = remember(sources) {
+        TORRENT_LANGUAGE_OPTIONS.associate { opt -> opt.id to sources.count(opt.matcher) }
+    }
+    val hindiCount = languageCounts["Hindi"] ?: 0
+    val englishCount = languageCounts["English"] ?: 0
+
     val q4kCount = remember(sources) { sources.count { it.normalizedQuality == "2160p" } }
     val q1080Count = remember(sources) { sources.count { it.normalizedQuality == "1080p" } }
     val q720Count = remember(sources) { sources.count { it.normalizedQuality == "720p" } }
@@ -157,19 +181,13 @@ fun TorrentSourcesBottomSheet(
     }
 
     val filteredSources = remember(sources, selectedLangFilter, selectedQualityFilter, selectedSeasonFilter, selectedSortOption) {
+        val langOpt = TORRENT_LANGUAGE_OPTIONS.firstOrNull { it.id == selectedLangFilter }
         val filtered = sources.filter { source ->
-            val langMatch = when (selectedLangFilter) {
-                "Hindi" -> source.hasHindi
-                "Indonesian" -> source.hasIndonesian
-                "Korean" -> source.hasKorean
-                "Tamil" -> source.hasTamil
-                "Telugu" -> source.hasTelugu
-                "Malayalam" -> source.hasMalayalam
-                "Kannada" -> source.hasKannada
-                "Bangla" -> source.hasBengali
-                "English" -> source.hasEnglish
-                "Dual" -> source.isDualAudio
-                else -> true
+            val langMatch = if (langOpt != null) {
+                langOpt.matcher(source)
+            } else {
+                // In "All Languages", allow any language (ordered Hindi -> English -> others -> Indonesian)
+                true
             }
             val qualityMatch = when (selectedQualityFilter) {
                 "2160p" -> source.normalizedQuality == "2160p"
@@ -187,7 +205,9 @@ fun TorrentSourcesBottomSheet(
             }
             langMatch && qualityMatch && seasonMatch
         }
-        sortTorrentSources(filtered, selectedSortOption)
+        val withoutLowSeedSmall = filtered.filterNot { it.isSmallAndVeryLowSeed }
+        val effectiveFiltered = if (withoutLowSeedSmall.isNotEmpty()) withoutLowSeedSmall else filtered
+        sortTorrentSources(effectiveFiltered, selectedSortOption)
     }
 
     val sourceRanks = remember(filteredSources) {
@@ -341,106 +361,45 @@ fun TorrentSourcesBottomSheet(
                 }
             }
 
-            // Keep language chips on their own row below sorting.
+            // Keep language chips on their own row below sorting:
+            // Hindi first (default), then All Languages, then English, Indian regional, other global languages, and Indonesian after.
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                item {
+                val hindiOpt = TORRENT_LANGUAGE_OPTIONS.first() // "Hindi"
+                item(key = "lang_${hindiOpt.id}") {
+                    FilterPill(
+                        label = "${hindiOpt.labelPrefix} ($hindiCount)",
+                        isSelected = selectedLangFilter == hindiOpt.id,
+                        onClick = {
+                            selectedLangFilter = if (selectedLangFilter == hindiOpt.id) "All" else hindiOpt.id
+                        }
+                    )
+                }
+                item(key = "lang_all") {
                     FilterPill(
                         label = "🌐 All Languages",
                         isSelected = selectedLangFilter == "All",
-                        onClick = { selectedLangFilter = "All" }
+                        onClick = {
+                            selectedLangFilter = "All"
+                        }
                     )
                 }
-                if (hindiCount > 0) {
-                    item {
-                        FilterPill(
-                            label = "🇮🇳 Hindi ($hindiCount)",
-                            isSelected = selectedLangFilter == "Hindi",
-                            onClick = { selectedLangFilter = if (selectedLangFilter == "Hindi") "All" else "Hindi" }
-                        )
-                    }
-                }
-                item {
-                    FilterPill(
-                        label = "🇮🇩 Indonesian ($indonesianCount)",
-                        isSelected = selectedLangFilter == "Indonesian",
-                        onClick = { selectedLangFilter = if (selectedLangFilter == "Indonesian") "All" else "Indonesian" }
-                    )
-                }
-                if (koreanCount > 0) {
-                    item {
-                        FilterPill(
-                            label = "🇰🇷 Korean ($koreanCount)",
-                            isSelected = selectedLangFilter == "Korean",
-                            onClick = { selectedLangFilter = if (selectedLangFilter == "Korean") "All" else "Korean" }
-                        )
-                    }
-                }
-                if (tamilCount > 0) {
-                    item {
-                        FilterPill(
-                            label = "🎬 Tamil ($tamilCount)",
-                            isSelected = selectedLangFilter == "Tamil",
-                            onClick = { selectedLangFilter = if (selectedLangFilter == "Tamil") "All" else "Tamil" }
-                        )
-                    }
-                }
-                if (teluguCount > 0) {
-                    item {
-                        FilterPill(
-                            label = "🎬 Telugu ($teluguCount)",
-                            isSelected = selectedLangFilter == "Telugu",
-                            onClick = { selectedLangFilter = if (selectedLangFilter == "Telugu") "All" else "Telugu" }
-                        )
-                    }
-                }
-                if (malayalamCount > 0) {
-                    item {
-                        FilterPill(
-                            label = "🌴 Malayalam ($malayalamCount)",
-                            isSelected = selectedLangFilter == "Malayalam",
-                            onClick = { selectedLangFilter = if (selectedLangFilter == "Malayalam") "All" else "Malayalam" }
-                        )
-                    }
-                }
-                if (kannadaCount > 0) {
-                    item {
-                        FilterPill(
-                            label = "🎬 Kannada ($kannadaCount)",
-                            isSelected = selectedLangFilter == "Kannada",
-                            onClick = { selectedLangFilter = if (selectedLangFilter == "Kannada") "All" else "Kannada" }
-                        )
-                    }
-                }
-                if (bengaliCount > 0) {
-                    item {
-                        FilterPill(
-                            label = "🎭 Bangla ($bengaliCount)",
-                            isSelected = selectedLangFilter == "Bangla",
-                            onClick = { selectedLangFilter = if (selectedLangFilter == "Bangla") "All" else "Bangla" }
-                        )
-                    }
-                }
-                if (englishCount > 0) {
-                    item {
-                        FilterPill(
-                            label = "🇺🇸 English ($englishCount)",
-                            isSelected = selectedLangFilter == "English",
-                            onClick = { selectedLangFilter = if (selectedLangFilter == "English") "All" else "English" }
-                        )
-                    }
-                }
-                if (dualAudioCount > 0) {
-                    item {
-                        FilterPill(
-                            label = "🌐 Dual Audio ($dualAudioCount)",
-                            isSelected = selectedLangFilter == "Dual",
-                            onClick = { selectedLangFilter = if (selectedLangFilter == "Dual") "All" else "Dual" }
-                        )
+                TORRENT_LANGUAGE_OPTIONS.drop(1).forEach { opt ->
+                    val count = languageCounts[opt.id] ?: 0
+                    if (opt.alwaysShow || count > 0) {
+                        item(key = "lang_${opt.id}") {
+                            FilterPill(
+                                label = "${opt.labelPrefix} ($count)",
+                                isSelected = selectedLangFilter == opt.id,
+                                onClick = {
+                                    selectedLangFilter = if (selectedLangFilter == opt.id) "All" else opt.id
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -608,12 +567,20 @@ fun TorrentSourcesBottomSheet(
                             text = if (sources.isEmpty())
                                 "No stream sources found for this title. You can check official OTT options in Ways to Watch."
                             else
-                                "No torrent sources matched your active filters. Try switching to 'All'.",
+                                "No torrent sources matched your active filters. Try switching to 'All Languages' or 'English'.",
                             color = c.textSecondary,
                             fontSize = 12.5.sp,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             lineHeight = 17.sp
                         )
+                        if (sources.isNotEmpty() && selectedLangFilter == "Hindi" && englishCount > 0) {
+                            Spacer(Modifier.height(10.dp))
+                            FilterPill(
+                                label = "🇺🇸 Switch to English ($englishCount)",
+                                isSelected = false,
+                                onClick = { selectedLangFilter = "English" }
+                            )
+                        }
                         if (selectedLangFilter != "All" || selectedQualityFilter != "All" || selectedSeasonFilter != "All") {
                             Spacer(Modifier.height(12.dp))
                             OutlinedButton(

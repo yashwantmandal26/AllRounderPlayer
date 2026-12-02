@@ -27,6 +27,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.text.input.ImeAction
+import com.example.ymediaplayer.ui.RecentSearchHistoryRow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -63,9 +68,11 @@ import com.example.ymediaplayer.mycinema.data.TmdbItem
 import com.example.ymediaplayer.mycinema.data.TorrentSource
 import com.example.ymediaplayer.mycinema.data.currentCinemaDateIso
 import com.example.ymediaplayer.theme.LocalAppColors
+import com.example.ymediaplayer.ui.LocalObservedRefreshRate
 import com.example.ymediaplayer.ui.homeSearchSurface
 import com.example.ymediaplayer.ui.bounceClick
 import com.example.ymediaplayer.ui.buildVideoThumbnailRequest
+import com.example.ymediaplayer.ui.smoothFrameRate
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -132,6 +139,8 @@ fun MyCinemaScreen(
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var isSearching by remember { mutableStateOf(false) }
+    var isCinemaSearchFocused by remember { mutableStateOf(false) }
+    var cinemaRecentSearches by remember { mutableStateOf(appPreferences.getCinemaRecentSearches()) }
     var searchResults by remember { mutableStateOf<List<TmdbItem>>(emptyList()) }
 
     var offlineMovies by remember { mutableStateOf<List<OfflineCinemaMovie>>(emptyList()) }
@@ -370,6 +379,11 @@ fun MyCinemaScreen(
             delay(350)
             searchResults = repository.search(trimmed)
             isSearching = false
+            if (trimmed.length >= 2) {
+                delay(550)
+                appPreferences.addCinemaRecentSearch(trimmed)
+                cinemaRecentSearches = appPreferences.getCinemaRecentSearches()
+            }
         }
     }
 
@@ -417,7 +431,20 @@ fun MyCinemaScreen(
                         ),
                         cursorBrush = SolidColor(c.accentBlue),
                         singleLine = true,
-                        modifier = Modifier.weight(1f),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                val trimmed = searchQuery.trim()
+                                if (trimmed.length >= 2) {
+                                    appPreferences.addCinemaRecentSearch(trimmed)
+                                    cinemaRecentSearches = appPreferences.getCinemaRecentSearches()
+                                }
+                                focusManager.clearFocus()
+                            }
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .onFocusChanged { isCinemaSearchFocused = it.isFocused },
                         decorationBox = { innerTextField ->
                             if (searchQuery.isEmpty()) {
                                 Text(
@@ -449,6 +476,23 @@ fun MyCinemaScreen(
                         }
                     }
                 }
+            }
+
+            AnimatedVisibility(
+                visible = isCinemaSearchFocused && searchQuery.isBlank() && cinemaRecentSearches.isNotEmpty()
+            ) {
+                RecentSearchHistoryRow(
+                    recentSearches = cinemaRecentSearches,
+                    onPickQuery = { term ->
+                        searchQuery = term
+                        appPreferences.addCinemaRecentSearch(term)
+                        cinemaRecentSearches = appPreferences.getCinemaRecentSearches()
+                    },
+                    onDeleteQuery = { term ->
+                        appPreferences.removeCinemaRecentSearch(term)
+                        cinemaRecentSearches = appPreferences.getCinemaRecentSearches()
+                    }
+                )
             }
 
             // Genre Selector (Single row below search bar)
@@ -731,7 +775,7 @@ fun MyCinemaScreen(
                 // Default Feed (Ordered: Downloaded & Offline -> Recently Released -> Trending -> Upcoming)
                 LazyColumn(
                     state = feedListState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().smoothFrameRate(LocalObservedRefreshRate.current),
                     contentPadding = PaddingValues(bottom = 100.dp)
                 ) {
                     item(key = "cinema_top_anchor") { Spacer(Modifier.height(1.dp)) }
@@ -746,7 +790,7 @@ fun MyCinemaScreen(
                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                items(offlineMovies, key = { it.file.absolutePath }) { movie ->
+                                items(offlineMovies, key = { it.file.absolutePath }, contentType = { "offline_cinema_card" }) { movie ->
                                     OfflineMovieCinemaCard(
                                         movie = movie,
                                         onClick = { onPlayOfflineMovie(movie, offlineMovies) },
@@ -767,7 +811,7 @@ fun MyCinemaScreen(
                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                itemsIndexed(recentlyReleased, key = { idx, item -> "recent_${idx}_${item.mediaType}_${item.id}" }) { _, item ->
+                                itemsIndexed(recentlyReleased, key = { idx, item -> "recent_${idx}_${item.mediaType}_${item.id}" }, contentType = { _, _ -> "mycinema_card" }) { _, item ->
                                     MyCinemaCard(item = item, onClick = { onMovieCardClick(item) }, modifier = Modifier.width(movieCardWidth))
                                 }
                             }
@@ -783,7 +827,7 @@ fun MyCinemaScreen(
                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                itemsIndexed(trendingMovies, key = { idx, item -> "trend_m_${idx}_${item.id}" }) { _, item ->
+                                itemsIndexed(trendingMovies, key = { idx, item -> "trend_m_${idx}_${item.id}" }, contentType = { _, _ -> "mycinema_card" }) { _, item ->
                                     MyCinemaCard(item = item, onClick = { onMovieCardClick(item) }, modifier = Modifier.width(movieCardWidth))
                                 }
                             }
@@ -799,7 +843,7 @@ fun MyCinemaScreen(
                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                itemsIndexed(trendingIndia, key = { idx, item -> "trend_in_${idx}_${item.id}" }) { _, item ->
+                                itemsIndexed(trendingIndia, key = { idx, item -> "trend_in_${idx}_${item.id}" }, contentType = { _, _ -> "mycinema_card" }) { _, item ->
                                     MyCinemaCard(item = item, onClick = { onMovieCardClick(item) }, modifier = Modifier.width(movieCardWidth))
                                 }
                             }
@@ -815,7 +859,7 @@ fun MyCinemaScreen(
                                 contentPadding = PaddingValues(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                itemsIndexed(trendingSeries, key = { idx, item -> "trend_s_${idx}_${item.id}" }) { _, item ->
+                                itemsIndexed(trendingSeries, key = { idx, item -> "trend_s_${idx}_${item.id}" }, contentType = { _, _ -> "mycinema_card" }) { _, item ->
                                     MyCinemaCard(item = item, onClick = { onMovieCardClick(item) }, modifier = Modifier.width(movieCardWidth))
                                 }
                             }

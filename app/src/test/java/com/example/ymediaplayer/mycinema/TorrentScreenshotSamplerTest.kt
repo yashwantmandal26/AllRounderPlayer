@@ -10,23 +10,23 @@ import org.junit.Test
 class TorrentScreenshotSamplerTest {
 
     @Test
-    fun computeScreenshotTimestampsProducesFourSpreadPointsForMovie() {
+    fun computeScreenshotTimestampsProducesFourPointsWithinFirstTenMinutesForMovie() {
         val twoHoursMs = 2L * 60 * 60 * 1000L
         val points = TorrentScreenshotSampler.computeScreenshotTimestamps(twoHoursMs)
 
         assertEquals(TorrentScreenshotSampler.TARGET_SCREENSHOT_COUNT, points.size)
-        assertEquals(listOf(12, 36, 60, 84), points.map { it.second })
+        assertEquals(listOf(150_000L, 270_000L, 390_000L, 510_000L), points.map { it.first })
         for (i in 1 until points.size) {
             assertTrue(points[i].first > points[i - 1].first)
         }
-        assertTrue(points.last().first < twoHoursMs)
+        assertTrue(points.last().first <= TorrentScreenshotSampler.FIRST_TEN_MINUTES_MS)
     }
 
     @Test
-    fun computeScreenshotTimestampsFallsBackWhenDurationUnknown() {
+    fun computeScreenshotTimestampsFallsBackWithinFirstTenMinutesWhenDurationUnknown() {
         val points = TorrentScreenshotSampler.computeScreenshotTimestamps(0L)
         assertEquals(4, points.size)
-        assertTrue(points.all { it.first > 0L })
+        assertTrue(points.all { it.first in 1L..TorrentScreenshotSampler.FIRST_TEN_MINUTES_MS })
     }
 
     @Test

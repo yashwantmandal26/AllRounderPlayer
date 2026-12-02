@@ -6,13 +6,15 @@ package com.example.ymediaplayer.ui
  * style background resolution.
  */
 object VideoZoomMath {
-    const val MIN_ZOOM_SCALE = 1.0f
-    const val PINCH_MIN_SCALE = 0.85f
+    const val FIT_ZOOM_SCALE = 1.0f
+    const val MIN_ZOOM_SCALE = 0.5f
+    const val PINCH_MIN_SCALE = 0.45f
     const val MAX_ZOOM_SCALE = 5.0f
+    const val SNAP_TO_FIT_LOW_THRESHOLD = 0.96f
     const val SNAP_TO_FIT_THRESHOLD = 1.04f
 
     data class ZoomState(
-        val scale: Float = MIN_ZOOM_SCALE,
+        val scale: Float = FIT_ZOOM_SCALE,
         val panX: Float = 0f,
         val panY: Float = 0f
     )
@@ -22,13 +24,17 @@ object VideoZoomMath {
         panX: Float,
         panY: Float,
         viewportWidth: Float,
-        viewportHeight: Float
+        viewportHeight: Float,
+        contentWidth: Float = viewportWidth,
+        contentHeight: Float = viewportHeight
     ): Pair<Float, Float> {
-        if (scale <= MIN_ZOOM_SCALE || viewportWidth <= 0f || viewportHeight <= 0f) {
+        if (scale <= FIT_ZOOM_SCALE || viewportWidth <= 0f || viewportHeight <= 0f) {
             return 0f to 0f
         }
-        val maxPanX = ((scale - MIN_ZOOM_SCALE) * viewportWidth) / 2f
-        val maxPanY = ((scale - MIN_ZOOM_SCALE) * viewportHeight) / 2f
+        val effectiveW = if (contentWidth > 0f) contentWidth else viewportWidth
+        val effectiveH = if (contentHeight > 0f) contentHeight else viewportHeight
+        val maxPanX = ((effectiveW * scale - viewportWidth) / 2f).coerceAtLeast(0f)
+        val maxPanY = ((effectiveH * scale - viewportHeight) / 2f).coerceAtLeast(0f)
         return panX.coerceIn(-maxPanX, maxPanX) to panY.coerceIn(-maxPanY, maxPanY)
     }
 
@@ -44,12 +50,14 @@ object VideoZoomMath {
         currentCentroidX: Float,
         currentCentroidY: Float,
         viewportWidth: Float,
-        viewportHeight: Float
+        viewportHeight: Float,
+        contentWidth: Float = viewportWidth,
+        contentHeight: Float = viewportHeight
     ): ZoomState {
         if (zoomFactor <= 0f || zoomFactor.isNaN()) return current
         val safeOldScale = current.scale.coerceAtLeast(0.01f)
         val newScale = (safeOldScale * zoomFactor).coerceIn(PINCH_MIN_SCALE, MAX_ZOOM_SCALE)
-        if (newScale <= MIN_ZOOM_SCALE) {
+        if (newScale <= FIT_ZOOM_SCALE) {
             return ZoomState(scale = newScale, panX = 0f, panY = 0f)
         }
 
@@ -62,7 +70,15 @@ object VideoZoomMath {
         val rawPanY = (currentCentroidY - centerY) +
             (current.panY - (previousCentroidY - centerY)) * scaleRatio
 
-        val (clampedX, clampedY) = clampPan(newScale, rawPanX, rawPanY, viewportWidth, viewportHeight)
+        val (clampedX, clampedY) = clampPan(
+            scale = newScale,
+            panX = rawPanX,
+            panY = rawPanY,
+            viewportWidth = viewportWidth,
+            viewportHeight = viewportHeight,
+            contentWidth = contentWidth,
+            contentHeight = contentHeight
+        )
         return ZoomState(scale = newScale, panX = clampedX, panY = clampedY)
     }
 
@@ -74,9 +90,11 @@ object VideoZoomMath {
         deltaX: Float,
         deltaY: Float,
         viewportWidth: Float,
-        viewportHeight: Float
+        viewportHeight: Float,
+        contentWidth: Float = viewportWidth,
+        contentHeight: Float = viewportHeight
     ): ZoomState {
-        if (current.scale <= MIN_ZOOM_SCALE) {
+        if (current.scale <= FIT_ZOOM_SCALE) {
             return ZoomState(scale = current.scale, panX = 0f, panY = 0f)
         }
         val (clampedX, clampedY) = clampPan(
@@ -84,31 +102,46 @@ object VideoZoomMath {
             panX = current.panX + deltaX,
             panY = current.panY + deltaY,
             viewportWidth = viewportWidth,
-            viewportHeight = viewportHeight
+            viewportHeight = viewportHeight,
+            contentWidth = contentWidth,
+            contentHeight = contentHeight
         )
         return ZoomState(scale = current.scale, panX = clampedX, panY = clampedY)
     }
 
     /**
-     * Snaps scale back to 1.0x fit when released at/below [SNAP_TO_FIT_THRESHOLD],
-     * otherwise clamps pan offsets to valid bounds.
+     * Snaps scale back to 1.0x fit when released near 1.0x ([SNAP_TO_FIT_LOW_THRESHOLD]..[SNAP_TO_FIT_THRESHOLD]),
+     * preserves zoom-out down to [MIN_ZOOM_SCALE] centered at (0, 0),
+     * and clamps pan offsets to valid bounds when zoomed in.
      */
     fun settleAfterRelease(
         current: ZoomState,
         viewportWidth: Float,
-        viewportHeight: Float
+        viewportHeight: Float,
+        contentWidth: Float = viewportWidth,
+        contentHeight: Float = viewportHeight
     ): ZoomState {
-        if (current.scale <= SNAP_TO_FIT_THRESHOLD) {
-            return ZoomState(scale = MIN_ZOOM_SCALE, panX = 0f, panY = 0f)
+        if (current.scale in SNAP_TO_FIT_LOW_THRESHOLD..SNAP_TO_FIT_THRESHOLD) {
+            return ZoomState(scale = FIT_ZOOM_SCALE, panX = 0f, panY = 0f)
         }
+        if (current.scale < SNAP_TO_FIT_LOW_THRESHOLD) {
+            return ZoomState(
+                scale = current.scale.coerceIn(MIN_ZOOM_SCALE, FIT_ZOOM_SCALE),
+                panX = 0f,
+                panY = 0f
+            )
+        }
+        val clampedScale = current.scale.coerceAtMost(MAX_ZOOM_SCALE)
         val (clampedX, clampedY) = clampPan(
-            scale = current.scale,
+            scale = clampedScale,
             panX = current.panX,
             panY = current.panY,
             viewportWidth = viewportWidth,
-            viewportHeight = viewportHeight
+            viewportHeight = viewportHeight,
+            contentWidth = contentWidth,
+            contentHeight = contentHeight
         )
-        return ZoomState(scale = current.scale, panX = clampedX, panY = clampedY)
+        return ZoomState(scale = clampedScale, panX = clampedX, panY = clampedY)
     }
 
     /**

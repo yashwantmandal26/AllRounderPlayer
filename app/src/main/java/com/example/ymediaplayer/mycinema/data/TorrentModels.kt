@@ -22,6 +22,20 @@ data class TorrentSource(
     val isEnglish: Boolean = false,
     val isKorean: Boolean = false,
     val isIndonesian: Boolean = false,
+    val isMarathi: Boolean = false,
+    val isPunjabi: Boolean = false,
+    val isGujarati: Boolean = false,
+    val isJapanese: Boolean = false,
+    val isSpanish: Boolean = false,
+    val isFrench: Boolean = false,
+    val isGerman: Boolean = false,
+    val isItalian: Boolean = false,
+    val isRussian: Boolean = false,
+    val isArabic: Boolean = false,
+    val isPortuguese: Boolean = false,
+    val isChinese: Boolean = false,
+    val isTurkish: Boolean = false,
+    val isThai: Boolean = false,
     val isHevc: Boolean = false,
     val parsedSeason: Int? = null,
     val parsedEpisode: Int? = null,
@@ -73,6 +87,60 @@ data class TorrentSource(
             title.contains("[id]", ignoreCase = true) ||
             title.contains("🇮🇩") ||
             Regex("(?i)\\bindo\\b").containsMatchIn(title)
+
+    val hasMarathi: Boolean
+        get() = isMarathi || title.contains("marathi", ignoreCase = true) || title.contains("मराठी")
+
+    val hasPunjabi: Boolean
+        get() = isPunjabi || title.contains("punjabi", ignoreCase = true) || title.contains("ਪੰਜਾਬੀ")
+
+    val hasGujarati: Boolean
+        get() = isGujarati || title.contains("gujarati", ignoreCase = true) || title.contains("ગુજરાતી")
+
+    val hasJapanese: Boolean
+        get() = isJapanese || title.contains("japanese", ignoreCase = true) || title.contains("jpn.", ignoreCase = true) || title.contains("[jpn", ignoreCase = true) || title.contains("🇯🇵")
+
+    val hasSpanish: Boolean
+        get() = isSpanish || title.contains("spanish", ignoreCase = true) || title.contains("español", ignoreCase = true) || title.contains("latino", ignoreCase = true) || title.contains("castellano", ignoreCase = true) || title.contains("spa.", ignoreCase = true) || title.contains("🇪🇸")
+
+    val hasFrench: Boolean
+        get() = isFrench || title.contains("french", ignoreCase = true) || title.contains("français", ignoreCase = true) || title.contains("truefrench", ignoreCase = true) || title.contains("fra.", ignoreCase = true) || title.contains("fre.", ignoreCase = true) || title.contains("🇫🇷")
+
+    val hasGerman: Boolean
+        get() = isGerman || title.contains("german", ignoreCase = true) || title.contains("deutsch", ignoreCase = true) || title.contains("ger.", ignoreCase = true) || title.contains("deu.", ignoreCase = true) || title.contains("🇩🇪")
+
+    val hasItalian: Boolean
+        get() = isItalian || title.contains("italian", ignoreCase = true) || title.contains("italiano", ignoreCase = true) || title.contains("ita.", ignoreCase = true) || title.contains("🇮🇹")
+
+    val hasRussian: Boolean
+        get() = isRussian || title.contains("russian", ignoreCase = true) || title.contains("rus.", ignoreCase = true) || title.contains("🇷🇺")
+
+    val hasArabic: Boolean
+        get() = isArabic || title.contains("arabic", ignoreCase = true) || title.contains("ara.", ignoreCase = true) || title.contains("🇸🇦")
+
+    val hasPortuguese: Boolean
+        get() = isPortuguese || title.contains("portuguese", ignoreCase = true) || title.contains("português", ignoreCase = true) || title.contains("dublado", ignoreCase = true) || title.contains("por.", ignoreCase = true) || title.contains("🇧🇷")
+
+    val hasChinese: Boolean
+        get() = isChinese || title.contains("chinese", ignoreCase = true) || title.contains("mandarin", ignoreCase = true) || title.contains("cantonese", ignoreCase = true) || title.contains("🇨🇳")
+
+    val hasTurkish: Boolean
+        get() = isTurkish || title.contains("turkish", ignoreCase = true) || title.contains("türkçe", ignoreCase = true) || title.contains("🇹🇷")
+
+    val hasThai: Boolean
+        get() = isThai || title.contains("thai", ignoreCase = true) || title.contains("🇹🇭")
+
+    val isIndonesianOnly: Boolean
+        get() = hasIndonesian && !hasHindi && !hasEnglish
+
+    val languagePriorityRank: Int
+        get() = when {
+            hasHindi -> 0
+            hasEnglish -> 1
+            isDualAudio || hasTamil || hasTelugu || hasMalayalam || hasKannada || hasBengali || hasMarathi || hasPunjabi || hasGujarati -> 2
+            !hasIndonesian -> 3
+            else -> 4
+        }
 
     val normalizedQuality: String
         get() = when {
@@ -145,15 +213,65 @@ data class TorrentSource(
             }
         }
 
+    val isSmallAndVeryLowSeed: Boolean
+        get() = seeds < 5 && parsedSizeBytes in 1L until (350L * 1024 * 1024)
+
+    /**
+     * Tier prioritizing at least 1080p non-CAM sources with viable seeding at the top.
+     * 0 = 1080p/2160p non-CAM with >= 3 seeds
+     * 1 = 1080p/2160p non-CAM with < 3 seeds
+     * 2 = 720p non-CAM
+     * 3 = 480p or CAM
+     */
+    val fastQualityTier: Int
+        get() {
+            val isCam = ripType == "CAM"
+            val is1080OrHigher = normalizedQuality == "1080p" || normalizedQuality == "2160p"
+            return when {
+                !isCam && is1080OrHigher && seeds >= 3 -> 0
+                !isCam && is1080OrHigher -> 1
+                !isCam && normalizedQuality == "720p" -> 2
+                else -> 3
+            }
+        }
+
+    /**
+     * Size-to-seeding download speed score: rewards high seed counts combined with
+     * reasonable file sizes (e.g. 1–4.5 GB 1080p) so fast-downloading quality torrents
+     * rank above slow oversized 20–60 GB rips or starved low-seed files.
+     */
+    val fastDownloadScore: Double
+        get() {
+            if (seeds <= 0) return 0.0
+            val bytes = parsedSizeBytes
+            val sizeGb = if (bytes > 0L) bytes.toDouble() / (1024.0 * 1024.0 * 1024.0) else 2.2
+            val seedPeerBonus = 1.0 + minOf(0.25, (seeds.toDouble() / maxOf(1, peers).toDouble()) * 0.05)
+            val seedingPower = Math.pow(seeds.toDouble(), 1.15) * seedPeerBonus
+
+            var effectiveSizePenalty = maxOf(0.85, sizeGb)
+            if (sizeGb > 5.0) {
+                // Penalize huge multi-GB rips (e.g. 20-60GB remuxes) so reasonable 1080p wins
+                effectiveSizePenalty *= (1.0 + (sizeGb - 5.0) * 0.25)
+            }
+            val sweetSpotBonus = when {
+                normalizedQuality == "1080p" && sizeGb in 0.8..4.5 -> 1.18
+                normalizedQuality == "2160p" && sizeGb in 1.5..8.0 -> 1.05
+                sizeGb in 0.01..0.45 && (normalizedQuality == "1080p" || normalizedQuality == "2160p") -> 0.75
+                else -> 1.0
+            }
+            return (seedingPower / effectiveSizePenalty) * sweetSpotBonus
+        }
+
     val healthScore: Double
         get() {
             val seedPeerRatio = seeds.toDouble() / maxOf(1, peers).toDouble()
-            var score = (seeds * 10.0) + seedPeerRatio - (peers * 0.05)
-            if (normalizedQuality == "2160p") score += if (seeds >= 20) 30.0 else 10.0
-            if (normalizedQuality == "1080p") score += 25.0
-            if (normalizedQuality == "720p") score += 15.0
-            if (isHevc) score += 10.0
-            if (isHindi) score += 5.0
+            var score = fastDownloadScore * 10.0 + seedPeerRatio
+            if (normalizedQuality == "2160p") score += if (seeds >= 20) 20.0 else 5.0
+            if (normalizedQuality == "1080p") score += 30.0
+            if (normalizedQuality == "720p") score += 10.0
+            if (isHevc) score += 8.0
+            if (isHindi) score += 15.0
+            if (isEnglish) score += 5.0
             if (ripType == "CAM") score -= 2_000.0
             return score
         }
@@ -163,10 +281,10 @@ data class TorrentSource(
         val numStr = clean.filter { it.isDigit() || it == '.' }
         val num = numStr.toDoubleOrNull() ?: return 0L
         return when {
+            clean.contains("TB") || clean.contains("TIB") -> (num * 1024 * 1024 * 1024 * 1024).toLong()
             clean.contains("GB") || clean.contains("GIB") -> (num * 1024 * 1024 * 1024).toLong()
             clean.contains("MB") || clean.contains("MIB") -> (num * 1024 * 1024).toLong()
-            clean.contains("KB") || clean.contains("KIB") -> (num * 1024).toLong()
-            else -> num.toLong()
+            else -> 0L
         }
     }
 }

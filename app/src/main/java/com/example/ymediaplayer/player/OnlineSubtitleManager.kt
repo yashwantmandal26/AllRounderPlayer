@@ -154,7 +154,7 @@ object OnlineSubtitleManager {
             val indonesianList = indonesianDeferred.await()
             val stremioList = stremioDeferred.await()
 
-            mergeSubtitles(indonesianList, stremioList)
+            mergeSubtitles(stremioList, indonesianList)
         }
     }
 
@@ -296,6 +296,18 @@ object OnlineSubtitleManager {
         return list
     }
 
+    internal fun subtitleLanguagePriority(languageName: String): Int = when (languageName.trim().lowercase()) {
+        "english" -> 0
+        "hindi" -> 1
+        "tamil" -> 2
+        "telugu" -> 3
+        "malayalam" -> 4
+        "bengali" -> 5
+        "kannada" -> 6
+        "indonesian" -> 7
+        else -> 8
+    }
+
     internal fun mergeSubtitles(
         primary: List<OnlineSubtitle>,
         secondary: List<OnlineSubtitle>
@@ -308,7 +320,10 @@ object OnlineSubtitleManager {
                 merged.add(sub)
             }
         }
-        return merged
+        return merged.sortedWith(
+            compareBy<OnlineSubtitle> { subtitleLanguagePriority(it.languageName) }
+                .thenBy { if (subtitleLanguagePriority(it.languageName) == 8) it.languageName else "" }
+        )
     }
 
     internal fun maybeGunzipBytes(bytes: ByteArray): ByteArray {

@@ -11,6 +11,26 @@ enum class OnlineChartWindow(val id: String, val label: String, val subtitleLabe
     MONTH("MONTH", "Month", "This Month's")
 }
 
+enum class OnlineCountry(
+    val code: String,
+    val label: String,
+    val flag: String
+) {
+    INDIA("IN", "India", "🇮🇳"),
+    GLOBAL("ZZ", "Global", "🌐"),
+    INDONESIA("ID", "Indonesia", "🇮🇩"),
+    USA("US", "USA", "🇺🇸"),
+    UK("GB", "UK", "🇬🇧"),
+    CANADA("CA", "Canada", "🇨🇦"),
+    AUSTRALIA("AU", "Australia", "🇦🇺"),
+    UAE("AE", "UAE", "🇦🇪"),
+    SOUTH_KOREA("KR", "South Korea", "🇰🇷"),
+    JAPAN("JP", "Japan", "🇯🇵"),
+    GERMANY("DE", "Germany", "🇩🇪"),
+    FRANCE("FR", "France", "🇫🇷"),
+    BRAZIL("BR", "Brazil", "🇧🇷")
+}
+
 enum class OnlineLanguage(
     val id: String,
     val label: String,

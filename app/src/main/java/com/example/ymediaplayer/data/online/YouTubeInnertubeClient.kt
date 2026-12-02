@@ -14,11 +14,13 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -99,8 +101,12 @@ object YouTubeInnertubeClient {
     }
 
     suspend fun searchSongs(query: String, limit: Int = 35): List<MusicItem> = withContext(Dispatchers.IO) {
+        sortSongsByViews(searchSongsRaw(query), limit)
+    }
+
+    private suspend fun searchSongsRaw(query: String): List<Pair<MusicItem, Long>> {
         val cleanQuery = query.trim()
-        if (cleanQuery.isBlank()) return@withContext emptyList()
+        if (cleanQuery.isBlank()) return emptyList()
 
         val filtered = runCatching {
             val response = postMusic("search") {
@@ -110,13 +116,16 @@ object YouTubeInnertubeClient {
             parseSongItemsWithViews(response)
         }.getOrDefault(emptyList())
 
-        val results = if (filtered.isNotEmpty()) {
-            filtered
-        } else {
-            val unfiltered = postMusic("search") { put("query", cleanQuery) }
-            parseSongItemsWithViews(unfiltered)
-        }
-        sortSongsByViews(results, limit)
+        if (filtered.size >= 5) return filtered
+
+        val unfiltered = runCatching {
+            val response = postMusic("search") { put("query", cleanQuery) }
+            parseSongItemsWithViews(response)
+        }.getOrDefault(emptyList())
+
+        if (filtered.isEmpty()) return unfiltered
+        val seen = filtered.mapTo(HashSet()) { it.first.path }
+        return filtered + unfiltered.filter { seen.add(it.first.path) }
     }
 
     internal fun sortSongsByViews(itemsWithViews: List<Pair<MusicItem, Long>>, limit: Int): List<MusicItem> =
@@ -233,50 +242,61 @@ object YouTubeInnertubeClient {
         vibe: OnlineVibeFilter,
         language: OnlineLanguage,
         window: OnlineChartWindow,
-        limit: Int = 35
+        limit: Int = 35,
+        country: OnlineCountry = OnlineCountry.INDIA
     ): List<MusicItem> = withContext(Dispatchers.IO) {
         val langHint = language.queryHint
+        val currentYear = Calendar.getInstance().get(Calendar.YEAR)
 
         if (vibe == OnlineVibeFilter.TRENDING) {
             if (language == OnlineLanguage.ALL) {
-                val windowResults = when (window) {
-                    OnlineChartWindow.DAY -> getCharts("IN", limit)
-                    OnlineChartWindow.WEEK -> {
-                        val chartCollection = searchCollections("Top 100 Songs India", OnlineSearchTab.PLAYLISTS, 3)
-                            .firstOrNull()
-                        val tracks = chartCollection?.let { runCatching { browseCollection(it.id, limit) }.getOrNull() }
-                        if (!tracks.isNullOrEmpty()) tracks else searchSongs("Top songs this week India", limit)
-                    }
-                    OnlineChartWindow.MONTH -> {
-                        val chartCollection = searchCollections("Top Hits Monthly India", OnlineSearchTab.PLAYLISTS, 3)
-                            .firstOrNull()
-                        val tracks = chartCollection?.let { runCatching { browseCollection(it.id, limit) }.getOrNull() }
-                        if (!tracks.isNullOrEmpty()) tracks else searchSongs("Biggest hit songs this month", limit)
-                    }
-                }
-                return@withContext windowResults.take(limit)
+                return@withContext getCharts(country.code, window, limit)
             }
 
-            // Language-specific Day / Week / Month charts
-            val windowQuery = when (window) {
-                OnlineChartWindow.DAY -> "Trending $langHint songs today"
-                OnlineChartWindow.WEEK -> "Top $langHint songs this week"
-                OnlineChartWindow.MONTH -> "Top $langHint hit songs this month"
+            // Language-specific real charts: check FEmusic_charts Languages carousel first
+            val langChartBrowseId = runCatching {
+                findLanguageChartBrowseId(country.code, language)
+            }.getOrNull()
+            if (langChartBrowseId != null) {
+                val chartTracks = runCatching { browseCollection(langChartBrowseId, limit + 10) }
+                    .getOrDefault(emptyList())
+                    .filter(::isTrackLikeItem)
+                if (chartTracks.isNotEmpty()) return@withContext chartTracks.take(limit)
             }
-            val playlistHit = if (window != OnlineChartWindow.DAY) {
-                searchCollections(windowQuery, OnlineSearchTab.PLAYLISTS, 2).firstOrNull()
-            } else null
-            val fromPlaylist = playlistHit?.let { runCatching { browseCollection(it.id, limit) }.getOrNull() }
-            val tracks = if (!fromPlaylist.isNullOrEmpty()) fromPlaylist else searchSongs(windowQuery, limit)
-            return@withContext tracks.take(limit)
+
+            // Fallback: curated playlists for that language (avoiding mixes/radios & all-time view sorting)
+            val playlistQuery = when (window) {
+                OnlineChartWindow.DAY -> "Trending $langHint songs $currentYear"
+                OnlineChartWindow.WEEK -> "Top $langHint songs $currentYear"
+                OnlineChartWindow.MONTH -> "Top $langHint hits $currentYear"
+            }
+            val playlistHit = runCatching {
+                searchCollections(playlistQuery, OnlineSearchTab.PLAYLISTS, 5)
+                    .firstOrNull { !MIX_OR_COMPILATION_REGEX.containsMatchIn(it.title) }
+            }.getOrNull()
+            val fromPlaylist = playlistHit?.let {
+                runCatching { browseCollection(it.id, limit + 10) }.getOrNull()
+            }.orEmpty().filter(::isTrackLikeItem)
+            if (fromPlaylist.isNotEmpty()) return@withContext fromPlaylist.take(limit)
+
+            val freshSearch = searchSongsRaw("Latest $langHint songs $currentYear")
+                .map { it.first }
+                .filter(::isTrackLikeItem)
+            return@withContext freshSearch.take(limit)
         }
 
-        if (vibe == OnlineVibeFilter.NEW_RELEASES && language == OnlineLanguage.ALL) {
-            return@withContext getExploreNewReleases("IN", limit)
+        if (vibe == OnlineVibeFilter.NEW_RELEASES) {
+            if (language == OnlineLanguage.ALL) {
+                return@withContext getExploreNewReleases(country.code, limit)
+            }
+            val freshLangSongs = searchSongsRaw("New $langHint songs $currentYear")
+                .map { it.first }
+                .filter(::isTrackLikeItem)
+            if (freshLangSongs.isNotEmpty()) return@withContext freshLangSongs.take(limit)
         }
 
         val vibeQuery = when (vibe) {
-            OnlineVibeFilter.NEW_RELEASES -> "New $langHint songs releases"
+            OnlineVibeFilter.NEW_RELEASES -> "New $langHint songs $currentYear"
             OnlineVibeFilter.VIRAL -> if (langHint.isBlank()) "Viral hit songs India" else "Viral $langHint songs"
             OnlineVibeFilter.ROMANTIC -> if (langHint.isBlank()) "Romantic Hindi love songs" else "Romantic $langHint songs"
             OnlineVibeFilter.SAD -> if (langHint.isBlank()) "Sad Hindi soulful songs" else "Sad $langHint songs"
@@ -286,24 +306,162 @@ object YouTubeInnertubeClient {
             OnlineVibeFilter.DEVOTIONAL -> if (langHint.isBlank()) "Hindi devotional bhajan songs" else "$langHint devotional songs"
             OnlineVibeFilter.TRENDING -> "Top hits"
         }
-        searchSongs(vibeQuery, limit)
+        searchSongs(vibeQuery, limit).filter(::isTrackLikeItem)
     }
 
-    suspend fun getCharts(region: String = "IN", limit: Int = 35): List<MusicItem> = withContext(Dispatchers.IO) {
-        val response = postMusic("browse", region = region) {
+    private data class ChartCardEntry(val carouselTitle: String, val title: String, val browseId: String)
+
+    private suspend fun fetchChartDirectory(region: String): List<ChartCardEntry> {
+        val gl = if (region == "ZZ") "US" else region
+        val response = postMusic("browse", region = gl) {
             put("browseId", "FEmusic_charts")
+            if (region != "ZZ") {
+                putJsonObject("formData") {
+                    putJsonArray("selectedValues") {
+                        add(JsonPrimitive(region))
+                    }
+                }
+            }
         }
-        val tracks = parseSongItems(response)
-        if (tracks.isNotEmpty()) tracks.take(limit) else searchSongs("Top hits $region", limit)
+        val entries = mutableListOf<ChartCardEntry>()
+        collectRenderers(response, "musicCarouselShelfRenderer").forEach { carousel ->
+            val carouselTitle = carousel.o("header")
+                .o("musicCarouselShelfBasicHeaderRenderer")
+                .o("title")
+                .runs()
+            carousel.a("contents").orEmpty().forEach { itemElem ->
+                val card = itemElem.o("musicTwoRowItemRenderer") ?: return@forEach
+                val browseId = card.o("navigationEndpoint").o("browseEndpoint").s("browseId")
+                    ?.takeIf { it.isNotBlank() } ?: return@forEach
+                val title = card.o("title").runs()
+                if (title.isNotBlank()) {
+                    entries.add(ChartCardEntry(carouselTitle, title, browseId))
+                }
+            }
+        }
+        return entries
+    }
+
+    private suspend fun findLanguageChartBrowseId(region: String, language: OnlineLanguage): String? {
+        val entries = fetchChartDirectory(region)
+        val needle = when (language) {
+            OnlineLanguage.ENGLISH -> "international"
+            else -> language.shortLabel.lowercase(Locale.ROOT)
+        }
+        return entries.firstOrNull { entry ->
+            entry.title.lowercase(Locale.ROOT).contains(needle)
+        }?.browseId
+    }
+
+    suspend fun getCharts(
+        region: String = "IN",
+        window: OnlineChartWindow = OnlineChartWindow.DAY,
+        limit: Int = 35
+    ): List<MusicItem> = withContext(Dispatchers.IO) {
+        val directory = runCatching { fetchChartDirectory(region) }.getOrDefault(emptyList())
+        val videoCharts = directory.filter {
+            it.carouselTitle.contains("chart", ignoreCase = true) ||
+                it.title.contains("trending", ignoreCase = true) ||
+                it.title.contains("daily", ignoreCase = true) ||
+                it.title.contains("top 100", ignoreCase = true)
+        }
+
+        val trending20Id = videoCharts.firstOrNull {
+            it.title.contains("trending", ignoreCase = true)
+        }?.browseId ?: if (region == "IN") INDIA_TRENDING_20_BROWSE_ID else null
+
+        val dailyTopId = videoCharts.firstOrNull {
+            it.title.contains("daily", ignoreCase = true)
+        }?.browseId ?: if (region == "IN") INDIA_DAILY_TOP_BROWSE_ID else null
+
+        val top100Id = videoCharts.firstOrNull {
+            it.title.contains("top 100 music videos", ignoreCase = true) ||
+                (it.title.contains("top 100", ignoreCase = true) && !it.title.contains("live", ignoreCase = true))
+        }?.browseId ?: if (region == "IN") INDIA_TOP_100_BROWSE_ID else null
+
+        val orderedIds = when (window) {
+            OnlineChartWindow.DAY -> listOfNotNull(trending20Id, dailyTopId, top100Id).distinct()
+            OnlineChartWindow.WEEK -> listOfNotNull(dailyTopId, top100Id, trending20Id).distinct()
+            OnlineChartWindow.MONTH -> listOfNotNull(top100Id, dailyTopId, trending20Id).distinct()
+        }
+
+        val seen = HashSet<String>()
+        val tracks = mutableListOf<MusicItem>()
+        for (browseId in orderedIds) {
+            val fetched = runCatching { browseCollection(browseId, limit + 10) }
+                .getOrDefault(emptyList())
+                .filter(::isTrackLikeItem)
+            for (song in fetched) {
+                if (seen.add(song.path)) {
+                    tracks.add(song)
+                    if (tracks.size >= limit) break
+                }
+            }
+            if (tracks.size >= limit) break
+        }
+        if (tracks.isNotEmpty()) return@withContext tracks.take(limit)
+
+        val currentYear = Calendar.getInstance().get(Calendar.YEAR)
+        searchSongsRaw("Trending songs $currentYear")
+            .map { it.first }
+            .filter(::isTrackLikeItem)
+            .take(limit)
     }
 
     suspend fun getExploreNewReleases(region: String = "IN", limit: Int = 35): List<MusicItem> =
         withContext(Dispatchers.IO) {
-            val response = postMusic("browse", region = region) {
-                put("browseId", "FEmusic_explore")
+            val gl = if (region == "ZZ") "US" else region
+            val seen = HashSet<String>()
+            val out = mutableListOf<MusicItem>()
+
+            // 1. Official New Release Music Videos grid (up to 100 fresh songs)
+            runCatching {
+                val resp = postMusic("browse", region = gl) {
+                    put("browseId", "FEmusic_new_releases_videos")
+                }
+                parseSongItems(resp).filter(::isTrackLikeItem).forEach { song ->
+                    if (seen.add(song.path)) out.add(song)
+                }
             }
-            val tracks = parseSongItems(response)
-            if (tracks.isNotEmpty()) tracks.take(limit) else searchSongs("New music releases", limit)
+
+            // 2. Fallback to FEmusic_explore & FEmusic_new_releases_albums if needed
+            if (out.size < limit) {
+                runCatching {
+                    val exploreResp = postMusic("browse", region = gl) {
+                        put("browseId", "FEmusic_explore")
+                    }
+                    parseSongItems(exploreResp).filter(::isTrackLikeItem).forEach { song ->
+                        if (seen.add(song.path)) out.add(song)
+                    }
+                }
+            }
+
+            if (out.size < limit) {
+                runCatching {
+                    val albumsResp = postMusic("browse", region = gl) {
+                        put("browseId", "FEmusic_new_releases_albums")
+                    }
+                    val albumIds = collectRenderers(albumsResp, "musicTwoRowItemRenderer")
+                        .mapNotNull { it.o("navigationEndpoint").o("browseEndpoint").s("browseId") }
+                        .filter { it.startsWith("MPRE") }
+                        .take(5)
+                    for (albumId in albumIds) {
+                        if (out.size >= limit) break
+                        runCatching { browseCollection(albumId, 4) }.getOrDefault(emptyList())
+                            .filter(::isTrackLikeItem)
+                            .forEach { song ->
+                                if (seen.add(song.path)) out.add(song)
+                            }
+                    }
+                }
+            }
+
+            if (out.isNotEmpty()) return@withContext out.take(limit)
+            val currentYear = Calendar.getInstance().get(Calendar.YEAR)
+            searchSongsRaw("New music releases $currentYear")
+                .map { it.first }
+                .filter(::isTrackLikeItem)
+                .take(limit)
         }
 
     private suspend fun postMusic(
@@ -508,8 +666,26 @@ object YouTubeInnertubeClient {
         val artwork = upgradeArtworkUrl(
             renderer.o("thumbnail").o("musicThumbnailRenderer").o("thumbnail").a("thumbnails").best()
         ) ?: fallbackArtwork
-        val views = parseViewCountFromParts(parts)
+        val views = extractResponsiveRowViewCount(renderer)
         return toMusicItem(videoId, title, artist, album, durationMs, artwork) to views
+    }
+
+    internal fun extractResponsiveRowViewCountJson(rowJson: String): Long =
+        runCatching { extractResponsiveRowViewCount(json.parseToJsonElement(rowJson).jsonObject) }
+            .getOrDefault(0L)
+
+    private fun extractResponsiveRowViewCount(renderer: JsonObject): Long {
+        val columns = renderer.a("flexColumns").orEmpty()
+        var best = 0L
+        columns.drop(1).forEach { col ->
+            val colText = col.o("musicResponsiveListItemFlexColumnRenderer").o("text").runs()
+            if (colText.isNotBlank()) {
+                val colParts = colText.split(" • ").map { it.trim() }.filter { it.isNotBlank() }
+                val parsed = parseViewCountFromParts(colParts).coerceAtLeast(parseViewCount(colText))
+                if (parsed > best) best = parsed
+            }
+        }
+        return best
     }
 
     private fun parseTwoRowSong(renderer: JsonObject): MusicItem? =
@@ -527,12 +703,15 @@ object YouTubeInnertubeClient {
 
         val subtitle = renderer.o("subtitle").runs()
         val parts = subtitle.split(" • ").map { it.trim() }.filter { it.isNotBlank() }
+        val durationMs = parts.firstNotNullOfOrNull { seg ->
+            parseDurationMs(seg).takeIf { it > 0L }
+        } ?: 0L
         val artist = parts.firstOrNull { !isNonArtistPart(it) } ?: "YouTube Music"
         val artwork = upgradeArtworkUrl(
             renderer.o("thumbnailRenderer").o("musicThumbnailRenderer").o("thumbnail").a("thumbnails").best()
         )
         val views = parseViewCountFromParts(parts)
-        return toMusicItem(videoId, title, artist, "YouTube Music", 0L, artwork) to views
+        return toMusicItem(videoId, title, artist, "YouTube Music", durationMs, artwork) to views
     }
 
     private fun toMusicItem(
@@ -563,19 +742,35 @@ object YouTubeInnertubeClient {
             .replace(Regex("=s\\d+(-[^&\\s]+)?"), "=s1080")
     }
 
-    private fun isNonArtistPart(segment: String): Boolean {
-        val lower = segment.lowercase(Locale.ROOT)
-        return lower in TYPE_WORDS || DURATION_REGEX.matches(segment) || TALLY_REGEX.matches(segment)
+    internal fun isTrackLikeItem(item: MusicItem): Boolean {
+        if (item.duration > MAX_SINGLE_TRACK_DURATION_MS) return false
+        return !MIX_OR_COMPILATION_REGEX.containsMatchIn(item.title)
     }
 
-    private fun parseDurationMs(text: String?): Long {
-        if (text.isNullOrBlank() || !DURATION_REGEX.matches(text)) return 0L
-        val segments = text.split(':').mapNotNull { it.toLongOrNull() }
-        return when (segments.size) {
-            2 -> (segments[0] * 60L + segments[1]) * 1000L
-            3 -> (segments[0] * 3600L + segments[1] * 60L + segments[2]) * 1000L
-            else -> 0L
+    private fun isNonArtistPart(segment: String): Boolean {
+        val lower = segment.lowercase(Locale.ROOT)
+        return lower in TYPE_WORDS ||
+            DURATION_REGEX.matches(segment) ||
+            VERBOSE_DURATION_REGEX.matches(segment) ||
+            TALLY_REGEX.matches(segment)
+    }
+
+    internal fun parseDurationMs(text: String?): Long {
+        if (text.isNullOrBlank()) return 0L
+        val trimmed = text.trim()
+        if (DURATION_REGEX.matches(trimmed)) {
+            val segments = trimmed.split(':').mapNotNull { it.toLongOrNull() }
+            return when (segments.size) {
+                2 -> (segments[0] * 60L + segments[1]) * 1000L
+                3 -> (segments[0] * 3600L + segments[1] * 60L + segments[2]) * 1000L
+                else -> 0L
+            }
         }
+        val verbose = VERBOSE_DURATION_REGEX.matchEntire(trimmed) ?: return 0L
+        val hrs = verbose.groupValues[1].toLongOrNull() ?: 0L
+        val mins = verbose.groupValues[2].toLongOrNull() ?: 0L
+        val secs = verbose.groupValues[3].toLongOrNull() ?: 0L
+        return if (hrs == 0L && mins == 0L && secs == 0L) 0L else (hrs * 3600L + mins * 60L + secs) * 1000L
     }
 
     private fun collectRenderers(root: JsonElement, name: String): List<JsonObject> {
@@ -629,7 +824,20 @@ object YouTubeInnertubeClient {
         return (rawNum * multiplier).toLong().coerceAtLeast(0L)
     }
 
+    private const val INDIA_TRENDING_20_BROWSE_ID = "VLOLAK5uy_lSTp1DIuzZBUyee3kDsXwPgP25WdfwB40"
+    private const val INDIA_DAILY_TOP_BROWSE_ID = "VLPL4fGSI1pDJn5oibdgJt8Hy0-dr2B7kSs2"
+    private const val INDIA_TOP_100_BROWSE_ID = "VLPL4fGSI1pDJn40WjZ6utkIuj2rNg-7iGsq"
+    private const val MAX_SINGLE_TRACK_DURATION_MS = 12 * 60_000L
+
     private val DURATION_REGEX = Regex("""^\d{1,2}(:\d{2}){1,2}$""")
+    private val VERBOSE_DURATION_REGEX = Regex(
+        """^(?:(\d+)\s*hrs?\s*)?(?:(\d+)\s*mins?\s*)?(?:(\d+)\s*secs?)?$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val MIX_OR_COMPILATION_REGEX = Regex(
+        """\b(jukebox|non[- ]?stop|megamix|mashup|full album|top hits mix|hits mix|party mix|dj mix|radio|back to back|1 hour|2 hours|best of)\b""",
+        RegexOption.IGNORE_CASE
+    )
     private val TYPE_WORDS = setOf("song", "video", "album", "single", "ep", "artist", "playlist", "episode")
     private val VIEW_COUNT_REGEX = Regex(
         """^([\d.,]+)\s*([KMB])?\s+(plays|views)\b.*""",

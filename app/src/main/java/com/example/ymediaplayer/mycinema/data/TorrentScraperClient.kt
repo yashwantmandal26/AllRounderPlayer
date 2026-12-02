@@ -61,10 +61,46 @@ class TorrentScraperClient {
         internal val INDONESIAN_REGEX = Pattern.compile(
             "(?i)(?:\\b|[\\[(])(indonesian|bahasa(?:[._ -]+indonesia)?|sub[._ -]?indo|indo(?:[._ -]?(?:dub|sub|audio|5\\.1|ddp|ac3))?|ind[._ -]+(?:sub|dub|audio))(?:\\b|[])])|\\[id]|🇮🇩"
         )
+        private val MARATHI_REGEX = Pattern.compile("(?i)(\\b|[\\[(])(marathi|mar[._ -]?(dub|audio)?|मराठी)(\\b|[])])")
+        private val PUNJABI_REGEX = Pattern.compile("(?i)(\\b|[\\[(])(punjabi|pan[._ -]?(dub|audio)?|ਪੰਜਾਬੀ)(\\b|[])])")
+        private val GUJARATI_REGEX = Pattern.compile("(?i)(\\b|[\\[(])(gujarati|guj[._ -]?(dub|audio)?|ગુજરાતી)(\\b|[])])")
+        private val JAPANESE_REGEX = Pattern.compile("(?i)(\\b|[\\[(])(japanese|jpn[._ -]?(dub|sub|audio)?|日本語)(\\b|[])])|🇯🇵")
+        private val SPANISH_REGEX = Pattern.compile("(?i)(\\b|[\\[(])(spanish|español|latino|castellano|spa[._ -]?(dub|sub|audio)?)(\\b|[])])|🇪🇸")
+        private val FRENCH_REGEX = Pattern.compile("(?i)(\\b|[\\[(])(french|français|truefrench|vff|vfq|fre[._ -]?(dub|sub|audio)?|fra[._ -]?(dub|sub|audio)?)(\\b|[])])|🇫🇷")
+        private val GERMAN_REGEX = Pattern.compile("(?i)(\\b|[\\[(])(german|deutsch|ger[._ -]?(dub|sub|audio)?|deu[._ -]?(dub|sub|audio)?)(\\b|[])])|🇩🇪")
+        private val ITALIAN_REGEX = Pattern.compile("(?i)(\\b|[\\[(])(italian|italiano|ita[._ -]?(dub|sub|audio)?)(\\b|[])])|🇮🇹")
+        private val RUSSIAN_REGEX = Pattern.compile("(?i)(\\b|[\\[(])(russian|rus[._ -]?(dub|sub|audio)?|русский)(\\b|[])])|🇷🇺")
+        private val ARABIC_REGEX = Pattern.compile("(?i)(\\b|[\\[(])(arabic|ara[._ -]?(dub|sub|audio)?|العربية)(\\b|[])])|🇸🇦")
+        private val PORTUGUESE_REGEX = Pattern.compile("(?i)(\\b|[\\[(])(portuguese|português|dublado|por[._ -]?(dub|sub|audio)?)(\\b|[])])|🇧🇷|🇵🇹")
+        private val CHINESE_REGEX = Pattern.compile("(?i)(\\b|[\\[(])(chinese|mandarin|cantonese|zho[._ -]?(dub|sub|audio)?|chi[._ -]?(dub|sub|audio)?|中文)(\\b|[])])|🇨🇳")
+        private val TURKISH_REGEX = Pattern.compile("(?i)(\\b|[\\[(])(turkish|türkçe|tur[._ -]?(dub|sub|audio)?)(\\b|[])])|🇹🇷")
+        private val THAI_REGEX = Pattern.compile("(?i)(\\b|[\\[(])(thai|tha[._ -]?(dub|sub|audio)?|ไทย)(\\b|[])])|🇹🇭")
         private val HEVC_REGEX = Pattern.compile("(?i)\\b(hevc|x265|h\\.?265|10bit)\\b")
         private val QUALITY_REGEX = Pattern.compile("(?i)\\b(2160p|4k|1080p|720p|480p)\\b")
         private val SEEDS_REGEX = Pattern.compile("(?:👤|Seeders:|Seeds:)\\s*([0-9]+)", Pattern.CASE_INSENSITIVE)
-        private val SIZE_REGEX = Pattern.compile("([0-9.]+)\\s*(TB|GB|MB|KB|GiB|MiB|KiB)", Pattern.CASE_INSENSITIVE)
+        private val EMOJI_SIZE_REGEX = Pattern.compile(
+            "💾\\s*([0-9]+(?:\\.[0-9]+)?)\\s*(TB|GB|MB|TiB|GiB|MiB)\\b",
+            Pattern.CASE_INSENSITIVE
+        )
+        private val SIZE_REGEX = Pattern.compile(
+            "(?<![0-9.])([0-9]+(?:\\.[0-9]+)?)\\s*(TB|GB|MB|TiB|GiB|MiB)\\b",
+            Pattern.CASE_INSENSITIVE
+        )
+
+        internal fun parseFileSizeLabel(fullText: String): String {
+            val emojiMatcher = EMOJI_SIZE_REGEX.matcher(fullText)
+            val match = if (emojiMatcher.find()) emojiMatcher else SIZE_REGEX.matcher(fullText).takeIf { it.find() }
+            match ?: return "—"
+            val number = match.group(1) ?: return "—"
+            val rawUnit = (match.group(2) ?: return "—").uppercase()
+            val normalizedUnit = when (rawUnit) {
+                "TIB" -> "TB"
+                "GIB" -> "GB"
+                "MIB" -> "MB"
+                else -> rawUnit
+            }
+            return "$number $normalizedUnit"
+        }
     }
 
     fun searchSourcesFlow(
@@ -93,7 +129,6 @@ class TorrentScraperClient {
             val scrapers = listOf<suspend () -> List<TorrentSource>>(
                 { fetchTorrentioSources(imdbId, fallbackTitle, isSeries, isHindiSpecific = false, season = season, episode = episode) },
                 { fetchTorrentioSources(imdbId, fallbackTitle, isSeries, isHindiSpecific = true, season = season, episode = episode) },
-                { withTimeoutOrNull(3500L) { fetchTorrentioSources(imdbId, fallbackTitle, isSeries, isHindiSpecific = false, isIndonesianSpecific = true, season = season, episode = episode) } ?: emptyList() },
                 { if (!isSeries) fetchYtsSources(imdbId, fallbackTitle) else emptyList() },
                 { withTimeoutOrNull(3500L) { fetchMediaFusionSources(imdbId, fallbackTitle, isSeries, season = season, episode = episode) } ?: emptyList() },
                 { if (isSeries) withTimeoutOrNull(3500L) { fetchEztvSources(imdbId, season = season, episode = episode) } ?: emptyList() else emptyList() }
@@ -118,22 +153,32 @@ class TorrentScraperClient {
                     for (source in newSources) {
                         val hash = extractInfoHash(source.magnet)
                         if (hash != null) {
-                            val existing = accumulatedSources[hash]
-                            if (existing == null || source.seeds > existing.seeds) {
-                                accumulatedSources[hash] = source
+                            val merged = mergeDuplicateSource(accumulatedSources[hash], source)
+                            if (merged != accumulatedSources[hash]) {
+                                accumulatedSources[hash] = merged
                                 addedNew = true
                             }
                         }
                     }
                     if (addedNew) {
-                        val currentList = accumulatedSources.values.sortedByDescending { it.seeds }
+                        val currentList = accumulatedSources.values.sortedWith(
+                            compareBy<TorrentSource> { it.languagePriorityRank }
+                                .thenBy { it.fastQualityTier }
+                                .thenByDescending { it.fastDownloadScore }
+                                .thenByDescending { it.seeds }
+                        )
                         emit(currentList)
                     }
                 }
             }
         }
 
-        val finalList = accumulatedSources.values.sortedByDescending { it.healthScore }
+        val finalList = accumulatedSources.values.sortedWith(
+            compareBy<TorrentSource> { it.languagePriorityRank }
+                .thenBy { it.fastQualityTier }
+                .thenByDescending { it.fastDownloadScore }
+                .thenByDescending { it.seeds }
+        )
         if (finalList.isNotEmpty()) {
             sourcesCache[cacheKey] = Pair(System.currentTimeMillis(), finalList)
             emit(finalList)
@@ -164,11 +209,6 @@ class TorrentScraperClient {
             async { fetchTorrentioSources(imdbId, fallbackTitle, isSeries, isHindiSpecific = true, season = season, episode = episode) },
             async {
                 withTimeoutOrNull(3500L) {
-                    fetchTorrentioSources(imdbId, fallbackTitle, isSeries, isHindiSpecific = false, isIndonesianSpecific = true, season = season, episode = episode)
-                } ?: emptyList()
-            },
-            async {
-                withTimeoutOrNull(3500L) {
                     fetchMediaFusionSources(imdbId, fallbackTitle, isSeries, season = season, episode = episode)
                 } ?: emptyList()
             },
@@ -184,23 +224,57 @@ class TorrentScraperClient {
 
         val allResults = deferredResults.awaitAll().flatten()
 
-        // Deduplicate by infoHash and sort by health score
+        // Deduplicate by infoHash and sort by language priority + health score
         val uniqueSources = mutableMapOf<String, TorrentSource>()
         for (source in allResults) {
             val hash = extractInfoHash(source.magnet)
             if (hash != null) {
-                val existing = uniqueSources[hash]
-                if (existing == null || source.seeds > existing.seeds) {
-                    uniqueSources[hash] = source
-                }
+                uniqueSources[hash] = mergeDuplicateSource(uniqueSources[hash], source)
             }
         }
 
-        val sorted = uniqueSources.values.sortedByDescending { it.healthScore }
+        val sorted = uniqueSources.values.sortedWith(
+            compareBy<TorrentSource> { it.languagePriorityRank }
+                .thenBy { it.fastQualityTier }
+                .thenByDescending { it.fastDownloadScore }
+                .thenByDescending { it.seeds }
+        )
         if (sorted.isNotEmpty()) {
             sourcesCache[cacheKey] = Pair(System.currentTimeMillis(), sorted)
         }
         sorted
+    }
+
+    private fun providerPriorityRank(provider: String): Int = when (provider) {
+        "Torrentio Hindi" -> 0
+        "Torrentio" -> 1
+        "YTS", "EZTV" -> 2
+        "MediaFusion" -> 3
+        else -> 4
+    }
+
+    private fun mergeDuplicateSource(existing: TorrentSource?, candidate: TorrentSource): TorrentSource {
+        if (existing == null) return candidate
+        val primary = when {
+            candidate.seeds > existing.seeds -> candidate
+            candidate.seeds < existing.seeds -> existing
+            providerPriorityRank(candidate.provider) < providerPriorityRank(existing.provider) -> candidate
+            else -> existing
+        }
+        val secondary = if (primary === candidate) existing else candidate
+        return primary.copy(
+            size = primary.size.takeIf { it != "—" } ?: secondary.size,
+            sizeBytes = maxOf(primary.sizeBytes, secondary.sizeBytes),
+            isHindi = primary.isHindi || secondary.isHindi,
+            isEnglish = primary.isEnglish || secondary.isEnglish,
+            isTamil = primary.isTamil || secondary.isTamil,
+            isTelugu = primary.isTelugu || secondary.isTelugu,
+            isKannada = primary.isKannada || secondary.isKannada,
+            isBengali = primary.isBengali || secondary.isBengali,
+            isMalayalam = primary.isMalayalam || secondary.isMalayalam,
+            isKorean = primary.isKorean || secondary.isKorean,
+            isIndonesian = primary.isIndonesian || secondary.isIndonesian
+        )
     }
 
     private fun extractInfoHash(magnet: String): String? {
@@ -224,7 +298,6 @@ class TorrentScraperClient {
         fallbackTitle: String,
         isSeries: Boolean,
         isHindiSpecific: Boolean,
-        isIndonesianSpecific: Boolean = false,
         season: Int? = null,
         episode: Int? = null
     ): List<TorrentSource> = withContext(Dispatchers.IO) {
@@ -233,10 +306,10 @@ class TorrentScraperClient {
             val targetS = season ?: 1
             val targetE = episode ?: 1
             val idParam = if (isSeries && !imdbId.contains(":")) "$imdbId:$targetS:$targetE" else imdbId
-            val baseUrl = when {
-                isHindiSpecific -> "https://torrentio.strem.fun/sort=seeders|language=hindi/stream/$endpoint/$idParam.json"
-                isIndonesianSpecific -> "https://torrentio.strem.fun/sort=seeders|language=indonesian/stream/$endpoint/$idParam.json"
-                else -> "https://torrentio.strem.fun/sort=seeders|qualityfilter=cam,screener/stream/$endpoint/$idParam.json"
+            val baseUrl = if (isHindiSpecific) {
+                "https://torrentio.strem.fun/sort=seeders|language=hindi/stream/$endpoint/$idParam.json"
+            } else {
+                "https://torrentio.strem.fun/sort=seeders|qualityfilter=cam,screener/stream/$endpoint/$idParam.json"
             }
 
             val request = Request.Builder().url(baseUrl).build()
@@ -248,11 +321,7 @@ class TorrentScraperClient {
                 parseStreams(
                     streams = streams,
                     fallbackTitle = fallbackTitle,
-                    provider = when {
-                        isHindiSpecific -> "Torrentio Hindi"
-                        isIndonesianSpecific -> "Torrentio Indo"
-                        else -> "Torrentio"
-                    },
+                    provider = if (isHindiSpecific) "Torrentio Hindi" else "Torrentio",
                     forceHindi = isHindiSpecific,
                     requestedSeason = if (isSeries) season else null,
                     requestedEpisode = if (isSeries) episode else null
@@ -260,11 +329,7 @@ class TorrentScraperClient {
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            val tag = when {
-                isHindiSpecific -> "Hindi"
-                isIndonesianSpecific -> "Indonesian"
-                else -> "Main"
-            }
+            val tag = if (isHindiSpecific) "Hindi" else "Main"
             android.util.Log.w("TorrentScraper", "Torrentio ($tag) failed: ${e.message}")
             emptyList()
         }
@@ -333,9 +398,8 @@ class TorrentScraperClient {
             val seeds = if (seedMatch.find()) seedMatch.group(1)!!.toIntOrNull() ?: 0 else 0
             if (seeds == 0) continue
 
-            // Parse size
-            val sizeMatch = SIZE_REGEX.matcher(fullText)
-            val sizeStr = if (sizeMatch.find()) "${sizeMatch.group(1)} ${sizeMatch.group(2)!!.uppercase()}" else "—"
+            // Parse size (preferring explicit 💾 size and ignoring audio bitrates like 384Kbps)
+            val sizeStr = parseFileSizeLabel(fullText)
 
             // Clean title
             val titleLines = rawTitle.split("\n")
@@ -366,6 +430,20 @@ class TorrentScraperClient {
             val isEnglish = ENGLISH_REGEX.matcher(fullText).find() || provider == "YTS" || provider == "EZTV"
             val isKorean = KOREAN_REGEX.matcher(fullText).find()
             val isIndonesian = INDONESIAN_REGEX.matcher(fullText).find()
+            val isMarathi = MARATHI_REGEX.matcher(fullText).find()
+            val isPunjabi = PUNJABI_REGEX.matcher(fullText).find()
+            val isGujarati = GUJARATI_REGEX.matcher(fullText).find()
+            val isJapanese = JAPANESE_REGEX.matcher(fullText).find()
+            val isSpanish = SPANISH_REGEX.matcher(fullText).find()
+            val isFrench = FRENCH_REGEX.matcher(fullText).find()
+            val isGerman = GERMAN_REGEX.matcher(fullText).find()
+            val isItalian = ITALIAN_REGEX.matcher(fullText).find()
+            val isRussian = RUSSIAN_REGEX.matcher(fullText).find()
+            val isArabic = ARABIC_REGEX.matcher(fullText).find()
+            val isPortuguese = PORTUGUESE_REGEX.matcher(fullText).find()
+            val isChinese = CHINESE_REGEX.matcher(fullText).find()
+            val isTurkish = TURKISH_REGEX.matcher(fullText).find()
+            val isThai = THAI_REGEX.matcher(fullText).find()
             val isHevc = HEVC_REGEX.matcher(fullText).find()
             val magnet = buildMagnet(infoHash, cleanTitle)
 
@@ -387,6 +465,20 @@ class TorrentScraperClient {
                 isEnglish = isEnglish,
                 isKorean = isKorean,
                 isIndonesian = isIndonesian,
+                isMarathi = isMarathi,
+                isPunjabi = isPunjabi,
+                isGujarati = isGujarati,
+                isJapanese = isJapanese,
+                isSpanish = isSpanish,
+                isFrench = isFrench,
+                isGerman = isGerman,
+                isItalian = isItalian,
+                isRussian = isRussian,
+                isArabic = isArabic,
+                isPortuguese = isPortuguese,
+                isChinese = isChinese,
+                isTurkish = isTurkish,
+                isThai = isThai,
                 isHevc = isHevc,
                 parsedSeason = parsedInfo.primarySeason,
                 parsedEpisode = parsedInfo.primaryEpisode,
@@ -580,7 +672,7 @@ class TorrentScraperClient {
     }
 
     private fun formatBytes(bytes: Long): String {
-        if (bytes <= 0) return "—"
+        if (bytes < 1024L * 1024L) return "—"
         val units = arrayOf("B", "KB", "MB", "GB", "TB")
         val digitGroups = (Math.log10(bytes.toDouble()) / Math.log10(1024.0)).toInt()
         val index = Math.min(digitGroups, units.size - 1)
