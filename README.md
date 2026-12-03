@@ -5,22 +5,21 @@
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0%2B-7F52FF.svg)](https://kotlinlang.org/)
 [![Jetpack Compose](https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4.svg)](https://developer.android.com/jetpack/compose)
 [![Media3 ExoPlayer](https://img.shields.io/badge/Engine-Media3%20%2B%20LibVLC-FF6D00.svg)](https://developer.android.com/media/media3)
-[![Latest Release](https://img.shields.io/badge/Release-v3.4-6366F1.svg)](https://github.com/yashwantmandal26/AllRounderPlayer/releases/tag/v3.4)
-[![Download APK](https://img.shields.io/badge/Download-APK%20v3.4-16A34A.svg)](https://github.com/yashwantmandal26/AllRounderPlayer/releases/download/v3.4/app-release.apk)
+[![Latest Release](https://img.shields.io/badge/Release-v3.4.1-6366F1.svg)](https://github.com/yashwantmandal26/AllRounderPlayer/releases/tag/v3.4.1)
+[![Download APK](https://img.shields.io/badge/Download-APK%20v3.4.1-16A34A.svg)](https://github.com/yashwantmandal26/AllRounderPlayer/releases/download/v3.4.1/app-release.apk)
 
 **AllRounder Media Player** is a fast, ad-free, all-in-one Android entertainment hub built with **100% Jetpack Compose**, **Media3 ExoPlayer**, and a **LibVLC fallback engine**. It unites three complete experiences inside one fluid app — **MYCinema** (movie/series discovery & streaming), **Video** (pro local video player), and **Music** (online streaming from JioSaavn & YouTube Music + offline library) — complete with in-app GitHub self-updates.
 
-> **Quick Download:** Get the latest signed Android APK directly from the [**Website**](https://yashwantmandal26.github.io/AllRounderPlayer/) or [**GitHub Releases (v3.4)**](https://github.com/yashwantmandal26/AllRounderPlayer/releases/latest).
+> **Quick Download:** Get the latest signed Android APK directly from the [**Website**](https://yashwantmandal26.github.io/AllRounderPlayer/) or [**GitHub Releases (v3.4.1)**](https://github.com/yashwantmandal26/AllRounderPlayer/releases/latest).
 
 ---
 
-## ✨ What's New in v3.4 (`versionCode 48`)
+## ✨ What's New in v3.4.1 (`versionCode 49`)
 
-- **Reliable JioSaavn & YouTube Music Search**: Fixed JioSaavn catalog parsing (`Hanuman` and devotional/mixed responses) with resilient per-item JSON decoding and `web6dot0` fallback; updated YouTube Music search parser to read multi-column play/view counts (e.g., `7.3B plays`) so the **most watched/played** track sorts cleanly to the top.
-- **Zero-Flash Video Startup**: Removed the brief startup flash of the brightness and volume sliders on video launch — sliders now appear only when swiping up/down or pressing hardware volume keys.
-- **One UI–Inspired Brightness & Volume Sliders**: Smooth curved pill progress bars with swapped top percentage and bottom speaker/brightness icon, plus a clean enlarged `'A'` auto-brightness toggle.
-- **Unlimited Home Discovery & Music Controls**: Removed the 15-item cap on Video **Recently Added** (matching Continue Watching card sizing), smooth finger-driven Music header collapse, tap-to-cycle Music artwork style (`Card` → `DJ Disc` → `Pulse Spectrum`), tap-only Synced Lyrics expansion, and 3-item Search History across Video, Music, and MYCinema.
-- **Smoother Scrolling**: Eliminated redundant per-row preference reads and unnecessary recompositions across Music and Video home carousels.
+- **Smooth Band-Free Video Ambient Lighting**: Eliminated 8-bit color-contour gradient rings using a single-pass floating-point AGSL shader with 9-tap GPU Gaussian sampling, floating-point multi-pass blur, and per-pixel IGN RGB dithering.
+- **9:16 Portrait & Landscape Ambient Support**: Anchored ambient falloff directly along fitted video edges with mirrored border UV bleed so vertical (`9:16`) letterbox and landscape pillarbox bars glow evenly at full color richness.
+- **Refined Folder Cards & Stacked Page Icons**: Removed the box pill around folder video counts across list and grid views and redesigned folder thumbnails with sculpted tab silhouettes, translucent front pockets, and fanned multi-video "page" previews.
+- **Includes all v3.4 upgrades**: Reliable JioSaavn & YouTube Music search sorting, zero-flash video startup, One UI–style brightness & volume sliders, unlimited Video Recently Added shelf, and smooth Music header collapse.
 
 ---
 

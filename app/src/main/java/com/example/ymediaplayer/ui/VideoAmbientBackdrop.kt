@@ -1,6 +1,7 @@
 package com.example.ymediaplayer.ui
 
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.PorterDuff
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -29,11 +31,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -71,9 +68,26 @@ private const val ACTIVE_REST_MS = 24L
 private const val BATTERY_SAVER_FADE_MS = 260
 private const val BATTERY_SAVER_REST_MS = 140L
 
+internal data class AmbientLayout(
+    val vidLeft: Float,
+    val vidTop: Float,
+    val vidRight: Float,
+    val vidBottom: Float,
+    val hasVertBars: Boolean,
+    val hasHorizBars: Boolean,
+    val fadeTopZero: Float,
+    val peakTop: Float,
+    val peakBottom: Float,
+    val fadeBottomZero: Float,
+    val fadeLeftZero: Float,
+    val peakLeft: Float,
+    val peakRight: Float,
+    val fadeRightZero: Float
+)
+
 /**
- * Pure temporal + spatial smoothing helpers for ambient backlight sampling so rapid flashes,
- * compression jitter, and single-frame decoder glitches never cause strobe/flicker.
+ * Pure temporal + spatial smoothing and layout helpers for ambient backlight sampling so rapid
+ * flashes, compression jitter, 8-bit contour banding, and aspect-ratio bar clipping never occur.
  */
 internal object VideoAmbientMath {
 
@@ -133,34 +147,37 @@ internal object VideoAmbientMath {
     }
 
     /**
-     * Multi-pass separable 5-tap Gaussian [1, 4, 6, 4, 1]/16 blur on the sampled frame grid
-     * for silky-smooth, band-free ambient color dispersion across all Android API levels.
+     * Multi-pass separable 5-tap Gaussian [1, 4, 6, 4, 1]/16 blur accumulated in floating point
+     * across all passes (rounded only on final write) to avoid integer quantization plateaus.
      */
     fun blurSmallArgbGrid(pixels: IntArray, width: Int, height: Int, passes: Int = 3): IntArray {
         if (width <= 2 || height <= 2 || pixels.size != width * height) return pixels.copyOf()
-        var src = pixels.copyOf()
-        var dst = IntArray(pixels.size)
+        val size = pixels.size
+        var srcR = FloatArray(size) { ((pixels[it] ushr 16) and 0xFF).toFloat() }
+        var srcG = FloatArray(size) { ((pixels[it] ushr 8) and 0xFF).toFloat() }
+        var srcB = FloatArray(size) { (pixels[it] and 0xFF).toFloat() }
+        var dstR = FloatArray(size)
+        var dstG = FloatArray(size)
+        var dstB = FloatArray(size)
         val maxX = width - 1
         val maxY = height - 1
+        val inv16 = 1f / 16f
 
         repeat(passes.coerceIn(1, 6)) {
-            // Horizontal 5-tap [1, 4, 6, 4, 1] / 16 pass
             for (y in 0 until height) {
                 val row = y * width
                 for (x in 0 until width) {
-                    val p0 = src[row + (x - 2).coerceAtLeast(0)]
-                    val p1 = src[row + (x - 1).coerceAtLeast(0)]
-                    val p2 = src[row + x]
-                    val p3 = src[row + (x + 1).coerceAtMost(maxX)]
-                    val p4 = src[row + (x + 2).coerceAtMost(maxX)]
+                    val i0 = row + (x - 2).coerceAtLeast(0)
+                    val i1 = row + (x - 1).coerceAtLeast(0)
+                    val i2 = row + x
+                    val i3 = row + (x + 1).coerceAtMost(maxX)
+                    val i4 = row + (x + 2).coerceAtMost(maxX)
 
-                    val r = (((p0 ushr 16) and 0xFF) + (((p1 ushr 16) and 0xFF) shl 2) + (((p2 ushr 16) and 0xFF) * 6) + (((p3 ushr 16) and 0xFF) shl 2) + ((p4 ushr 16) and 0xFF) + 8) ushr 4
-                    val g = (((p0 ushr 8) and 0xFF) + (((p1 ushr 8) and 0xFF) shl 2) + (((p2 ushr 8) and 0xFF) * 6) + (((p3 ushr 8) and 0xFF) shl 2) + ((p4 ushr 8) and 0xFF) + 8) ushr 4
-                    val b = ((p0 and 0xFF) + ((p1 and 0xFF) shl 2) + ((p2 and 0xFF) * 6) + ((p3 and 0xFF) shl 2) + (p4 and 0xFF) + 8) ushr 4
-                    dst[row + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                    dstR[i2] = (srcR[i0] + 4f * srcR[i1] + 6f * srcR[i2] + 4f * srcR[i3] + srcR[i4]) * inv16
+                    dstG[i2] = (srcG[i0] + 4f * srcG[i1] + 6f * srcG[i2] + 4f * srcG[i3] + srcG[i4]) * inv16
+                    dstB[i2] = (srcB[i0] + 4f * srcB[i1] + 6f * srcB[i2] + 4f * srcB[i3] + srcB[i4]) * inv16
                 }
             }
-            // Vertical 5-tap [1, 4, 6, 4, 1] / 16 pass
             for (y in 0 until height) {
                 val r0 = (y - 2).coerceAtLeast(0) * width
                 val r1 = (y - 1).coerceAtLeast(0) * width
@@ -168,31 +185,95 @@ internal object VideoAmbientMath {
                 val r3 = (y + 1).coerceAtMost(maxY) * width
                 val r4 = (y + 2).coerceAtMost(maxY) * width
                 for (x in 0 until width) {
-                    val p0 = dst[r0 + x]
-                    val p1 = dst[r1 + x]
-                    val p2 = dst[r2 + x]
-                    val p3 = dst[r3 + x]
-                    val p4 = dst[r4 + x]
-
-                    val r = (((p0 ushr 16) and 0xFF) + (((p1 ushr 16) and 0xFF) shl 2) + (((p2 ushr 16) and 0xFF) * 6) + (((p3 ushr 16) and 0xFF) shl 2) + ((p4 ushr 16) and 0xFF) + 8) ushr 4
-                    val g = (((p0 ushr 8) and 0xFF) + (((p1 ushr 8) and 0xFF) shl 2) + (((p2 ushr 8) and 0xFF) * 6) + (((p3 ushr 8) and 0xFF) shl 2) + ((p4 ushr 8) and 0xFF) + 8) ushr 4
-                    val b = ((p0 and 0xFF) + ((p1 and 0xFF) shl 2) + ((p2 and 0xFF) * 6) + ((p3 and 0xFF) shl 2) + (p4 and 0xFF) + 8) ushr 4
-                    src[r2 + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                    val o = r2 + x
+                    srcR[o] = (dstR[r0 + x] + 4f * dstR[r1 + x] + 6f * dstR[o] + 4f * dstR[r3 + x] + dstR[r4 + x]) * inv16
+                    srcG[o] = (dstG[r0 + x] + 4f * dstG[r1 + x] + 6f * dstG[o] + 4f * dstG[r3 + x] + dstG[r4 + x]) * inv16
+                    srcB[o] = (dstB[r0 + x] + 4f * dstB[r1 + x] + 6f * dstB[o] + 4f * dstB[r3 + x] + dstB[r4 + x]) * inv16
                 }
             }
         }
-        return src
+        return IntArray(size) { i ->
+            val r = srcR[i].roundToInt().coerceIn(0, 255)
+            val g = srcG[i].roundToInt().coerceIn(0, 255)
+            val b = srcB[i].roundToInt().coerceIn(0, 255)
+            (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+    }
+
+    /**
+     * Computes the exact fitted video rectangle and raised-cosine feather anchors so ambient
+     * lighting radiates cleanly at full strength from the video edges across any aspect ratio:
+     * 16:9 portrait, 9:16 portrait (tall phone letterbox), and landscape pillarbox orientations.
+     */
+    fun computeAmbientLayout(
+        screenW: Float,
+        screenH: Float,
+        videoAspect: Float,
+        spread: Float
+    ): AmbientLayout {
+        val w = screenW.coerceAtLeast(1f)
+        val h = screenH.coerceAtLeast(1f)
+        val aspect = videoAspect.coerceIn(0.1f, 10f)
+        val screenAspect = w / h
+
+        val (vidW, vidH) = if (screenAspect > aspect) {
+            (h * aspect) to h
+        } else {
+            w to (w / aspect)
+        }
+        val vidLeft = ((w - vidW) * 0.5f).coerceAtLeast(0f)
+        val vidTop = ((h - vidH) * 0.5f).coerceAtLeast(0f)
+        val vidRight = (vidLeft + vidW).coerceAtMost(w)
+        val vidBottom = (vidTop + vidH).coerceAtMost(h)
+
+        val vertBar = vidTop
+        val horizBar = vidLeft
+        val hasVertBars = vertBar > 2f
+        val hasHorizBars = horizBar > 2f
+
+        val spreadNorm = ((spread.coerceIn(0f, 1.5f) - 0.2f) / 1.3f).coerceIn(0f, 1f)
+        val reachFrac = 0.36f + spreadNorm * 0.70f
+
+        val vertReach = if (hasVertBars) vertBar * reachFrac else 0f
+        val horizReach = if (hasHorizBars) horizBar * reachFrac else 0f
+
+        val peakTop = (vidTop / h).coerceIn(0f, 0.49f)
+        val peakBottom = (vidBottom / h).coerceIn(0.51f, 1f)
+        val fadeTopZero = if (hasVertBars) (vidTop - vertReach) / h else 0f
+        val fadeBottomZero = if (hasVertBars) (vidBottom + vertReach) / h else 1f
+
+        val peakLeft = (vidLeft / w).coerceIn(0f, 0.49f)
+        val peakRight = (vidRight / w).coerceIn(0.51f, 1f)
+        val fadeLeftZero = if (hasHorizBars) (vidLeft - horizReach) / w else 0f
+        val fadeRightZero = if (hasHorizBars) (vidRight + horizReach) / w else 1f
+
+        return AmbientLayout(
+            vidLeft = vidLeft,
+            vidTop = vidTop,
+            vidRight = vidRight,
+            vidBottom = vidBottom,
+            hasVertBars = hasVertBars,
+            hasHorizBars = hasHorizBars,
+            fadeTopZero = fadeTopZero,
+            peakTop = peakTop,
+            peakBottom = peakBottom,
+            fadeBottomZero = fadeBottomZero,
+            fadeLeftZero = fadeLeftZero,
+            peakLeft = peakLeft,
+            peakRight = peakRight,
+            fadeRightZero = fadeRightZero
+        )
     }
 }
 
 /**
- * Flicker-free, cinematic Ambilight-style ambient backlighting.
+ * Flicker-free, band-free cinematic Ambilight-style ambient backlighting.
  *
  * 1. Temporal EMA smoothing + step clamping on low-res grid eliminates strobe/action flicker.
- * 2. Offscreen composited crossfade (prev @ 1.0f underneath, curr @ cf on top) keeps total
- *    luminosity 100% constant during transitions — zero dip to black at midpoint.
- * 3. Sequential capture + fade cycle guarantees every fade finishes to 1.0f cleanly before the next sample.
- * 4. CPU pre-blur on tiny 36x20 grid paired with lightweight GPU blur removes RenderEffect stutter.
+ * 2. Floating-point multi-pass CPU blur + single-pass AGSL 9-tap GPU blur + per-channel IGN RGB
+ *    dithering eliminates 8-bit offscreen/DST_IN color-contour banding ("layered gradient rings").
+ * 3. Exact video-rect edge-anchored falloff gives rich, proportional ambient glow across 16:9
+ *    portrait, 9:16 portrait, and landscape pillarbox orientations alike.
  */
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
@@ -208,6 +289,10 @@ internal fun VideoAmbientBackdrop(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val currentFrame = remember(playerView, mediaUrl) { mutableStateOf<ImageBitmap?>(null) }
     val previousFrame = remember(playerView, mediaUrl) { mutableStateOf<ImageBitmap?>(null) }
+    val currentRawBitmap = remember(playerView, mediaUrl) { mutableStateOf<Bitmap?>(null) }
+    val previousRawBitmap = remember(playerView, mediaUrl) { mutableStateOf<Bitmap?>(null) }
+    val exactVideoAspect = remember(playerView, mediaUrl) { mutableFloatStateOf(16f / 9f) }
+    val frameRevision = remember(playerView, mediaUrl) { mutableStateOf(0L) }
     val crossfadeAlpha = remember(playerView, mediaUrl) { Animatable(1f) }
 
     val playing = rememberUpdatedState(isPlaying)
@@ -252,18 +337,19 @@ internal fun VideoAmbientBackdrop(
                 withFrameNanos { }
 
                 val videoSize = player?.videoSize
-                val vw = videoSize?.width?.takeIf { it > 0 }
-                    ?: (playerView.videoSurfaceView as? SurfaceView)?.width?.takeIf { it > 0 }
-                    ?: 16
-                val vh = videoSize?.height?.takeIf { it > 0 }
-                    ?: (playerView.videoSurfaceView as? SurfaceView)?.height?.takeIf { it > 0 }
-                    ?: 9
+                val pixelRatio = videoSize?.pixelWidthHeightRatio?.takeIf { it > 0f } ?: 1f
+                val rawVw = videoSize?.width?.takeIf { it > 0 }?.let { it * pixelRatio }
+                val rawVh = videoSize?.height?.takeIf { it > 0 }?.toFloat()
+                val surfaceView = playerView.videoSurfaceView
+                val vw = rawVw ?: surfaceView?.width?.takeIf { it > 0 }?.toFloat() ?: 16f
+                val vh = rawVh ?: surfaceView?.height?.takeIf { it > 0 }?.toFloat() ?: 9f
+                exactVideoAspect.floatValue = (vw / vh).coerceIn(0.1f, 10f)
 
                 val maxDim = 76
                 val (sampleW, sampleH) = if (vw >= vh) {
-                    maxDim to max(24, (maxDim * (vh.toFloat() / vw)).roundToInt())
+                    maxDim to max(24, (maxDim * (vh / vw)).roundToInt())
                 } else {
-                    max(24, (maxDim * (vw.toFloat() / vh)).roundToInt()) to maxDim
+                    max(24, (maxDim * (vw / vh)).roundToInt()) to maxDim
                 }
 
                 var activeTarget = reusableBitmap
@@ -327,27 +413,35 @@ internal fun VideoAmbientBackdrop(
                     smoothedPixels = updatedSmoothed
                     useSlotA = !useSlotA
 
-                    if (destImg != null) {
+                    if (destImg != null && destBmp != null) {
                         if (currentFrame.value == null) {
                             previousFrame.value = null
+                            previousRawBitmap.value = null
                             crossfadeAlpha.snapTo(0f)
                             currentFrame.value = destImg
+                            currentRawBitmap.value = destBmp
+                            frameRevision.value += 1L
                             crossfadeAlpha.animateTo(
                                 targetValue = 1f,
                                 animationSpec = tween(durationMillis = INITIAL_FADE_MS, easing = LinearEasing)
                             )
                         } else if (isBatterySaver) {
                             previousFrame.value = currentFrame.value
+                            previousRawBitmap.value = currentRawBitmap.value
                             crossfadeAlpha.snapTo(0f)
                             currentFrame.value = destImg
+                            currentRawBitmap.value = destBmp
+                            frameRevision.value += 1L
                             crossfadeAlpha.animateTo(
                                 targetValue = 1f,
                                 animationSpec = tween(durationMillis = BATTERY_SAVER_FADE_MS, easing = LinearEasing)
                             )
                         } else {
-                            // Direct frame-locked update with fast temporal EMA — zero crossfade lag
                             previousFrame.value = null
+                            previousRawBitmap.value = null
                             currentFrame.value = destImg
+                            currentRawBitmap.value = destBmp
+                            frameRevision.value += 1L
                             crossfadeAlpha.snapTo(1f)
                         }
                     }
@@ -360,46 +454,111 @@ internal fun VideoAmbientBackdrop(
         }
     }
 
-    val colorMatrix = remember(saturation) {
-        ColorMatrix().apply {
-            setToSaturation((1.85f * saturation.coerceIn(0.4f, 2.5f)).coerceIn(0.2f, 4.0f))
-        }
-    }
-    val ambientColorFilter = remember(colorMatrix) { ColorFilter.colorMatrix(colorMatrix) }
-
-    // +5% larger visible reach into top/bottom/side areas with silky high-res Gaussian + GPU blur
-    val ambientScale = 1.44f + (spread.coerceIn(0.1f, 1.5f) * 0.78f)
+    val effectiveSaturation = (1.85f * saturation.coerceIn(0.4f, 2.5f)).coerceIn(0.2f, 4.0f)
     val effectiveGlow = glowStrength.coerceIn(0.2f, 2.0f)
-    val layerAlpha = (effectiveGlow * 0.94f).coerceIn(0.18f, 1.0f)
+    val layerAlpha = (effectiveGlow * 0.88f).coerceIn(0.16f, 1.0f)
 
-    val dstInPaint = remember {
-        Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
-            isDither = true
-            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
-        }
-    }
-    val agslFeatherShader = remember {
+    // Single-pass floating-point AGSL shader on Android 13+:
+    // Combines edge-matched UV bleed, 9-tap GPU Gaussian filter, float saturation,
+    // raised-cosine feathering, and per-pixel IGN dithering directly on final RGB (no 8-bit Offscreen/DST_IN banding).
+    val agslAmbientShader = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             runCatching {
                 RuntimeShader(
                     """
+                    uniform shader uBmpCurr;
+                    uniform shader uBmpPrev;
                     uniform float2 uSize;
-                    uniform float4 uVert; // (fadeTopZero, peakTop, peakBottom, fadeBottomZero) normalized 0..1
-                    uniform float4 uHoriz; // (fadeLeftZero, peakLeft, peakRight, fadeRightZero) normalized 0..1
+                    uniform float2 uBmpSize;
+                    uniform float4 uVidRect;   // (vidLeft, vidTop, vidRight, vidBottom) px
+                    uniform float4 uVert;      // (fadeTopZero, peakTop, peakBottom, fadeBottomZero) 0..1
+                    uniform float4 uHoriz;     // (fadeLeftZero, peakLeft, peakRight, fadeRightZero) 0..1
+                    uniform float uUseVert;
                     uniform float uUseHoriz;
+                    uniform float uSaturation;
+                    uniform float uGlowAlpha;
+                    uniform float uCrossfade;
 
                     float raisedCosine(float x, float a, float b) {
                         float t = clamp((x - a) / max(b - a, 0.0001), 0.0, 1.0);
                         return 0.5 - 0.5 * cos(3.14159265 * t);
                     }
 
+                    float2 mapVideoUv(float2 fc) {
+                        float vidW = max(uVidRect.z - uVidRect.x, 1.0);
+                        float vidH = max(uVidRect.w - uVidRect.y, 1.0);
+
+                        float u;
+                        if (fc.x < uVidRect.x) {
+                            float leftBar = max(uVidRect.x, 1.0);
+                            u = clamp((uVidRect.x - fc.x) / max(vidW * 1.15, leftBar * 2.5), 0.0, 0.35);
+                        } else if (fc.x > uVidRect.z) {
+                            float rightBar = max(uSize.x - uVidRect.z, 1.0);
+                            u = 1.0 - clamp((fc.x - uVidRect.z) / max(vidW * 1.15, rightBar * 2.5), 0.0, 0.35);
+                        } else {
+                            u = clamp((fc.x - uVidRect.x) / vidW, 0.0, 1.0);
+                        }
+
+                        float v;
+                        if (fc.y < uVidRect.y) {
+                            float topBar = max(uVidRect.y, 1.0);
+                            v = clamp((uVidRect.y - fc.y) / max(vidH * 1.15, topBar * 2.5), 0.0, 0.35);
+                        } else if (fc.y > uVidRect.w) {
+                            float botBar = max(uSize.y - uVidRect.w, 1.0);
+                            v = 1.0 - clamp((fc.y - uVidRect.w) / max(vidH * 1.15, botBar * 2.5), 0.0, 0.35);
+                        } else {
+                            v = clamp((fc.y - uVidRect.y) / vidH, 0.0, 1.0);
+                        }
+                        return float2(u, v);
+                    }
+
+                    float3 blur9Curr(float2 p) {
+                        float2 maxP = max(uBmpSize - 0.5, float2(0.5));
+                        float2 r = float2(3.0, 3.0);
+                        float3 c = uBmpCurr.eval(clamp(p, float2(0.5), maxP)).rgb * 0.25;
+                        c += (
+                            uBmpCurr.eval(clamp(p + float2(r.x, 0.0), float2(0.5), maxP)).rgb +
+                            uBmpCurr.eval(clamp(p - float2(r.x, 0.0), float2(0.5), maxP)).rgb +
+                            uBmpCurr.eval(clamp(p + float2(0.0, r.y), float2(0.5), maxP)).rgb +
+                            uBmpCurr.eval(clamp(p - float2(0.0, r.y), float2(0.5), maxP)).rgb
+                        ) * 0.125;
+                        c += (
+                            uBmpCurr.eval(clamp(p + float2(r.x, r.y), float2(0.5), maxP)).rgb +
+                            uBmpCurr.eval(clamp(p + float2(-r.x, r.y), float2(0.5), maxP)).rgb +
+                            uBmpCurr.eval(clamp(p + float2(r.x, -r.y), float2(0.5), maxP)).rgb +
+                            uBmpCurr.eval(clamp(p + float2(-r.x, -r.y), float2(0.5), maxP)).rgb
+                        ) * 0.0625;
+                        return c;
+                    }
+
+                    float3 blur9Prev(float2 p) {
+                        float2 maxP = max(uBmpSize - 0.5, float2(0.5));
+                        float2 r = float2(3.0, 3.0);
+                        float3 c = uBmpPrev.eval(clamp(p, float2(0.5), maxP)).rgb * 0.25;
+                        c += (
+                            uBmpPrev.eval(clamp(p + float2(r.x, 0.0), float2(0.5), maxP)).rgb +
+                            uBmpPrev.eval(clamp(p - float2(r.x, 0.0), float2(0.5), maxP)).rgb +
+                            uBmpPrev.eval(clamp(p + float2(0.0, r.y), float2(0.5), maxP)).rgb +
+                            uBmpPrev.eval(clamp(p - float2(0.0, r.y), float2(0.5), maxP)).rgb
+                        ) * 0.125;
+                        c += (
+                            uBmpPrev.eval(clamp(p + float2(r.x, r.y), float2(0.5), maxP)).rgb +
+                            uBmpPrev.eval(clamp(p + float2(-r.x, r.y), float2(0.5), maxP)).rgb +
+                            uBmpPrev.eval(clamp(p + float2(r.x, -r.y), float2(0.5), maxP)).rgb +
+                            uBmpPrev.eval(clamp(p + float2(-r.x, -r.y), float2(0.5), maxP)).rgb
+                        ) * 0.0625;
+                        return c;
+                    }
+
                     half4 main(float2 fragCoord) {
-                        float ny = fragCoord.y / max(uSize.y, 1.0);
                         float ay = 1.0;
-                        if (ny < uVert.y) {
-                            ay = raisedCosine(ny, uVert.x, uVert.y);
-                        } else if (ny > uVert.z) {
-                            ay = 1.0 - raisedCosine(ny, uVert.z, uVert.w);
+                        if (uUseVert > 0.5) {
+                            float ny = fragCoord.y / max(uSize.y, 1.0);
+                            if (ny < uVert.y) {
+                                ay = raisedCosine(ny, uVert.x, uVert.y);
+                            } else if (ny > uVert.z) {
+                                ay = 1.0 - raisedCosine(ny, uVert.z, uVert.w);
+                            }
                         }
 
                         float ax = 1.0;
@@ -412,13 +571,30 @@ internal fun VideoAmbientBackdrop(
                             }
                         }
 
-                        // Interleaved Gradient Noise dithering to eliminate 8-bit OLED banding
-                        float ign = fract(52.9829189 * fract(dot(fragCoord, float2(0.06711056, 0.00583715))));
-                        float a = clamp(ay * ax + (ign - 0.5) * (1.5 / 255.0), 0.0, 1.0);
-                        if (ay <= 0.0001 || ax <= 0.0001) {
-                            a = 0.0;
+                        float mask = ay * ax * uGlowAlpha;
+                        if (mask <= 0.0001) {
+                            return half4(0.0, 0.0, 0.0, 1.0);
                         }
-                        return half4(0.0, 0.0, 0.0, half(a));
+
+                        float2 uv = mapVideoUv(fragCoord);
+                        float2 px = uv * uBmpSize;
+                        float3 rgb = blur9Curr(px);
+                        if (uCrossfade < 0.998) {
+                            float3 prevRgb = blur9Prev(px);
+                            rgb = mix(prevRgb, rgb, clamp(uCrossfade, 0.0, 1.0));
+                        }
+
+                        float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+                        rgb = clamp(mix(float3(luma), rgb, uSaturation), 0.0, 1.0);
+                        float3 lit = rgb * mask;
+
+                        // Per-pixel Interleaved Gradient Noise dithering directly on final float RGB
+                        // eliminates 8-bit OLED contour banding while keeping pure-black regions at 0.
+                        float maxLit = max(lit.r, max(lit.g, lit.b));
+                        float ditherWeight = smoothstep(0.0, 1.0 / 255.0, maxLit);
+                        float ign = fract(52.9829189 * fract(dot(fragCoord, float2(0.06711056, 0.00583715))));
+                        lit = clamp(lit + ((ign - 0.5) / 255.0) * ditherWeight, 0.0, 1.0);
+                        return half4(half3(lit), 1.0);
                     }
                     """.trimIndent()
                 )
@@ -428,27 +604,88 @@ internal fun VideoAmbientBackdrop(
         }
     }
 
-    fun computeAmbientBounds(
-        screenW: Float,
-        screenH: Float,
-        image: ImageBitmap
-    ): FloatArray {
-        val imgW = image.width.toFloat().coerceAtLeast(1f)
-        val imgH = image.height.toFloat().coerceAtLeast(1f)
-        val imgAspect = imgW / imgH
-        val screenAspect = screenW / screenH
-        val (vidW, vidH) = if (screenAspect > imgAspect) {
-            (screenH * imgAspect) to screenH
-        } else {
-            screenW to (screenW / imgAspect)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && agslAmbientShader != null) {
+        val shaderPaint = remember {
+            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG).apply {
+                isFilterBitmap = true
+                isDither = true
+            }
         }
-        val targetW = vidW * ambientScale
-        val targetH = vidH * ambientScale
-        val dstLeft = ((screenW - targetW) / 2f).roundToInt().toFloat()
-        val dstTop = ((screenH - targetH) / 2f).roundToInt().toFloat()
-        val dstWidth = targetW.roundToInt().coerceAtLeast(1).toFloat()
-        val dstHeight = targetH.roundToInt().coerceAtLeast(1).toFloat()
-        return floatArrayOf(dstLeft, dstTop, dstLeft + dstWidth, dstTop + dstHeight)
+        Box(
+            Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    // Read frameRevision so Canvas redraws on in-place double-buffer bitmap updates.
+                    @Suppress("UNUSED_VARIABLE")
+                    val rev = frameRevision.value
+                    val currBmp = currentRawBitmap.value ?: return@drawBehind
+                    val prevBmp = previousRawBitmap.value
+                    val w = size.width
+                    val h = size.height
+                    if (w <= 8f || h <= 8f) return@drawBehind
+
+                    val layout = VideoAmbientMath.computeAmbientLayout(
+                        screenW = w,
+                        screenH = h,
+                        videoAspect = exactVideoAspect.floatValue,
+                        spread = spread
+                    )
+                    if (!layout.hasVertBars && !layout.hasHorizBars) return@drawBehind
+
+                    val cf = crossfadeAlpha.value.coerceIn(0f, 1f)
+                    val currShader = BitmapShader(currBmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+                        filterMode = BitmapShader.FILTER_MODE_LINEAR
+                    }
+                    val prevShader = if (prevBmp != null && cf < 0.998f) {
+                        BitmapShader(prevBmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+                            filterMode = BitmapShader.FILTER_MODE_LINEAR
+                        }
+                    } else {
+                        currShader
+                    }
+
+                    agslAmbientShader.setInputShader("uBmpCurr", currShader)
+                    agslAmbientShader.setInputShader("uBmpPrev", prevShader)
+                    agslAmbientShader.setFloatUniform("uSize", w, h)
+                    agslAmbientShader.setFloatUniform("uBmpSize", currBmp.width.toFloat(), currBmp.height.toFloat())
+                    agslAmbientShader.setFloatUniform(
+                        "uVidRect",
+                        layout.vidLeft, layout.vidTop, layout.vidRight, layout.vidBottom
+                    )
+                    agslAmbientShader.setFloatUniform(
+                        "uVert",
+                        layout.fadeTopZero, layout.peakTop, layout.peakBottom, layout.fadeBottomZero
+                    )
+                    agslAmbientShader.setFloatUniform(
+                        "uHoriz",
+                        layout.fadeLeftZero, layout.peakLeft, layout.peakRight, layout.fadeRightZero
+                    )
+                    agslAmbientShader.setFloatUniform("uUseVert", if (layout.hasVertBars) 1f else 0f)
+                    agslAmbientShader.setFloatUniform("uUseHoriz", if (layout.hasHorizBars) 1f else 0f)
+                    agslAmbientShader.setFloatUniform("uSaturation", effectiveSaturation)
+                    agslAmbientShader.setFloatUniform("uGlowAlpha", layerAlpha)
+                    agslAmbientShader.setFloatUniform("uCrossfade", if (prevBmp != null) cf else 1f)
+
+                    drawIntoCanvas { canvas ->
+                        shaderPaint.shader = agslAmbientShader
+                        canvas.nativeCanvas.drawRect(0f, 0f, w, h, shaderPaint)
+                        shaderPaint.shader = null
+                    }
+                }
+        )
+        return
+    }
+
+    // Legacy Android 7-12 fallback: uses exact same VideoAmbientMath layout + mirrored edge bleed
+    val colorMatrix = remember(effectiveSaturation) {
+        ColorMatrix().apply { setToSaturation(effectiveSaturation) }
+    }
+    val ambientColorFilter = remember(colorMatrix) { ColorFilter.colorMatrix(colorMatrix) }
+    val dstInPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
+            isDither = true
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+        }
     }
 
     fun buildCosineStops(
@@ -457,33 +694,39 @@ internal fun VideoAmbientBackdrop(
         peakEnd: Float,
         fadeEnd: Float
     ): Pair<IntArray, FloatArray> {
-        val stepsPerSide = 12
-        val total = 2 + stepsPerSide * 2
-        val colors = IntArray(total)
-        val positions = FloatArray(total)
-        var idx = 0
-        colors[idx] = 0x00000000
-        positions[idx++] = 0f
-        for (i in 0 until stepsPerSide) {
-            val t = i.toFloat() / (stepsPerSide - 1).toFloat()
-            val pos = fadeStart + (peakStart - fadeStart) * t
-            val alpha = (0.5 - 0.5 * cos(PI * t)).toFloat().coerceIn(0f, 1f)
-            colors[idx] = ((alpha * 255f).roundToInt().coerceIn(0, 255) shl 24)
-            positions[idx++] = pos.coerceIn(0f, 1f)
+        fun alphaAt(pos: Float): Int {
+            val a = when {
+                pos < peakStart -> {
+                    val t = ((pos - fadeStart) / (peakStart - fadeStart).coerceAtLeast(0.0001f)).coerceIn(0f, 1f)
+                    (0.5 - 0.5 * cos(PI * t)).toFloat()
+                }
+                pos > peakEnd -> {
+                    val t = ((pos - peakEnd) / (fadeEnd - peakEnd).coerceAtLeast(0.0001f)).coerceIn(0f, 1f)
+                    (1.0 - (0.5 - 0.5 * cos(PI * t))).toFloat()
+                }
+                else -> 1f
+            }
+            return (a.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255) shl 24
         }
+
+        val stepsPerSide = 24
+        val list = ArrayList<Pair<Float, Int>>(stepsPerSide * 2 + 4)
+        list.add(0f to alphaAt(0f))
+        val topStart = fadeStart.coerceIn(0f, peakStart)
         for (i in 0 until stepsPerSide) {
-            val t = i.toFloat() / (stepsPerSide - 1).toFloat()
-            val pos = peakEnd + (fadeEnd - peakEnd) * t
-            val alpha = (1.0 - (0.5 - 0.5 * cos(PI * t))).toFloat().coerceIn(0f, 1f)
-            colors[idx] = ((alpha * 255f).roundToInt().coerceIn(0, 255) shl 24)
-            positions[idx++] = pos.coerceIn(0f, 1f)
+            val pos = topStart + (peakStart - topStart) * (i.toFloat() / (stepsPerSide - 1).toFloat())
+            if (pos > 0.0005f && pos < 0.9995f) list.add(pos to alphaAt(pos))
         }
-        colors[idx] = 0x00000000
-        positions[idx] = 1f
-        return colors to positions
+        val botEnd = fadeEnd.coerceIn(peakEnd, 1f)
+        for (i in 0 until stepsPerSide) {
+            val pos = peakEnd + (botEnd - peakEnd) * (i.toFloat() / (stepsPerSide - 1).toFloat())
+            if (pos > 0.0005f && pos < 0.9995f) list.add(pos to alphaAt(pos))
+        }
+        list.add(1f to alphaAt(1f))
+        list.sortBy { it.first }
+        return IntArray(list.size) { list[it].second } to FloatArray(list.size) { list[it].first }
     }
 
-    // Offscreen-composited Ambient Glow Layer: blur first, then apply dithered cosine DstIn feathering
     Box(
         Modifier
             .fillMaxSize()
@@ -495,111 +738,86 @@ internal fun VideoAmbientBackdrop(
         Box(
             Modifier
                 .fillMaxSize()
-                .blur(radius = 26.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
+                .blur(radius = 28.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
                 .drawBehind {
+                    @Suppress("UNUSED_VARIABLE")
+                    val rev = frameRevision.value
                     val cf = crossfadeAlpha.value.coerceIn(0f, 1f)
                     val prev = previousFrame.value
                     val curr = currentFrame.value
 
-                    fun DrawScope.renderAmbientImage(image: ImageBitmap, alphaRatio: Float) {
+                    fun DrawScope.renderLegacyAmbient(image: ImageBitmap, alphaRatio: Float) {
                         if (alphaRatio <= 0.005f) return
-                        val screenW = size.width
-                        val screenH = size.height
-                        if (screenW <= 0f || screenH <= 0f) return
-
-                        val bounds = computeAmbientBounds(screenW, screenH, image)
-                        val dstLeft = bounds[0].roundToInt()
-                        val dstTop = bounds[1].roundToInt()
-                        val dstWidth = (bounds[2] - bounds[0]).roundToInt().coerceAtLeast(1)
-                        val dstHeight = (bounds[3] - bounds[1]).roundToInt().coerceAtLeast(1)
-
+                        val w = size.width
+                        val h = size.height
+                        if (w <= 0f || h <= 0f) return
+                        val layout = VideoAmbientMath.computeAmbientLayout(
+                            screenW = w,
+                            screenH = h,
+                            videoAspect = exactVideoAspect.floatValue,
+                            spread = spread
+                        )
+                        val vidW = (layout.vidRight - layout.vidLeft).coerceAtLeast(1f)
+                        val vidH = (layout.vidBottom - layout.vidTop).coerceAtLeast(1f)
+                        val scaleX = if (layout.hasHorizBars) w / vidW else 1.06f
+                        val scaleY = if (layout.hasVertBars) h / vidH else 1.06f
+                        val dstW = (vidW * scaleX).roundToInt().coerceAtLeast(1)
+                        val dstH = (vidH * scaleY).roundToInt().coerceAtLeast(1)
+                        val dstL = ((w - dstW) * 0.5f).roundToInt()
+                        val dstT = ((h - dstH) * 0.5f).roundToInt()
                         drawImage(
                             image = image,
-                            dstOffset = IntOffset(dstLeft, dstTop),
-                            dstSize = IntSize(dstWidth, dstHeight),
+                            dstOffset = IntOffset(dstL, dstT),
+                            dstSize = IntSize(dstW, dstH),
                             colorFilter = ambientColorFilter,
                             filterQuality = FilterQuality.High,
                             alpha = alphaRatio.coerceIn(0f, 1f)
                         )
                     }
 
-                    if (prev != null && cf < 0.995f) {
-                        renderAmbientImage(prev, 1f)
-                    }
-                    if (curr != null) {
-                        renderAmbientImage(curr, if (prev != null) cf else 1f)
-                    }
+                    if (prev != null && cf < 0.995f) renderLegacyAmbient(prev, 1f)
+                    if (curr != null) renderLegacyAmbient(curr, if (prev != null) cf else 1f)
                 }
         )
 
-        // Dithered raised-cosine DstIn feathering over the blurred layer eliminates 8-bit OLED banding
         Box(
             Modifier
                 .fillMaxSize()
                 .drawBehind {
-                    val refImage = currentFrame.value ?: previousFrame.value ?: return@drawBehind
-                    val h = size.height
                     val w = size.width
+                    val h = size.height
                     if (h <= 8f || w <= 8f) return@drawBehind
-
-                    val bounds = computeAmbientBounds(w, h, refImage)
-                    val drawnLeft = bounds[0]
-                    val drawnTop = bounds[1]
-                    val drawnRight = bounds[2]
-                    val drawnBottom = bounds[3]
-
-                    val visTop = drawnTop.coerceIn(0f, h)
-                    val visBottom = drawnBottom.coerceIn(0f, h)
-                    if (visBottom <= visTop + 4f) return@drawBehind
-
-                    val t0 = (visTop / h).coerceIn(0f, 0.45f)
-                    val b0 = (visBottom / h).coerceIn(0.55f, 1f)
-                    val span = (b0 - t0).coerceAtLeast(0.05f)
-                    val inset = (span * 0.015f).coerceAtLeast(3f / h)
-                    val fadeTopZero = (t0 + inset).coerceAtMost(t0 + span * 0.07f)
-                    val fadeBottomZero = (b0 - inset).coerceAtLeast(b0 - span * 0.07f)
-                    val peakTop = t0 + span * 0.40f
-                    val peakBottom = t0 + span * 0.60f
-
-                    val useHoriz = drawnLeft > 0f || drawnRight < w || w > h
-                    val visLeft = drawnLeft.coerceIn(0f, w)
-                    val visRight = drawnRight.coerceIn(0f, w)
-                    val l0 = (visLeft / w).coerceIn(0f, 0.45f)
-                    val r0 = (visRight / w).coerceIn(0.55f, 1f)
-                    val spanX = (r0 - l0).coerceAtLeast(0.05f)
-                    val insetX = (spanX * 0.015f).coerceAtLeast(3f / w)
-                    val fadeLeftZero = (l0 + insetX).coerceAtMost(l0 + spanX * 0.07f)
-                    val fadeRightZero = (r0 - insetX).coerceAtLeast(r0 - spanX * 0.07f)
-                    val peakLeft = l0 + spanX * 0.34f
-                    val peakRight = l0 + spanX * 0.66f
+                    val layout = VideoAmbientMath.computeAmbientLayout(
+                        screenW = w,
+                        screenH = h,
+                        videoAspect = exactVideoAspect.floatValue,
+                        spread = spread
+                    )
+                    if (!layout.hasVertBars && !layout.hasHorizBars) return@drawBehind
 
                     drawIntoCanvas { canvas ->
                         val nativeCanvas = canvas.nativeCanvas
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && agslFeatherShader != null) {
-                            agslFeatherShader.setFloatUniform("uSize", w, h)
-                            agslFeatherShader.setFloatUniform("uVert", fadeTopZero, peakTop, peakBottom, fadeBottomZero)
-                            agslFeatherShader.setFloatUniform("uHoriz", fadeLeftZero, peakLeft, peakRight, fadeRightZero)
-                            agslFeatherShader.setFloatUniform("uUseHoriz", if (useHoriz && visRight > visLeft + 4f) 1f else 0f)
-                            dstInPaint.shader = agslFeatherShader
-                            nativeCanvas.drawRect(0f, 0f, w, h, dstInPaint)
-                            dstInPaint.shader = null
-                        } else {
-                            val (vColors, vPos) = buildCosineStops(fadeTopZero, peakTop, peakBottom, fadeBottomZero)
+                        if (layout.hasVertBars) {
+                            val (vColors, vPos) = buildCosineStops(
+                                layout.fadeTopZero, layout.peakTop, layout.peakBottom, layout.fadeBottomZero
+                            )
                             dstInPaint.shader = LinearGradient(
                                 0f, 0f, 0f, h,
                                 vColors, vPos, Shader.TileMode.CLAMP
                             )
                             nativeCanvas.drawRect(0f, 0f, w, h, dstInPaint)
-                            if (useHoriz && visRight > visLeft + 4f) {
-                                val (hColors, hPos) = buildCosineStops(fadeLeftZero, peakLeft, peakRight, fadeRightZero)
-                                dstInPaint.shader = LinearGradient(
-                                    0f, 0f, w, 0f,
-                                    hColors, hPos, Shader.TileMode.CLAMP
-                                )
-                                nativeCanvas.drawRect(0f, 0f, w, h, dstInPaint)
-                            }
-                            dstInPaint.shader = null
                         }
+                        if (layout.hasHorizBars) {
+                            val (hColors, hPos) = buildCosineStops(
+                                layout.fadeLeftZero, layout.peakLeft, layout.peakRight, layout.fadeRightZero
+                            )
+                            dstInPaint.shader = LinearGradient(
+                                0f, 0f, w, 0f,
+                                hColors, hPos, Shader.TileMode.CLAMP
+                            )
+                            nativeCanvas.drawRect(0f, 0f, w, h, dstInPaint)
+                        }
+                        dstInPaint.shader = null
                     }
                 }
         )

@@ -1,6 +1,7 @@
 package com.example.ymediaplayer.ui
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -186,6 +187,52 @@ class VideoZoomMathTest {
         assertEquals(0xFF, alpha)
         assertTrue(red in 40..220)
         assertTrue(blue in 20..200)
+    }
+
+    @Test
+    fun ambientLayoutAnchorsPeakAtVideoEdgeFor9x16PortraitAndLandscape() {
+        // 9:16 portrait video on tall 20:9 phone (1080x2400): top/bottom letterbox bars at y=0..240 and 2160..2400
+        val portrait9x16 = VideoAmbientMath.computeAmbientLayout(
+            screenW = 1080f,
+            screenH = 2400f,
+            videoAspect = 9f / 16f,
+            spread = 1.34f
+        )
+        assertTrue(portrait9x16.hasVertBars)
+        assertFalse(portrait9x16.hasHorizBars)
+        assertEquals(240f, portrait9x16.vidTop, 0.5f)
+        assertEquals(2160f, portrait9x16.vidBottom, 0.5f)
+        // Peak aligns directly with the video edge (0.10..0.90), NOT deep inside the video (0.40..0.60)
+        assertEquals(0.10f, portrait9x16.peakTop, 0.005f)
+        assertEquals(0.90f, portrait9x16.peakBottom, 0.005f)
+        assertTrue(portrait9x16.fadeTopZero in 0f..0.02f)
+        assertTrue(portrait9x16.fadeBottomZero in 0.98f..1.0f)
+
+        // 16:9 landscape video on 20:9 landscape screen (2400x1080): left/right pillarbox bars, no vertical bars
+        val landscape16x9 = VideoAmbientMath.computeAmbientLayout(
+            screenW = 2400f,
+            screenH = 1080f,
+            videoAspect = 16f / 9f,
+            spread = 1.34f
+        )
+        assertFalse(landscape16x9.hasVertBars)
+        assertTrue(landscape16x9.hasHorizBars)
+        assertEquals(240f, landscape16x9.vidLeft, 0.5f)
+        assertEquals(2160f, landscape16x9.vidRight, 0.5f)
+        assertEquals(0.10f, landscape16x9.peakLeft, 0.005f)
+        assertEquals(0.90f, landscape16x9.peakRight, 0.005f)
+        assertTrue(landscape16x9.fadeLeftZero in 0f..0.02f)
+        assertTrue(landscape16x9.fadeRightZero in 0.98f..1.0f)
+
+        // Exact aspect match has no bars on either axis
+        val exactMatch = VideoAmbientMath.computeAmbientLayout(
+            screenW = 1920f,
+            screenH = 1080f,
+            videoAspect = 16f / 9f,
+            spread = 1.34f
+        )
+        assertFalse(exactMatch.hasVertBars)
+        assertFalse(exactMatch.hasHorizBars)
     }
 
     @Test

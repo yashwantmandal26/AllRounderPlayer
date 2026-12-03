@@ -68,6 +68,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -3118,6 +3119,280 @@ private fun RecentlyAddedVideoCard(
 // FOLDER ITEM (3D sculpted card + stacked 3D folder thumbnail)
 // ═══════════════════════════════════════════════════════════════════════════════
 @Composable
+private fun FolderPreviewPageCard(
+    video: VideoItem,
+    rotationDeg: Float,
+    cornerRadius: androidx.compose.ui.unit.Dp,
+    borderWidth: androidx.compose.ui.unit.Dp,
+    shadowElevation: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier
+) {
+    val c = LocalAppColors.current
+    val context = LocalContext.current
+    val pageBorder = Color.White.copy(alpha = if (c.isDark) 0.50f else 0.95f)
+    val pageFallbackBg = if (c.isDark) Color(0xFF22283A) else Color(0xFFEAF0F8)
+    val shape = RoundedCornerShape(cornerRadius)
+    Box(
+        modifier = modifier
+            .graphicsLayer { rotationZ = rotationDeg }
+            .shadow(shadowElevation, shape, clip = false)
+            .clip(shape)
+            .background(pageFallbackBg)
+            .border(borderWidth, pageBorder, shape)
+    ) {
+        AsyncImage(
+            model = remember(video.uri) {
+                buildVideoThumbnailRequest(context, video.uri, video.duration)
+            },
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+}
+
+@Composable
+private fun FolderStackedPreviewIcon(
+    folder: VideoFolder,
+    folderAccent: Color,
+    isAllVideos: Boolean,
+    isFavorites: Boolean,
+    isHistory: Boolean
+) {
+    val c = LocalAppColors.current
+    val previewVideos = remember(folder.videos) { folder.videos.take(3) }
+    val tabColorTop = folderAccent.copy(alpha = if (c.isDark) 0.72f else 0.62f)
+    val tabColorBottom = if (c.isDark) Color(0xFF1A2032) else Color(0xFFD6E2F5)
+    val backRim = Color.White.copy(alpha = if (c.isDark) 0.24f else 0.85f)
+
+    Box(
+        modifier = Modifier.size(width = 60.dp, height = 54.dp),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        // Sculpted continuous folder backplate + asymmetric tab ear
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    val w = size.width
+                    val h = size.height
+                    val tabW = w * 0.42f
+                    val tabH = h * 0.15f
+                    val r = 10.dp.toPx()
+                    val tabR = 5.dp.toPx()
+
+                    val folderPath = Path().apply {
+                        moveTo(0f, tabR)
+                        quadraticTo(0f, 0f, tabR, 0f)
+                        lineTo(tabW - tabR, 0f)
+                        quadraticTo(tabW, 0f, tabW + tabR * 0.8f, tabH * 0.55f)
+                        lineTo(tabW + tabR * 1.4f, tabH)
+                        lineTo(w - r, tabH)
+                        quadraticTo(w, tabH, w, tabH + r)
+                        lineTo(w, h - r)
+                        quadraticTo(w, h, w - r, h)
+                        lineTo(r, h)
+                        quadraticTo(0f, h, 0f, h - r)
+                        close()
+                    }
+                    drawPath(
+                        path = folderPath,
+                        brush = Brush.verticalGradient(listOf(tabColorTop, tabColorBottom))
+                    )
+                    drawPath(
+                        path = folderPath,
+                        color = backRim,
+                        style = Stroke(width = 0.9.dp.toPx())
+                    )
+                }
+        )
+
+        // Stacked "pages" peeking out of the folder pocket when videos exist
+        when (previewVideos.size) {
+            0 -> Unit
+            1 -> {
+                FolderPreviewPageCard(
+                    video = previewVideos[0],
+                    rotationDeg = -1.5f,
+                    cornerRadius = 6.dp,
+                    borderWidth = 0.9.dp,
+                    shadowElevation = 2.5.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 10.dp)
+                        .size(width = 44.dp, height = 32.dp)
+                )
+            }
+            2 -> {
+                FolderPreviewPageCard(
+                    video = previewVideos[1],
+                    rotationDeg = -7f,
+                    cornerRadius = 6.dp,
+                    borderWidth = 0.9.dp,
+                    shadowElevation = 2.5.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 7.dp, top = 8.dp)
+                        .size(width = 38.dp, height = 30.dp)
+                )
+                FolderPreviewPageCard(
+                    video = previewVideos[0],
+                    rotationDeg = 4.5f,
+                    cornerRadius = 6.dp,
+                    borderWidth = 0.9.dp,
+                    shadowElevation = 2.5.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = 6.dp, top = 11.dp)
+                        .size(width = 40.dp, height = 31.dp)
+                )
+            }
+            else -> {
+                // 3 fanned pages tucked inside like real documents/photos in a folder
+                FolderPreviewPageCard(
+                    video = previewVideos[2],
+                    rotationDeg = 7.5f,
+                    cornerRadius = 6.dp,
+                    borderWidth = 0.9.dp,
+                    shadowElevation = 2.5.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = 5.dp, top = 7.dp)
+                        .size(width = 36.dp, height = 29.dp)
+                )
+                FolderPreviewPageCard(
+                    video = previewVideos[1],
+                    rotationDeg = -7.5f,
+                    cornerRadius = 6.dp,
+                    borderWidth = 0.9.dp,
+                    shadowElevation = 2.5.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 5.dp, top = 9.dp)
+                        .size(width = 36.dp, height = 29.dp)
+                )
+                FolderPreviewPageCard(
+                    video = previewVideos[0],
+                    rotationDeg = -0.8f,
+                    cornerRadius = 6.dp,
+                    borderWidth = 0.9.dp,
+                    shadowElevation = 2.5.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 12.dp)
+                        .size(width = 41.dp, height = 31.dp)
+                )
+            }
+        }
+
+        // Front translucent satin folder pocket holding the pages inside
+        val pocketShape = RoundedCornerShape(
+            topStart = 7.dp,
+            topEnd = 7.dp,
+            bottomStart = 10.dp,
+            bottomEnd = 10.dp
+        )
+        val pocketFill = if (c.isDark) {
+            Brush.verticalGradient(
+                listOf(
+                    Color(0xD42A3248),
+                    Color(0xF0171C2A)
+                )
+            )
+        } else {
+            Brush.verticalGradient(
+                listOf(
+                    Color(0xD8FFFFFF),
+                    Color(0xF0E6EEF9)
+                )
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(if (previewVideos.isNotEmpty()) 27.dp else 44.dp)
+                .clip(pocketShape)
+                .background(pocketFill)
+                .background(folderAccent.copy(alpha = if (c.isDark) 0.14f else 0.08f))
+                .border(
+                    width = 0.9.dp,
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = if (c.isDark) 0.40f else 0.96f),
+                            Color.White.copy(alpha = if (c.isDark) 0.10f else 0.35f)
+                        )
+                    ),
+                    shape = pocketShape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            // Subtle pocket lip sheen
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = if (c.isDark) 0.16f else 0.45f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+            )
+
+            when {
+                isAllVideos -> {
+                    Icon(
+                        Icons.Rounded.VideoLibrary,
+                        contentDescription = null,
+                        tint = if (!c.isDark) Color(0xFF007AFF) else folderAccent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                isFavorites -> {
+                    Icon(
+                        Icons.Rounded.Favorite,
+                        contentDescription = null,
+                        tint = Color(0xFFFF2A6D),
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+                isHistory -> {
+                    Icon(
+                        Icons.Rounded.History,
+                        contentDescription = null,
+                        tint = folderAccent,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+                previewVideos.isEmpty() -> {
+                    Icon(
+                        Icons.Rounded.Folder,
+                        contentDescription = null,
+                        tint = c.textSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                else -> {
+                    // Subtle embossed pocket grip detail for normal video folders
+                    Box(
+                        modifier = Modifier
+                            .width(18.dp)
+                            .height(2.5.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = if (c.isDark) 0.24f else 0.65f))
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun FolderItem(
     folder: VideoFolder,
     isPinned: Boolean = false,
@@ -3130,7 +3405,6 @@ fun FolderItem(
     val isFavorites = folder.id == "favorites"
     val isHistory = isAllVideos || isFavorites || folder.id == "last_played" || folder.id == "recently_added" || folder.id == "continue_watching"
     val context = LocalContext.current
-    val firstVideo = folder.videos.firstOrNull()
 
     val totalFolderSize = remember(folder.videos) { folder.videos.sumOf { it.size } }
     val relativePath = folder.videos.firstOrNull()?.relativePath?.trim('/') ?: ""
@@ -3198,166 +3472,54 @@ fun FolderItem(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 9.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // 3D Stacked Folder Miniature (rear folder ear + backplate + front beveled glass tile)
-            Box(
-                modifier = Modifier.size(width = 52.dp, height = 50.dp),
-                contentAlignment = Alignment.BottomCenter
-            ) {
-                // Rear 3D folder tab ear (top-left)
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(start = 3.dp)
-                        .width(22.dp)
-                        .height(10.dp)
-                        .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp))
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    folderAccent.copy(alpha = if (c.isDark) 0.55f else 0.42f),
-                                    folderAccent.copy(alpha = if (c.isDark) 0.28f else 0.20f)
-                                )
-                            )
-                        )
-                        .border(
-                            0.8.dp,
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color.White.copy(alpha = if (c.isDark) 0.35f else 0.8f),
-                                    Color.Transparent
-                                )
-                            ),
-                            RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp)
-                        )
-                )
-                // Rear depth backplate
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 3.dp, start = 2.dp, end = 2.dp)
-                        .fillMaxWidth()
-                        .height(43.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(
-                            if (c.isDark) Color(0xFF1A2030) else Color(0xFFE2E8F0)
-                        )
-                        .border(
-                            0.8.dp,
-                            folderAccent.copy(alpha = if (c.isDark) 0.38f else 0.32f),
-                            RoundedCornerShape(11.dp)
-                        )
-                )
-                // Front 3D folder face (thumbnail or sculpted icon)
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(43.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            if (!c.isDark) {
-                                Brush.verticalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFEFF4FB)))
-                            } else {
-                                Brush.verticalGradient(listOf(Color(0xFF282E40), Color(0xFF171A26)))
-                            }
-                        )
-                        .border(
-                            width = 1.2.dp,
-                            brush = Brush.verticalGradient(
-                                listOf(
-                                    Color.White.copy(alpha = if (c.isDark) 0.36f else 0.95f),
-                                    c.glassBorder,
-                                    Color.Black.copy(alpha = if (c.isDark) 0.55f else 0.14f)
-                                )
-                            ),
-                            shape = RoundedCornerShape(12.dp)
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (isAllVideos) {
-                        Icon(
-                            Icons.Rounded.VideoLibrary,
-                            contentDescription = null,
-                            tint = if (!c.isDark) Color(0xFF007AFF) else c.accentBlue,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    } else if (isFavorites) {
-                        Icon(
-                            Icons.Rounded.Favorite,
-                            contentDescription = null,
-                            tint = Color(0xFFFF2A6D),
-                            modifier = Modifier.size(22.dp)
-                        )
-                    } else if (firstVideo != null && !isHistory) {
-                        AsyncImage(
-                            model = remember(firstVideo.uri) { buildVideoThumbnailRequest(context, firstVideo.uri, firstVideo.duration) },
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Icon(
-                            if (isHistory) Icons.Rounded.History else Icons.Rounded.Folder,
-                            contentDescription = null,
-                            tint = if (isHistory) c.accentBlue else c.textSecondary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                    // Top-left 3D glass sheen across front folder face
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .fillMaxHeight(0.38f)
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(
-                                        Color.White.copy(alpha = if (c.isDark) 0.18f else 0.35f),
-                                        Color.Transparent
-                                    )
-                                )
-                            )
-                    )
-                }
-            }
-            Spacer(Modifier.width(13.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(folder.name, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (subtitleText.isNotEmpty()) {
-                    Text(subtitleText, fontSize = 11.sp, color = c.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-            Spacer(Modifier.width(8.dp))
-            // Elevated 3D count pill
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (!c.isDark) Color(0xFFF1F5F9) else c.cardBgElevated)
-                    .border(
-                        0.8.dp,
-                        Brush.verticalGradient(
-                            listOf(
-                                Color.White.copy(alpha = if (c.isDark) 0.18f else 0.9f),
-                                c.glassBorder
-                            )
-                        ),
-                        RoundedCornerShape(10.dp)
-                    )
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                contentAlignment = Alignment.Center
+            FolderStackedPreviewIcon(
+                folder = folder,
+                folderAccent = folderAccent,
+                isAllVideos = isAllVideos,
+                isFavorites = isFavorites,
+                isHistory = isHistory
+            )
+            Spacer(Modifier.width(14.dp))
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = folder.videos.size.toString(),
-                    color = if (!c.isDark) Color(0xFF475569) else c.textPrimary.copy(alpha = 0.85f),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
+                    folder.name,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+                if (subtitleText.isNotEmpty()) {
+                    Text(
+                        subtitleText,
+                        fontSize = 11.5.sp,
+                        color = c.textSecondary.copy(alpha = 0.88f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
-            Spacer(Modifier.width(6.dp))
-            Icon(Icons.AutoMirrored.Rounded.ArrowForwardIos, contentDescription = null, tint = if (!c.isDark) Color(0xFF94A3B8) else c.textSecondary.copy(alpha = 0.55f), modifier = Modifier.size(13.dp))
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = folder.videos.size.toString(),
+                color = if (!c.isDark) Color(0xFF475569) else c.textSecondary,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                style = TextStyle(fontFeatureSettings = "tnum")
+            )
+            Spacer(Modifier.width(7.dp))
+            Icon(
+                Icons.AutoMirrored.Rounded.ArrowForwardIos,
+                contentDescription = null,
+                tint = if (!c.isDark) Color(0xFF94A3B8) else c.textSecondary.copy(alpha = 0.55f),
+                modifier = Modifier.size(13.dp)
+            )
         }
 
         if (isPinned) {
@@ -3459,115 +3621,182 @@ fun FolderGridItem(
                 .liquidFolderGlass(gridCornerRadius)
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // 3D Bezeled 2x2 mosaic preview (or sculpted icon)
-                if (previewVideos.isNotEmpty() && !isHistory) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 7.dp, end = 7.dp, top = 7.dp)
-                            .height(92.dp)
-                            .clip(RoundedCornerShape((gridCornerRadius - 6.dp).coerceAtLeast(8.dp)))
-                            .border(
-                                1.dp,
-                                Brush.verticalGradient(
-                                    listOf(
-                                        Color.White.copy(alpha = if (c.isDark) 0.28f else 0.85f),
-                                        Color.Black.copy(alpha = if (c.isDark) 0.45f else 0.12f)
-                                    )
-                                ),
-                                RoundedCornerShape((gridCornerRadius - 6.dp).coerceAtLeast(8.dp))
-                            )
-                    ) {
-                        Row(modifier = Modifier.fillMaxSize()) {
-                            Column(modifier = Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                previewVideos.getOrNull(0)?.let { video ->
-                                    AsyncImage(
-                                        model = remember(video.uri) { buildVideoThumbnailRequest(context, video.uri, video.duration) },
-                                        contentDescription = null, contentScale = ContentScale.Crop,
-                                        modifier = Modifier.weight(1f).fillMaxWidth()
-                                    )
-                                }
-                                previewVideos.getOrNull(2)?.let { video ->
-                                    AsyncImage(
-                                        model = remember(video.uri) { buildVideoThumbnailRequest(context, video.uri, video.duration) },
-                                        contentDescription = null, contentScale = ContentScale.Crop,
-                                        modifier = Modifier.weight(1f).fillMaxWidth()
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.width(2.dp))
-                            Column(modifier = Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                previewVideos.getOrNull(1)?.let { video ->
-                                    AsyncImage(
-                                        model = remember(video.uri) { buildVideoThumbnailRequest(context, video.uri, video.duration) },
-                                        contentDescription = null, contentScale = ContentScale.Crop,
-                                        modifier = Modifier.weight(1f).fillMaxWidth()
-                                    )
-                                }
-                                previewVideos.getOrNull(3)?.let { video ->
-                                    AsyncImage(
-                                        model = remember(video.uri) { buildVideoThumbnailRequest(context, video.uri, video.duration) },
-                                        contentDescription = null, contentScale = ContentScale.Crop,
-                                        modifier = Modifier.weight(1f).fillMaxWidth()
-                                    )
-                                }
-                            }
-                        }
-                        // Top 3D glass sheen across mosaic
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .fillMaxWidth()
-                                .fillMaxHeight(0.32f)
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(
-                                            Color.White.copy(alpha = if (c.isDark) 0.14f else 0.25f),
-                                            Color.Transparent
-                                        )
-                                    )
+                // Stacked pages inside a folder pocket preview
+                val previewPages = remember(folder.videos) { folder.videos.take(3) }
+                val innerRadius = (gridCornerRadius - 6.dp).coerceAtLeast(10.dp)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 8.dp, end = 8.dp, top = 8.dp)
+                        .height(94.dp)
+                        .clip(RoundedCornerShape(innerRadius))
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    folderAccent.copy(alpha = if (c.isDark) 0.20f else 0.14f),
+                                    if (c.isDark) Color(0xFF141824) else Color(0xFFE7EFFA)
                                 )
+                            )
                         )
+                        .border(
+                            0.9.dp,
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color.White.copy(alpha = if (c.isDark) 0.24f else 0.85f),
+                                    c.glassBorder
+                                )
+                            ),
+                            RoundedCornerShape(innerRadius)
+                        )
+                ) {
+                    when (previewPages.size) {
+                        0 -> Unit
+                        1 -> {
+                            FolderPreviewPageCard(
+                                video = previewPages[0],
+                                rotationDeg = -1.2f,
+                                cornerRadius = 9.dp,
+                                borderWidth = 1.dp,
+                                shadowElevation = 4.dp,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 10.dp)
+                                    .fillMaxWidth(0.80f)
+                                    .height(64.dp)
+                            )
+                        }
+                        2 -> {
+                            FolderPreviewPageCard(
+                                video = previewPages[1],
+                                rotationDeg = -5.5f,
+                                cornerRadius = 9.dp,
+                                borderWidth = 1.dp,
+                                shadowElevation = 4.dp,
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(start = 10.dp, top = 7.dp)
+                                    .fillMaxWidth(0.70f)
+                                    .height(60.dp)
+                            )
+                            FolderPreviewPageCard(
+                                video = previewPages[0],
+                                rotationDeg = 4f,
+                                cornerRadius = 9.dp,
+                                borderWidth = 1.dp,
+                                shadowElevation = 4.dp,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(end = 10.dp, top = 12.dp)
+                                    .fillMaxWidth(0.72f)
+                                    .height(62.dp)
+                            )
+                        }
+                        else -> {
+                            FolderPreviewPageCard(
+                                video = previewPages[2],
+                                rotationDeg = 6.5f,
+                                cornerRadius = 9.dp,
+                                borderWidth = 1.dp,
+                                shadowElevation = 4.dp,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(end = 8.dp, top = 6.dp)
+                                    .fillMaxWidth(0.66f)
+                                    .height(58.dp)
+                            )
+                            FolderPreviewPageCard(
+                                video = previewPages[1],
+                                rotationDeg = -6.5f,
+                                cornerRadius = 9.dp,
+                                borderWidth = 1.dp,
+                                shadowElevation = 4.dp,
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(start = 8.dp, top = 9.dp)
+                                    .fillMaxWidth(0.66f)
+                                    .height(58.dp)
+                            )
+                            FolderPreviewPageCard(
+                                video = previewPages[0],
+                                rotationDeg = -0.8f,
+                                cornerRadius = 9.dp,
+                                borderWidth = 1.dp,
+                                shadowElevation = 4.dp,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 14.dp)
+                                    .fillMaxWidth(0.76f)
+                                    .height(62.dp)
+                            )
+                        }
                     }
-                } else {
+
+                    // Translucent front folder pocket lip across the bottom half
+                    val pocketShape = RoundedCornerShape(
+                        topStart = 9.dp,
+                        topEnd = 9.dp,
+                        bottomStart = innerRadius,
+                        bottomEnd = innerRadius
+                    )
                     Box(
                         modifier = Modifier
+                            .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .padding(start = 7.dp, end = 7.dp, top = 7.dp)
-                            .height(82.dp)
-                            .clip(RoundedCornerShape((gridCornerRadius - 6.dp).coerceAtLeast(8.dp)))
+                            .height(if (previewPages.isNotEmpty()) 38.dp else 94.dp)
+                            .clip(pocketShape)
                             .background(
-                                Brush.radialGradient(
-                                    listOf(
-                                        folderAccent.copy(alpha = if (c.isDark) 0.24f else 0.16f),
-                                        if (c.isDark) Color(0xFF141824) else Color(0xFFEFF4FB)
-                                    )
-                                )
+                                if (c.isDark) Brush.verticalGradient(listOf(Color(0xCE283044), Color(0xEC161A27)))
+                                else Brush.verticalGradient(listOf(Color(0xD4FFFFFF), Color(0xEDE6EEF9)))
                             )
+                            .background(folderAccent.copy(alpha = if (c.isDark) 0.12f else 0.08f))
                             .border(
-                                1.dp,
-                                Brush.verticalGradient(
+                                width = 0.9.dp,
+                                brush = Brush.verticalGradient(
                                     listOf(
-                                        Color.White.copy(alpha = if (c.isDark) 0.28f else 0.9f),
-                                        c.glassBorder
+                                        Color.White.copy(alpha = if (c.isDark) 0.36f else 0.94f),
+                                        Color.Transparent
                                     )
                                 ),
-                                RoundedCornerShape((gridCornerRadius - 6.dp).coerceAtLeast(8.dp))
+                                shape = pocketShape
                             ),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            if (isAllVideos) Icons.Rounded.VideoLibrary
-                            else if (isFavorites) Icons.Rounded.Favorite
-                            else if (isHistory) Icons.Rounded.History
-                            else Icons.Rounded.Folder,
-                            contentDescription = null,
-                            tint = if (isFavorites) Color(0xFFFF2A6D) else if (isAllVideos || isHistory) c.accentBlue else c.textSecondary,
-                            modifier = Modifier.size(36.dp)
-                        )
+                        when {
+                            isAllVideos -> Icon(
+                                Icons.Rounded.VideoLibrary,
+                                contentDescription = null,
+                                tint = if (!c.isDark) Color(0xFF007AFF) else folderAccent,
+                                modifier = Modifier.size(if (previewPages.isNotEmpty()) 20.dp else 34.dp)
+                            )
+                            isFavorites -> Icon(
+                                Icons.Rounded.Favorite,
+                                contentDescription = null,
+                                tint = Color(0xFFFF2A6D),
+                                modifier = Modifier.size(if (previewPages.isNotEmpty()) 19.dp else 34.dp)
+                            )
+                            isHistory -> Icon(
+                                Icons.Rounded.History,
+                                contentDescription = null,
+                                tint = folderAccent,
+                                modifier = Modifier.size(if (previewPages.isNotEmpty()) 19.dp else 34.dp)
+                            )
+                            previewPages.isEmpty() -> Icon(
+                                Icons.Rounded.Folder,
+                                contentDescription = null,
+                                tint = c.textSecondary,
+                                modifier = Modifier.size(34.dp)
+                            )
+                            else -> Box(
+                                modifier = Modifier
+                                    .width(24.dp)
+                                    .height(3.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = if (c.isDark) 0.24f else 0.65f))
+                            )
+                        }
                     }
                 }
-                // Info row
+                // Info row (plain count number, no box card)
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -3582,14 +3811,13 @@ fun FolderGridItem(
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(Modifier.width(6.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(folderAccent.copy(alpha = if (c.isDark) 0.16f else 0.10f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text("${folder.videos.size}", fontSize = 11.sp, color = folderAccent, fontWeight = FontWeight.Bold)
-                    }
+                    Text(
+                        text = "${folder.videos.size}",
+                        fontSize = 12.5.sp,
+                        color = if (!c.isDark) Color(0xFF475569) else c.textSecondary,
+                        fontWeight = FontWeight.SemiBold,
+                        style = TextStyle(fontFeatureSettings = "tnum")
+                    )
                 }
             }
 
