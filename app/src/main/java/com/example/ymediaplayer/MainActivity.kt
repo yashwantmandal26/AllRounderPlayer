@@ -244,6 +244,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
             com.example.ymediaplayer.ui.HomeVideoScrollMemory.reset()
+            if (com.example.ymediaplayer.ui.VideoPlayerActivity.activeInstance?.get() == null) {
+                com.example.ymediaplayer.data.AppPreferences(this).resetPlayerBrightnessToSystem()
+            }
         }
         handleCinemaDeepLink(intent)
         

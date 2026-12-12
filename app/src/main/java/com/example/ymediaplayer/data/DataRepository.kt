@@ -643,9 +643,35 @@ class AppPreferences(private val prefs: SharedPreferences) {
         prefs.edit().putBoolean("ambient_glow_enabled", enabled).apply()
     }
 
-    fun isAmbientModeEnabled(): Boolean = isAmbientGlowEnabled()
+    fun getVideoAmbientMode(): String {
+        val raw = prefs.getString("video_ambient_mode", null)
+        return when (raw?.lowercase()) {
+            "bright", "dark", "off" -> raw.lowercase()
+            else -> "bright"
+        }
+    }
 
-    fun setAmbientModeEnabled(enabled: Boolean) = setAmbientGlowEnabled(enabled)
+    fun setVideoAmbientMode(mode: String) {
+        val normalized = when (mode.lowercase()) {
+            "bright", "dark", "off" -> mode.lowercase()
+            else -> "bright"
+        }
+        prefs.edit()
+            .putString("video_ambient_mode", normalized)
+            .putBoolean("ambient_glow_enabled", normalized != "off")
+            .apply()
+    }
+
+    fun isAmbientModeEnabled(): Boolean = getVideoAmbientMode() != "off"
+
+    fun setAmbientModeEnabled(enabled: Boolean) {
+        if (enabled) {
+            val current = getVideoAmbientMode()
+            setVideoAmbientMode(if (current == "off") "bright" else current)
+        } else {
+            setVideoAmbientMode("off")
+        }
+    }
 
     // Music Favorites
     fun toggleMusicFavorite(uri: String) {
@@ -1294,6 +1320,14 @@ class AppPreferences(private val prefs: SharedPreferences) {
 
     fun isAutoBrightnessEnabled(): Boolean = prefs.getBoolean("player_auto_brightness", true)
     fun setAutoBrightnessEnabled(enabled: Boolean) { prefs.edit().putBoolean("player_auto_brightness", enabled).apply() }
+
+    /** Reset per-session manual player brightness so fresh app boots start at Android system brightness. */
+    fun resetPlayerBrightnessToSystem() {
+        prefs.edit()
+            .putBoolean("player_auto_brightness", true)
+            .remove("last_player_brightness")
+            .apply()
+    }
 
     fun isPlayDuringCallsEnabled(): Boolean = prefs.getBoolean("bypass_audio_focus_interruptions", false)
     fun setPlayDuringCallsEnabled(enabled: Boolean) {

@@ -33,6 +33,7 @@ class YMediaApplication : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        com.example.ymediaplayer.data.AppPreferences(this).resetPlayerBrightnessToSystem()
         runCatching { com.example.ymediaplayer.data.online.OnlineStreamResolver.initDeferred(this) }
         // Pre-warm Coil ImageLoader, SharedPreferences & disk caches off Main Thread in parallel with Activity creation
         appStartupScope.launch {

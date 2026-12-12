@@ -114,9 +114,10 @@ class MediaStoreVideoFetcher(
         val cacheKey = getCacheKey(uri)
         val thumbDir = getThumbDirectory(context)
         val cacheFile = java.io.File(thumbDir, "$cacheKey.webp")
+        val isTempDownload = com.example.ymediaplayer.data.ActiveDownloadScanner.hasActiveDownloadNaming(uri.lastPathSegment.orEmpty())
 
         // 1. DISK PATH: Check persistent WebP disk cache, return to Coil MemoryCache
-        if (cacheFile.exists() && cacheFile.length() > 0) {
+        if (!isTempDownload && cacheFile.exists() && cacheFile.length() > 0) {
             try {
                 val opts = android.graphics.BitmapFactory.Options().apply {
                     inPreferredConfig = Bitmap.Config.RGB_565
@@ -150,18 +151,20 @@ class MediaStoreVideoFetcher(
         }
 
         if (bitmap != null) {
-            try {
-                val tempFile = java.io.File(thumbDir, "${cacheKey}_tmp.webp")
-                java.io.FileOutputStream(tempFile).use { out ->
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 82, out)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        bitmap.compress(Bitmap.CompressFormat.WEBP, 82, out)
+            if (!isTempDownload) {
+                try {
+                    val tempFile = java.io.File(thumbDir, "${cacheKey}_tmp.webp")
+                    java.io.FileOutputStream(tempFile).use { out ->
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 82, out)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            bitmap.compress(Bitmap.CompressFormat.WEBP, 82, out)
+                        }
                     }
-                }
-                tempFile.renameTo(cacheFile)
-            } catch (_: Exception) {}
+                    tempFile.renameTo(cacheFile)
+                } catch (_: Exception) {}
+            }
 
             return ImageFetchResult(
                 image = bitmap.asImage(),
@@ -181,13 +184,12 @@ class MediaStoreVideoFetcher(
             val scheme = data.scheme
             if (scheme == ContentResolver.SCHEME_CONTENT || scheme == ContentResolver.SCHEME_FILE) {
                 val path = data.path ?: ""
+                val fileName = path.substringAfterLast('/')
+                val stripped = com.example.ymediaplayer.data.ActiveDownloadScanner.stripDownloadWrapper(fileName).first
+                val strippedExt = stripped.substringAfterLast('.', "").lowercase()
                 val isVideo = path.contains("/video/") ||
-                    path.endsWith(".mp4", ignoreCase = true) ||
-                    path.endsWith(".mkv", ignoreCase = true) ||
-                    path.endsWith(".webm", ignoreCase = true) ||
-                    path.endsWith(".avi", ignoreCase = true) ||
-                    path.endsWith(".mov", ignoreCase = true) ||
-                    path.endsWith(".ts", ignoreCase = true) ||
+                    strippedExt in com.example.ymediaplayer.data.VideoRepository.SUPPORTED_VIDEO_EXTENSIONS ||
+                    com.example.ymediaplayer.data.ActiveDownloadScanner.hasActiveDownloadNaming(fileName) ||
                     runCatching { options.context.contentResolver.getType(data)?.startsWith("video/") == true }.getOrDefault(false)
 
                 if (isVideo) {

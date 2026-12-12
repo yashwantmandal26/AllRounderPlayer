@@ -380,7 +380,11 @@ object VideoPlaybackManager {
         }
     }
 
-    private fun buildMediaSourceFactory(context: Context, torrentStreaming: Boolean): DefaultMediaSourceFactory {
+    private fun buildMediaSourceFactory(
+        context: Context,
+        torrentStreaming: Boolean,
+        growingDownload: Boolean = false
+    ): DefaultMediaSourceFactory {
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent("AllRounderMediaPlayer/1.5.5")
             .setConnectTimeoutMs(15_000)
@@ -398,7 +402,7 @@ object VideoPlaybackManager {
                     androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
             )
             .setTsExtractorTimestampSearchBytes(8 * 1024 * 1024)
-        if (torrentStreaming) {
+        if (torrentStreaming || growingDownload) {
             extractorsFactory.setMatroskaExtractorFlags(
                 androidx.media3.extractor.mkv.MatroskaExtractor.FLAG_DISABLE_SEEK_FOR_CUES
             )
@@ -702,13 +706,13 @@ object VideoPlaybackManager {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean): androidx.media3.exoplayer.audio.AudioSink {
                 val audioTrackBufferSizeProvider = androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider.Builder()
-                    .setMinPcmBufferDurationUs(80_000)
-                    .setMaxPcmBufferDurationUs(160_000)
-                    .setPcmBufferMultiplicationFactor(3)
+                    .setMinPcmBufferDurationUs(120_000)
+                    .setMaxPcmBufferDurationUs(320_000)
+                    .setPcmBufferMultiplicationFactor(4)
                     .build()
                 val sink = androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(false)
-                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setEnableAudioTrackPlaybackParams(false)
                     .setAudioTrackBufferSizeProvider(audioTrackBufferSizeProvider)
                     .setAudioProcessors(arrayOf(videoSound, dynamics))
                     .build()
@@ -751,11 +755,12 @@ object VideoPlaybackManager {
         }.apply {
             setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
             setEnableDecoderFallback(true)
-            setEnableAudioTrackPlaybackParams(true)
+            setEnableAudioTrackPlaybackParams(false)
         }
 
         val torrentStreaming = activeStreamingHash != null
-        val profile = bufferProfile(applicationContext, torrentStreaming)
+        val growingDownload = GrowingDownloadHelper.isGrowingDownloadUrl(applicationContext, url)
+        val profile = bufferProfile(applicationContext, torrentStreaming || growingDownload)
         // Keep enough data for high-bitrate playback while respecting low-RAM devices.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
@@ -772,7 +777,7 @@ object VideoPlaybackManager {
         val newPlayer = ExoPlayer.Builder(
             applicationContext,
             renderersFactory,
-            buildMediaSourceFactory(applicationContext, torrentStreaming)
+            buildMediaSourceFactory(applicationContext, torrentStreaming, growingDownload)
         )
             .setLoadControl(loadControl)
             // Seeking with closest sync enables instant playback without keyframe decoding stalls

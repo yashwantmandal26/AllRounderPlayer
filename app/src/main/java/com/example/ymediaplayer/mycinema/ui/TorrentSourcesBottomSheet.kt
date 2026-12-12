@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.ymediaplayer.ui.ExpandableModalBottomSheet
 import com.example.ymediaplayer.ui.HapticType
 import com.example.ymediaplayer.ui.performHaptic
 import androidx.compose.ui.text.font.FontWeight
@@ -1378,10 +1379,10 @@ private fun PackEpisodePickerBottomSheet(
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
 
-    ModalBottomSheet(
+    ExpandableModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = Color(0xFF10121C),
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        cornerRadius = 24.dp
     ) {
         Column(
             modifier = Modifier

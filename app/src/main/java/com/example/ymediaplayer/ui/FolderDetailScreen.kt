@@ -149,7 +149,50 @@ fun FolderDetailScreen(
         }
     }
 
-    // Refresh automatically on resume only when MediaStore or cache actually changed
+    // Watch MediaStore and Download/Movies directories for live downloading updates
+    DisposableEffect(folderId) {
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        var lastObserverRefreshMs = 0L
+        val triggerDebouncedRefresh = {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastObserverRefreshMs >= 350L) {
+                lastObserverRefreshMs = now
+                VideoRepository.invalidateCache()
+                refreshTrigger++
+            }
+        }
+        val observer = object : android.database.ContentObserver(mainHandler) {
+            override fun onChange(selfChange: Boolean) {
+                triggerDebouncedRefresh()
+            }
+        }
+        context.contentResolver.registerContentObserver(
+            android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            true,
+            observer
+        )
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            runCatching {
+                context.contentResolver.registerContentObserver(
+                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    true,
+                    observer
+                )
+            }
+        }
+        val watcher = if (folderId == "recently_added" || folderId == "all_videos") {
+            com.example.ymediaplayer.data.DownloadDirectoryWatcher {
+                VideoRepository.invalidateCache()
+                refreshTrigger++
+            }.apply { start() }
+        } else null
+        onDispose {
+            context.contentResolver.unregisterContentObserver(observer)
+            watcher?.stop()
+        }
+    }
+
+    // Refresh automatically on resume when MediaStore, cache, or Download directories changed
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         var pausedOnce = false
@@ -157,7 +200,10 @@ fun FolderDetailScreen(
             if (event == Lifecycle.Event.ON_PAUSE) {
                 pausedOnce = true
             } else if (event == Lifecycle.Event.ON_RESUME && pausedOnce) {
-                if (VideoRepository.getMemoryCachedFolders() == null || VideoRepository.hasMediaStoreChanged(context)) {
+                if (VideoRepository.getMemoryCachedFolders() == null ||
+                    VideoRepository.hasMediaStoreChanged(context) ||
+                    com.example.ymediaplayer.data.ActiveDownloadScanner.hasDownloadDirsChanged()
+                ) {
                     VideoRepository.invalidateCache()
                     refreshTrigger++
                 }
@@ -192,7 +238,7 @@ fun FolderDetailScreen(
                 val hidden = appPreferences.getHiddenHomeVideos(VideoHomeSection.RECENTLY_ADDED)
                 val recentVideos = allFolders.flatMap { it.videos }
                     .distinctBy { it.uri.toString() }
-                    .filter { it.uri.toString() !in hidden && (excludeSec == 0 || it.duration >= excludeSec * 1000L) }
+                    .filter { it.uri.toString() !in hidden && (it.isDownloading || excludeSec == 0 || it.duration >= excludeSec * 1000L) }
                     .sortedWith(compareByDescending<VideoItem> { it.dateAdded }.thenByDescending { it.id })
                 VideoFolder(id = "recently_added", name = "Recently Added", videos = recentVideos)
             } else if (folderId == "continue_watching") {
@@ -784,11 +830,11 @@ fun FolderDetailScreen(
 
         // Video Context Bottom Sheet
         videoActionTarget?.let { video ->
-            ModalBottomSheet(
+            ExpandableModalBottomSheet(
                 onDismissRequest = { videoActionTarget = null },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                 containerColor = c.cardBgElevated,
-                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+                cornerRadius = 28.dp
             ) {
                 Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 32.dp)) {
                     // Header with thumbnail and title
@@ -980,11 +1026,11 @@ fun FolderDetailScreen(
                 videoInfoData = fileManager.getVideoInfo(video.uri)
             }
             videoInfoData?.let { info ->
-                ModalBottomSheet(
+                ExpandableModalBottomSheet(
                     onDismissRequest = { videoInfoTarget = null; videoInfoData = null },
                     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                     containerColor = c.dropdownBg,
-                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+                    cornerRadius = 28.dp
                 ) {
                     Column(
                         modifier = Modifier

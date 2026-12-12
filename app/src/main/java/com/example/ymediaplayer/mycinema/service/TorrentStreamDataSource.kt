@@ -224,13 +224,16 @@ class TorrentAwareDataSource(
 ) : DataSource {
 
     private var torrentDataSource: TorrentStreamDataSource? = null
+    private var growingDataSource: com.example.ymediaplayer.player.GrowingDownloadDataSource? = null
     private var isTorrentStream: Boolean = false
+    private var isGrowingStream: Boolean = false
     private val transferListeners = mutableListOf<TransferListener>()
 
     override fun addTransferListener(transferListener: TransferListener) {
         if (transferListener !in transferListeners) transferListeners += transferListener
         upstream.addTransferListener(transferListener)
         torrentDataSource?.addTransferListener(transferListener)
+        growingDataSource?.addTransferListener(transferListener)
     }
 
     override fun open(dataSpec: DataSpec): Long {
@@ -256,6 +259,7 @@ class TorrentAwareDataSource(
             state.status != TorrentDownloadState.Status.FINISHED && state.status != TorrentDownloadState.Status.ERROR &&
             isTorrentMediaRequest(dataSpec.uri.scheme, cleanPath, TorrentEngine.getFilePath(context, activeHash))) {
             isTorrentStream = true
+            isGrowingStream = false
             val tds = TorrentStreamDataSource(activeHash, requireNotNull(cleanPath))
             transferListeners.forEach(tds::addTransferListener)
             torrentDataSource = tds
@@ -269,32 +273,65 @@ class TorrentAwareDataSource(
             }
         }
 
+        if (com.example.ymediaplayer.player.GrowingDownloadHelper.shouldUseGrowingDataSource(context, dataSpec.uri)) {
+            val localPath = com.example.ymediaplayer.player.GrowingDownloadHelper.resolveLocalFilePath(context, dataSpec.uri)
+            if (localPath != null) {
+                isTorrentStream = false
+                isGrowingStream = true
+                val gds = com.example.ymediaplayer.player.GrowingDownloadDataSource(context, localPath)
+                transferListeners.forEach(gds::addTransferListener)
+                growingDataSource = gds
+                try {
+                    return gds.open(dataSpec)
+                } catch (e: Exception) {
+                    gds.close()
+                    growingDataSource = null
+                    isGrowingStream = false
+                    throw e
+                }
+            }
+        }
+
         isTorrentStream = false
+        isGrowingStream = false
         return upstream.open(dataSpec)
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-        return if (isTorrentStream) {
-            torrentDataSource?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
-        } else {
-            upstream.read(buffer, offset, length)
+        return when {
+            isTorrentStream -> torrentDataSource?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+            isGrowingStream -> growingDataSource?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+            else -> upstream.read(buffer, offset, length)
         }
     }
 
     override fun getUri(): Uri? {
-        return if (isTorrentStream) torrentDataSource?.getUri() else upstream.getUri()
+        return when {
+            isTorrentStream -> torrentDataSource?.getUri()
+            isGrowingStream -> growingDataSource?.getUri()
+            else -> upstream.getUri()
+        }
     }
 
     override fun close() {
-        if (isTorrentStream) {
-            try {
-                torrentDataSource?.close()
-            } finally {
-                torrentDataSource = null
-                isTorrentStream = false
+        when {
+            isTorrentStream -> {
+                try {
+                    torrentDataSource?.close()
+                } finally {
+                    torrentDataSource = null
+                    isTorrentStream = false
+                }
             }
-        } else {
-            upstream.close()
+            isGrowingStream -> {
+                try {
+                    growingDataSource?.close()
+                } finally {
+                    growingDataSource = null
+                    isGrowingStream = false
+                }
+            }
+            else -> upstream.close()
         }
     }
 }

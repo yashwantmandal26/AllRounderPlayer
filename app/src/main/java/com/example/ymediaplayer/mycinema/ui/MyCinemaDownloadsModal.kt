@@ -32,6 +32,7 @@ import com.example.ymediaplayer.data.VideoRepository
 import com.example.ymediaplayer.mycinema.service.TorrentDownloadState
 import com.example.ymediaplayer.mycinema.service.TorrentEngine
 import com.example.ymediaplayer.theme.LocalAppColors
+import com.example.ymediaplayer.ui.ExpandableModalBottomSheet
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -112,15 +113,15 @@ fun MyCinemaDownloadsModal(
         downloadedFiles = sortedFiles
     }
 
-    ModalBottomSheet(
+    ExpandableModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = c.cardBgElevated,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        cornerRadius = 24.dp,
+        initialHeightFraction = 0.85f
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.85f)
+                .fillMaxSize()
                 .padding(horizontal = 16.dp)
         ) {
             // Header Row

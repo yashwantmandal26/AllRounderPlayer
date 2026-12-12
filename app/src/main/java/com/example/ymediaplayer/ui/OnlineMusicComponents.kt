@@ -785,11 +785,12 @@ fun OnlineSongOptionsSheet(
     onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit,
     onDownload: () -> Unit = {},
+    onShare: () -> Unit = {},
     onStartRadio: () -> Unit,
     onOpenExternal: () -> Unit
 ) {
     val c = LocalAppColors.current
-    ModalBottomSheet(
+    ExpandableModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = c.cardBgElevated,
         contentColor = c.textPrimary
@@ -854,6 +855,15 @@ fun OnlineSongOptionsSheet(
             }
             SheetActionRow(Icons.AutoMirrored.Rounded.PlaylistAdd, "Play Next", c.textPrimary) { onDismiss(); onPlayNext() }
             SheetActionRow(Icons.AutoMirrored.Rounded.QueueMusic, "Add to Queue", c.textPrimary) { onDismiss(); onAddToQueue() }
+            SheetActionRow(
+                icon = Icons.Rounded.Share,
+                label = "Share Song",
+                tint = c.accentBlue,
+                holdHint = { "Share song link or download & share audio file" }
+            ) {
+                onDismiss()
+                onShare()
+            }
             SheetActionRow(Icons.Rounded.Radio, "Start Song Radio (Similar Official Songs)", c.accentBlue) { onDismiss(); onStartRadio() }
             SheetActionRow(Icons.AutoMirrored.Rounded.OpenInNew, "Open in ${source.label}", c.textSecondary) { onDismiss(); onOpenExternal() }
         }

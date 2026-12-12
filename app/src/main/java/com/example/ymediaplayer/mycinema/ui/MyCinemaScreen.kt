@@ -4,6 +4,7 @@ import android.content.Intent
 import android.widget.Toast
 import com.example.ymediaplayer.MainActivity
 import com.example.ymediaplayer.ui.AppToast
+import com.example.ymediaplayer.ui.ExpandableModalBottomSheet
 import com.example.ymediaplayer.ui.holdActionHint
 import com.example.ymediaplayer.ui.rememberAdaptiveLayout
 import kotlinx.coroutines.CancellationException
@@ -1489,19 +1490,10 @@ private fun OfflineMovieOptionsBottomSheet(
 ) {
     val c = LocalAppColors.current
 
-    ModalBottomSheet(
+    ExpandableModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = c.dropdownBg,
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(vertical = 10.dp)
-                    .width(36.dp)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(c.textSecondary.copy(alpha = 0.4f))
-            )
-        }
+        dragHandleTint = c.textSecondary.copy(alpha = 0.4f)
     ) {
         Column(
             modifier = Modifier

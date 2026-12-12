@@ -159,6 +159,7 @@ fun SettingsScreen(
     var signatureViewEnabled by remember { mutableStateOf(appPreferences.isSignatureViewEnabled()) }
     var signatureSaturation by remember { mutableFloatStateOf(appPreferences.getSignatureSaturation()) }
     var ambientGlowEnabled by remember { mutableStateOf(appPreferences.isAmbientGlowEnabled()) }
+    var videoAmbientMode by remember { mutableStateOf(VideoAmbientMode.fromPref(appPreferences.getVideoAmbientMode())) }
     var videoAmbientSpread by remember { mutableFloatStateOf(appPreferences.getVideoAmbientSpread()) }
     var videoAmbientSaturation by remember { mutableFloatStateOf(appPreferences.getVideoAmbientSaturation()) }
     var videoAmbientBatterySaver by remember { mutableStateOf(appPreferences.isVideoAmbientBatterySaver()) }
@@ -1510,17 +1511,43 @@ fun SettingsScreen(
 
                     SettingsItemToggle(
                         title = "Dynamic Video Ambient Mode",
-                        subtitle = "Immersive soft lighting halo cast from video onto player background",
+                        subtitle = "Cinema edge-reflected backdrop (${videoAmbientMode.shortLabel}) replacing black borders",
                         icon = Icons.Rounded.BlurOn,
-                        checked = ambientGlowEnabled,
-                        onCheckedChange = {
-                            ambientGlowEnabled = it
-                            appPreferences.setAmbientGlowEnabled(it)
+                        checked = videoAmbientMode != VideoAmbientMode.OFF,
+                        onCheckedChange = { enabled ->
+                            val next = if (enabled) {
+                                if (videoAmbientMode == VideoAmbientMode.OFF) VideoAmbientMode.BRIGHT else videoAmbientMode
+                            } else {
+                                VideoAmbientMode.OFF
+                            }
+                            videoAmbientMode = next
+                            ambientGlowEnabled = enabled
+                            appPreferences.setVideoAmbientMode(next.prefValue)
                         }
                     )
 
-                    if (ambientGlowEnabled) {
-                        Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
+                    Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            VideoAmbientMode.entries.forEach { mode ->
+                                val selected = videoAmbientMode == mode
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        videoAmbientMode = mode
+                                        ambientGlowEnabled = mode != VideoAmbientMode.OFF
+                                        appPreferences.setVideoAmbientMode(mode.prefValue)
+                                    },
+                                    label = { Text(mode.shortLabel) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+
+                        if (videoAmbientMode != VideoAmbientMode.OFF) {
+                            Spacer(Modifier.height(8.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1725,6 +1752,41 @@ fun SettingsScreen(
                     icon = Icons.Rounded.Storage,
                     accentColor = Color(0xFFFF7043)
                 ) {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                        var hasAllFiles by remember {
+                            mutableStateOf(android.os.Environment.isExternalStorageManager())
+                        }
+                        val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+                        DisposableEffect(lifecycleOwner) {
+                            val obs = androidx.lifecycle.LifecycleEventObserver { _, ev ->
+                                if (ev == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                                    hasAllFiles = android.os.Environment.isExternalStorageManager()
+                                }
+                            }
+                            lifecycleOwner.lifecycle.addObserver(obs)
+                            onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+                        }
+                        SettingsItemAction(
+                            title = "All Files Access (Live Browser Downloads)",
+                            subtitle = if (hasAllFiles) "Granted · Instant detection for active browser downloads" else "Tap to allow detecting in-progress browser downloads",
+                            icon = Icons.Rounded.FolderOpen,
+                            iconTint = if (hasAllFiles) Color(0xFF10B981) else Color(0xFFF59E0B),
+                            onClick = {
+                                val intent = android.content.Intent(
+                                    android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                    android.net.Uri.parse("package:${context.packageName}")
+                                )
+                                runCatching { context.startActivity(intent) }.onFailure {
+                                    runCatching {
+                                        context.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                                    }
+                                }
+                            }
+                        )
+
+                        SettingsDivider()
+                    }
+
                     SettingsItemToggle(
                         title = "Download Over Wi-Fi Only",
                         subtitle = "Save mobile data by downloading torrents only on Wi-Fi",
@@ -2398,6 +2460,7 @@ fun SettingsScreen(
                         ambientGlowSaturation = appPreferences.getAmbientGlowSaturation()
                         uiCornerStyle = appPreferences.getUiCornerStyle()
                         ambientGlowEnabled = appPreferences.isAmbientGlowEnabled()
+                        videoAmbientMode = VideoAmbientMode.fromPref(appPreferences.getVideoAmbientMode())
                         videoAmbientSpread = appPreferences.getVideoAmbientSpread()
                         videoAmbientSaturation = appPreferences.getVideoAmbientSaturation()
                         videoAmbientBatterySaver = appPreferences.isVideoAmbientBatterySaver()
@@ -2441,6 +2504,7 @@ fun SettingsScreen(
                         signatureViewEnabled = false
                         signatureSaturation = 1.25f
                         ambientGlowEnabled = true
+                        videoAmbientMode = VideoAmbientMode.BRIGHT
                         ambientGlowSpread = 0.94f
                         ambientGlowSaturation = 2.32f
                         videoAmbientSpread = 1.34f

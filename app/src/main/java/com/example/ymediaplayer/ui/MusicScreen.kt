@@ -420,6 +420,7 @@ fun MusicScreen(
     var onlineRecentSearches by remember { mutableStateOf<List<String>>(emptyList()) }
     var offlineMusicRecentSearches by remember { mutableStateOf<List<String>>(emptyList()) }
     var onlineSongForOptions by remember { mutableStateOf<MusicItem?>(null) }
+    var songForShareOptions by remember { mutableStateOf<MusicItem?>(null) }
 
     LaunchedEffect(Unit) {
         val (hist, favs, recents, offlineRecents) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -3789,6 +3790,10 @@ fun MusicScreen(
                                 com.example.ymediaplayer.data.online.OnlineMusicDownloader.isDownloaded(context, song)
                         },
                         onDownloadTrack = { triggerSongDownload(song) },
+                        onShareTrack = {
+                            view.performHaptic(HapticType.LIGHT)
+                            songForShareOptions = song
+                        },
                         onClose = { showFullScreenPlayer = false }
                     )
                 }
@@ -3864,6 +3869,7 @@ fun MusicScreen(
                     }
                 },
                 onDownload = { triggerSongDownload(targetSong) },
+                onShare = { songForShareOptions = targetSong },
                 onStartRadio = {
                     coroutineScope.launch {
                         showInstantHud(Icons.Rounded.Radio, "Starting Radio", targetSong.title, c.accentBlue)
@@ -3906,7 +3912,26 @@ fun MusicScreen(
 
         // ─── Song Info Dialog ───────────────────────────────────────────────
         if (showSongInfoDialog && songInfoTarget != null) {
-            SongInfoDialog(song = songInfoTarget!!, onDismiss = { showSongInfoDialog = false; songInfoTarget = null })
+            val infoTarget = songInfoTarget!!
+            SongInfoDialog(
+                song = infoTarget,
+                onShare = {
+                    showSongInfoDialog = false
+                    songInfoTarget = null
+                    songForShareOptions = infoTarget
+                },
+                onDismiss = { showSongInfoDialog = false; songInfoTarget = null }
+            )
+        }
+
+        // ─── Share Song Options Dialog (Normal vs Download & Share File) ───
+        songForShareOptions?.let { shareTarget ->
+            val shareDlState = songDownloads[shareTarget.uri.toString()]
+            ShareSongOptionsDialog(
+                song = shareTarget,
+                downloadState = shareDlState,
+                onDismiss = { songForShareOptions = null }
+            )
         }
 
         // ─── Song Context Menu Sheet ─────────────────────────────────────────
@@ -3946,17 +3971,7 @@ fun MusicScreen(
                     songForContextMenu = null
                 },
                 onShare = {
-                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                        type = "audio/*"
-                        putExtra(Intent.EXTRA_STREAM, s.uri)
-                        putExtra(Intent.EXTRA_TEXT, "${s.title} - ${s.artist}")
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    try {
-                        context.startActivity(Intent.createChooser(sendIntent, "Share Music File"))
-                    } catch (_: Exception) {
-                        AppToast.show(context, "No app found to share")
-                    }
+                    songForShareOptions = s
                     songForContextMenu = null
                 },
                 onOpenInExplorer = {
@@ -5302,6 +5317,7 @@ fun FullScreenMusicPlayer(
     downloadState: com.example.ymediaplayer.data.online.SongDownloadState? = null,
     isDownloaded: Boolean = false,
     onDownloadTrack: () -> Unit = {},
+    onShareTrack: () -> Unit = {},
     onClose: () -> Unit
 ) {
     val c = LocalAppColors.current
@@ -6682,6 +6698,17 @@ fun FullScreenMusicPlayer(
                         }
                     }
                     IconButton(
+                        onClick = onShareTrack,
+                        modifier = Modifier.holdActionHint { "Share song link or download & share audio file" }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = "Share Song",
+                            tint = c.accentBlue,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    IconButton(
                         onClick = {
                             view.performHaptic(if (!isFavorite) HapticType.MEDIUM else HapticType.LIGHT)
                             onFavoriteToggle()
@@ -7906,29 +7933,20 @@ private fun QueueDialog(
     }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
+    ExpandableModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = if (c.isDark) Color(0xFF141824) else Color(0xFFFFFFFF),
         contentColor = c.textPrimary,
         tonalElevation = 0.dp,
         scrimColor = Color.Black.copy(alpha = if (c.isDark) 0.68f else 0.48f),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(vertical = 10.dp)
-                    .width(38.dp)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(c.textSecondary.copy(alpha = 0.38f))
-            )
-        }
+        cornerRadius = 28.dp,
+        initialHeightFraction = 0.76f,
+        dragHandleTint = c.textSecondary.copy(alpha = 0.38f)
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.76f)
+                .fillMaxSize()
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 4.dp)
         ) {
@@ -8124,37 +8142,256 @@ private fun SleepTimerDialog(
     }
 }
 
+@Composable
+private fun ShareSongOptionsDialog(
+    song: MusicItem,
+    downloadState: com.example.ymediaplayer.data.online.SongDownloadState?,
+    onDismiss: () -> Unit
+) {
+    val c = LocalAppColors.current
+    val context = LocalContext.current
+    val isOnline = remember(song.uri) {
+        com.example.ymediaplayer.data.OnlineTrackStoreCodec.isOnlineTrackUriString(song.uri.toString())
+    }
+    var isPreparingFile by remember(song.uri) { mutableStateOf(false) }
+    var errorMessage by remember(song.uri) { mutableStateOf<String?>(null) }
+    val readyAudio = remember(song.uri, downloadState?.status) {
+        com.example.ymediaplayer.data.online.OnlineMusicDownloader.resolveShareableAudio(context, song)
+    }
+
+    fun openAndroidShareAudioIntent(result: com.example.ymediaplayer.data.online.ShareableAudioResult) {
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = result.mimeType
+            putExtra(Intent.EXTRA_STREAM, result.uri)
+            putExtra(Intent.EXTRA_SUBJECT, song.title)
+            putExtra(Intent.EXTRA_TEXT, "${song.title} - ${song.artist}")
+            clipData = android.content.ClipData.newRawUri(song.title, result.uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            context.startActivity(Intent.createChooser(sendIntent, "Share Song File"))
+        } catch (_: Exception) {
+            AppToast.show(context, "No app found to share audio file")
+        }
+    }
+
+    fun openAndroidShareNormalIntent() {
+        val cleanUrl = song.path.takeIf {
+            it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
+        }
+        val shareText = buildString {
+            append("${song.title} - ${song.artist}")
+            if (!cleanUrl.isNullOrBlank()) {
+                append("\n")
+                append(cleanUrl)
+            }
+        }
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, song.title)
+            putExtra(Intent.EXTRA_TEXT, shareText)
+        }
+        try {
+            context.startActivity(Intent.createChooser(sendIntent, "Share Song"))
+        } catch (_: Exception) {
+            AppToast.show(context, "No app found to share")
+        }
+    }
+
+    Dialog(onDismissRequest = { if (!isPreparingFile) onDismiss() }) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = c.cardBgElevated,
+            border = BorderStroke(1.dp, c.glassBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(20.dp)) {
+                Text(
+                    text = "Share Song",
+                    color = c.textPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "${song.title} • ${song.artist}",
+                    color = c.textSecondary,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(16.dp))
+
+                // Option 1: Share Normally (Link / Song Info)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(c.cardBg)
+                        .border(1.dp, c.glassBorder, RoundedCornerShape(16.dp))
+                        .clickable(enabled = !isPreparingFile) {
+                            onDismiss()
+                            openAndroidShareNormalIntent()
+                        }
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(c.accentBlue.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Rounded.Share,
+                            contentDescription = null,
+                            tint = c.accentBlue,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Share Song Normally",
+                            color = c.textPrimary,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (isOnline) "Share song name & link as text" else "Share song name & artist as text",
+                            color = c.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                // Option 2: Share Song File (Auto-downloads online tracks first, then shares file)
+                val isDownloadingNow = isPreparingFile ||
+                    downloadState?.status == com.example.ymediaplayer.data.online.SongDownloadStatus.DOWNLOADING
+                val dlPercent = ((downloadState?.progress ?: 0f) * 100f).toInt().coerceIn(0, 99)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(c.accentBlue.copy(alpha = 0.10f))
+                        .border(1.dp, c.accentBlue.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                        .clickable(enabled = !isPreparingFile) {
+                            errorMessage = null
+                            if (readyAudio != null) {
+                                onDismiss()
+                                openAndroidShareAudioIntent(readyAudio)
+                            } else {
+                                isPreparingFile = true
+                                com.example.ymediaplayer.data.online.OnlineMusicDownloader.downloadAndPrepareShareableAudio(
+                                    context = context,
+                                    song = song
+                                ) { res ->
+                                    isPreparingFile = false
+                                    res.fold(
+                                        onSuccess = { fileRes ->
+                                            onDismiss()
+                                            openAndroidShareAudioIntent(fileRes)
+                                        },
+                                        onFailure = { err ->
+                                            errorMessage = err.message ?: "Could not download song file to share"
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(c.accentBlue.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isDownloadingNow) {
+                            CircularProgressIndicator(
+                                progress = { (downloadState?.progress ?: 0.1f).coerceIn(0.08f, 1f) },
+                                modifier = Modifier.size(22.dp),
+                                color = c.accentBlue,
+                                strokeWidth = 2.4.dp
+                            )
+                        } else {
+                            Icon(
+                                if (readyAudio != null) Icons.Rounded.AudioFile else Icons.Rounded.DownloadForOffline,
+                                contentDescription = null,
+                                tint = c.accentBlue,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = when {
+                                isPreparingFile -> "Downloading Song ($dlPercent%)..."
+                                readyAudio != null -> "Share Song File"
+                                else -> "Download & Share Song File"
+                            },
+                            color = c.textPrimary,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = when {
+                                isPreparingFile -> "Preparing audio file to send via WhatsApp, Instagram, etc."
+                                readyAudio != null -> "Send actual audio file via WhatsApp, Instagram & more"
+                                else -> "Downloads track first, then shares audio file to any app"
+                            },
+                            color = c.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+
+                if (!errorMessage.isNullOrBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = errorMessage!!,
+                        color = Color(0xFFFF5252),
+                        fontSize = 12.sp
+                    )
+                }
+
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text(
+                            text = if (isPreparingFile) "Hide" else "Cancel",
+                            color = c.textSecondary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 // ─────────────────────────────────────────────────────────────────
 // SONG INFO DIALOG
 // ─────────────────────────────────────────────────────────────────
 @Composable
-private fun SongInfoDialog(song: MusicItem, onDismiss: () -> Unit) {
-    val context = LocalContext.current
+private fun SongInfoDialog(
+    song: MusicItem,
+    onShare: () -> Unit,
+    onDismiss: () -> Unit
+) {
     RichSongInfoDialog(
         song = song,
-        onShare = {
-            val isRemote = song.path.startsWith("https://", ignoreCase = true) ||
-                song.path.startsWith("http://", ignoreCase = true)
-            val sendIntent = if (isRemote) {
-                Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, song.title)
-                    putExtra(Intent.EXTRA_TEXT, "${song.title} - ${song.artist}\n${song.path}")
-                }
-            } else {
-                Intent(Intent.ACTION_SEND).apply {
-                    type = "audio/*"
-                    putExtra(Intent.EXTRA_STREAM, song.uri)
-                    putExtra(Intent.EXTRA_TEXT, "${song.title} - ${song.artist}")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-            }
-            try {
-                context.startActivity(Intent.createChooser(sendIntent, "Share Song"))
-            } catch (_: Exception) {
-                AppToast.show(context, "No app found to share")
-            }
-        },
+        onShare = onShare,
         onDismiss = onDismiss
     )
 }
@@ -8183,24 +8420,15 @@ private fun SongActionMenuSheet(
 ) {
     val c = LocalAppColors.current
     val optionsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
+    ExpandableModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = optionsSheetState,
         containerColor = if (c.isDark) Color(0xFF141824) else Color(0xFFFFFFFF),
         contentColor = c.textPrimary,
         tonalElevation = 0.dp,
         scrimColor = Color.Black.copy(alpha = if (c.isDark) 0.68f else 0.48f),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(vertical = 10.dp)
-                    .width(36.dp)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(c.textSecondary.copy(alpha = 0.4f))
-            )
-        }
+        cornerRadius = 28.dp,
+        dragHandleTint = c.textSecondary.copy(alpha = 0.4f)
     ) {
         Column(
             modifier = Modifier

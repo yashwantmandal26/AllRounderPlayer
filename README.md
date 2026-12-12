@@ -5,21 +5,21 @@
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0%2B-7F52FF.svg)](https://kotlinlang.org/)
 [![Jetpack Compose](https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4.svg)](https://developer.android.com/jetpack/compose)
 [![Media3 ExoPlayer](https://img.shields.io/badge/Engine-Media3%20%2B%20LibVLC-FF6D00.svg)](https://developer.android.com/media/media3)
-[![Latest Release](https://img.shields.io/badge/Release-v3.4.1-6366F1.svg)](https://github.com/yashwantmandal26/AllRounderPlayer/releases/tag/v3.4.1)
-[![Download APK](https://img.shields.io/badge/Download-APK%20v3.4.1-16A34A.svg)](https://github.com/yashwantmandal26/AllRounderPlayer/releases/download/v3.4.1/app-release.apk)
+[![Latest Release](https://img.shields.io/badge/Release-v3.5-6366F1.svg)](https://github.com/yashwantmandal26/AllRounderPlayer/releases/tag/v3.5)
+[![Download APK](https://img.shields.io/badge/Download-APK%20v3.5-16A34A.svg)](https://github.com/yashwantmandal26/AllRounderPlayer/releases/download/v3.5/app-release.apk)
 
 **AllRounder Media Player** is a fast, ad-free, all-in-one Android entertainment hub built with **100% Jetpack Compose**, **Media3 ExoPlayer**, and a **LibVLC fallback engine**. It unites three complete experiences inside one fluid app — **MYCinema** (movie/series discovery & streaming), **Video** (pro local video player), and **Music** (online streaming from JioSaavn & YouTube Music + offline library) — complete with in-app GitHub self-updates.
 
-> **Quick Download:** Get the latest signed Android APK directly from the [**Website**](https://yashwantmandal26.github.io/AllRounderPlayer/) or [**GitHub Releases (v3.4.1)**](https://github.com/yashwantmandal26/AllRounderPlayer/releases/latest).
+> **Quick Download:** Get the latest signed Android APK directly from the [**Website**](https://yashwantmandal26.github.io/AllRounderPlayer/) or [**GitHub Releases (v3.5)**](https://github.com/yashwantmandal26/AllRounderPlayer/releases/latest).
 
 ---
 
-## ✨ What's New in v3.4.1 (`versionCode 49`)
+## ✨ What's New in v3.5 (`versionCode 50`)
 
-- **Smooth Band-Free Video Ambient Lighting**: Eliminated 8-bit color-contour gradient rings using a single-pass floating-point AGSL shader with 9-tap GPU Gaussian sampling, floating-point multi-pass blur, and per-pixel IGN RGB dithering.
-- **9:16 Portrait & Landscape Ambient Support**: Anchored ambient falloff directly along fitted video edges with mirrored border UV bleed so vertical (`9:16`) letterbox and landscape pillarbox bars glow evenly at full color richness.
-- **Refined Folder Cards & Stacked Page Icons**: Removed the box pill around folder video counts across list and grid views and redesigned folder thumbnails with sculpted tab silhouettes, translucent front pockets, and fanned multi-video "page" previews.
-- **Includes all v3.4 upgrades**: Reliable JioSaavn & YouTube Music search sorting, zero-flash video startup, One UI–style brightness & volume sliders, unlimited Video Recently Added shelf, and smooth Music header collapse.
+- **Borderless Cinema Ambient Lighting (3 Modes — `Bright` Default)**: Replaced black letterbox & pillarbox borders with seamless 2D edge-reflected ambient composition across vertical (`9:16`), horizontal (`16:9` / `21:9`), pinch-zoomed-out, phone, and tablet layouts. Tap the Ambient control to cycle **`Bright` → `Dark` → `Off`** cleanly.
+- **Circular Double-Tap Seek Ripples (`TouchEffectView`)**: Added expanding circular ripple animations anchored to the exact double-tap coordinates and clipped cleanly to left/right seek zones using the active theme accent and soft white highlight.
+- **Landscape Top Controls & Taller Gesture Sliders**: Moved landscape top controls flush near the top edge for wider center viewing room and expanded vertical Brightness & Volume sliders across phones and tablets with the Auto-Brightness toggle positioned alongside the bar.
+- **Reliability & Performance Upgrades**: Smoother online music downloading and queue handling, clean expandable sheet motion, boot brightness reset to system, and folder/video thumbnail polish.
 
 ---
 

@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.core.content.FileProvider
 import com.example.ymediaplayer.data.MusicItem
 import com.example.ymediaplayer.data.MusicRepository
 import kotlinx.coroutines.CancellationException
@@ -63,6 +64,12 @@ data class DownloadedSongMeta(
 internal data class AudioDownloadFormat(
     val extension: String,
     val mimeType: String
+)
+
+data class ShareableAudioResult(
+    val uri: Uri,
+    val mimeType: String,
+    val fileName: String
 )
 
 /**
@@ -195,6 +202,162 @@ object OnlineMusicDownloader {
         return getCandidateOfflineMusicDirs(context).any { dir ->
             dir.exists() && supportedOfflineExtensions.any { ext ->
                 File(dir, "$base.$ext").let { it.exists() && it.length() > 0L }
+            }
+        }
+    }
+
+    private fun mimeTypeForFileName(name: String): String {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return when (ext) {
+            "mp3" -> "audio/mpeg"
+            "m4a", "mp4" -> "audio/mp4"
+            "aac" -> "audio/aac"
+            "ogg", "opus" -> "audio/ogg"
+            "weba", "webm" -> "audio/webm"
+            "flac" -> "audio/flac"
+            "wav" -> "audio/wav"
+            else -> "audio/*"
+        }
+    }
+
+    private fun shareUriForLocalFile(context: Context, file: File): Uri? {
+        if (!file.exists() || file.length() <= 0L) return null
+        val authority = "${context.packageName}.fileprovider"
+        runCatching { return FileProvider.getUriForFile(context, authority, file) }
+        // Fallback: copy to cacheDir/share_audio which is guaranteed inside <cache-path>
+        return runCatching {
+            val shareDir = File(context.cacheDir, "share_audio").apply { mkdirs() }
+            val cachedCopy = File(shareDir, file.name)
+            FileInputStream(file).use { input ->
+                FileOutputStream(cachedCopy).use { output ->
+                    input.copyTo(output)
+                    output.flush()
+                }
+            }
+            FileProvider.getUriForFile(context, authority, cachedCopy)
+        }.getOrNull()
+    }
+
+    fun resolveShareableAudio(context: Context, song: MusicItem): ShareableAudioResult? {
+        val appContext = context.applicationContext
+        val isOnline = com.example.ymediaplayer.data.OnlineTrackStoreCodec.isOnlineTrackUriString(song.uri.toString())
+
+        if (!isOnline) {
+            if (song.path.isNotBlank()) {
+                val localFile = File(song.path)
+                if (localFile.exists() && localFile.length() > 0L) {
+                    val shareUri = shareUriForLocalFile(appContext, localFile)
+                    if (shareUri != null) {
+                        return ShareableAudioResult(shareUri, mimeTypeForFileName(localFile.name), localFile.name)
+                    }
+                }
+            }
+            if (song.uri.scheme == "content") {
+                val readable = runCatching {
+                    appContext.contentResolver.openAssetFileDescriptor(song.uri, "r")?.use { true } == true
+                }.getOrDefault(false)
+                if (readable) {
+                    val mime = appContext.contentResolver.getType(song.uri) ?: mimeTypeForFileName(song.path)
+                    return ShareableAudioResult(song.uri, mime, "${sanitizeFileBaseName(song.title, song.artist)}.mp3")
+                }
+            }
+            return null
+        }
+
+        ensureMetadataLoaded(appContext)
+        val recorded = metadataBySourceUriCache?.get(song.uri.toString())
+        if (recorded != null) {
+            if (recorded.filePath.isNotBlank()) {
+                val f = File(recorded.filePath)
+                val shareUri = shareUriForLocalFile(appContext, f)
+                if (shareUri != null) {
+                    return ShareableAudioResult(shareUri, mimeTypeForFileName(f.name), f.name)
+                }
+            }
+            if (recorded.contentUri.isNotBlank()) {
+                val parsed = Uri.parse(recorded.contentUri)
+                if (parsed.scheme == "content") {
+                    val readable = runCatching {
+                        appContext.contentResolver.openAssetFileDescriptor(parsed, "r")?.use { true } == true
+                    }.getOrDefault(false)
+                    if (readable) {
+                        val name = recorded.fileName.ifBlank { "${sanitizeFileBaseName(song.title, song.artist)}.m4a" }
+                        return ShareableAudioResult(parsed, mimeTypeForFileName(name), name)
+                    }
+                } else if (parsed.scheme == "file" && !parsed.path.isNullOrBlank()) {
+                    val f = File(parsed.path!!)
+                    val shareUri = shareUriForLocalFile(appContext, f)
+                    if (shareUri != null) {
+                        return ShareableAudioResult(shareUri, mimeTypeForFileName(f.name), f.name)
+                    }
+                }
+            }
+        }
+
+        val base = sanitizeFileBaseName(song.title, song.artist)
+        for (dir in getCandidateOfflineMusicDirs(appContext)) {
+            if (!dir.exists()) continue
+            for (ext in supportedOfflineExtensions) {
+                val candidate = File(dir, "$base.$ext")
+                val shareUri = shareUriForLocalFile(appContext, candidate)
+                if (shareUri != null) {
+                    return ShareableAudioResult(shareUri, mimeTypeForFileName(candidate.name), candidate.name)
+                }
+            }
+        }
+        return null
+    }
+
+    fun downloadAndPrepareShareableAudio(
+        context: Context,
+        song: MusicItem,
+        onResult: (Result<ShareableAudioResult>) -> Unit
+    ) {
+        val appContext = context.applicationContext
+        resolveShareableAudio(appContext, song)?.let { ready ->
+            onResult(Result.success(ready))
+            return
+        }
+        if (!com.example.ymediaplayer.data.OnlineTrackStoreCodec.isOnlineTrackUriString(song.uri.toString())) {
+            onResult(Result.failure(IOException("Audio file is unavailable on device")))
+            return
+        }
+        val uriKey = song.uri.toString()
+        if (_downloads.value[uriKey]?.status == SongDownloadStatus.DOWNLOADING) {
+            scope.launch {
+                _downloads.collect { map ->
+                    val st = map[uriKey]
+                    when (st?.status) {
+                        SongDownloadStatus.COMPLETED -> {
+                            val resolved = resolveShareableAudio(appContext, song)
+                            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                                if (resolved != null) onResult(Result.success(resolved))
+                                else onResult(Result.failure(IOException("Downloaded file could not be accessed for sharing")))
+                            }
+                            throw CancellationException("share_ready")
+                        }
+                        SongDownloadStatus.FAILED -> {
+                            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                                onResult(Result.failure(IOException(st.errorMessage ?: "Download failed")))
+                            }
+                            throw CancellationException("share_failed")
+                        }
+                        else -> Unit
+                    }
+                }
+            }
+            return
+        }
+        enqueueDownload(appContext, song) { success, message ->
+            if (!success) {
+                onResult(Result.failure(IOException(message)))
+                return@enqueueDownload
+            }
+            val resolved = resolveShareableAudio(appContext, song)
+            if (resolved != null) {
+                onResult(Result.success(resolved))
+            } else {
+                onResult(Result.failure(IOException("Downloaded file could not be accessed for sharing")))
             }
         }
     }

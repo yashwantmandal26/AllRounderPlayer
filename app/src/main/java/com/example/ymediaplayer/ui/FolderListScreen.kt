@@ -244,7 +244,8 @@ internal fun computeHomeVideoShelves(
         val excludeSec = appPreferences.getExcludeShortClipsSeconds()
         val hidden = appPreferences.getHiddenHomeVideos(VideoHomeSection.RECENTLY_ADDED)
         allUniqueVideos.filter { video ->
-            video.uri.toString() !in hidden && (excludeSec == 0 || video.duration >= excludeSec * 1000L)
+            video.uri.toString() !in hidden &&
+                (video.isDownloading || excludeSec == 0 || video.duration >= excludeSec * 1000L)
         }.sortedWith(
             compareByDescending<VideoItem> { it.dateAdded }.thenByDescending { it.id }
         )
@@ -481,12 +482,21 @@ fun FolderListScreen(
         }
     }
 
-    // Live auto-refresh: watch MediaStore for file changes
+    // Live auto-refresh: watch MediaStore + Download/Movies directories for instant download & file changes
     DisposableEffect(Unit) {
-        val observer = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
-            override fun onChange(selfChange: Boolean) {
+        var lastObserverRefreshMs = 0L
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        val triggerDebouncedRefresh = {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastObserverRefreshMs >= 350L) {
+                lastObserverRefreshMs = now
                 VideoRepository.invalidateCache()
                 refreshTrigger++
+            }
+        }
+        val observer = object : android.database.ContentObserver(mainHandler) {
+            override fun onChange(selfChange: Boolean) {
+                triggerDebouncedRefresh()
             }
         }
         context.contentResolver.registerContentObserver(
@@ -494,12 +504,33 @@ fun FolderListScreen(
             true,
             observer
         )
+        runCatching {
+            context.contentResolver.registerContentObserver(
+                android.provider.MediaStore.Files.getContentUri("external"),
+                true,
+                observer
+            )
+        }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            runCatching {
+                context.contentResolver.registerContentObserver(
+                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    true,
+                    observer
+                )
+            }
+        }
+        val downloadWatcher = com.example.ymediaplayer.data.DownloadDirectoryWatcher {
+            VideoRepository.invalidateCache()
+            refreshTrigger++
+        }.apply { start() }
         onDispose {
             context.contentResolver.unregisterContentObserver(observer)
+            downloadWatcher.stop()
         }
     }
 
-    // Refresh automatically on resume only if MediaStore or cache actually changed
+    // Refresh automatically on resume when MediaStore, cache, or Download directories changed
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         var pausedOnce = false
@@ -507,7 +538,10 @@ fun FolderListScreen(
             if (event == Lifecycle.Event.ON_PAUSE) {
                 pausedOnce = true
             } else if (event == Lifecycle.Event.ON_RESUME && pausedOnce) {
-                if (VideoRepository.getMemoryCachedFolders() == null || VideoRepository.hasMediaStoreChanged(context)) {
+                if (VideoRepository.getMemoryCachedFolders() == null ||
+                    VideoRepository.hasMediaStoreChanged(context) ||
+                    com.example.ymediaplayer.data.ActiveDownloadScanner.hasDownloadDirsChanged()
+                ) {
                     VideoRepository.invalidateCache()
                     refreshTrigger++
                 }
@@ -1837,6 +1871,31 @@ fun FolderListScreen(
                                         Text("RECENTLY ADDED", color = c.textSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
                                     }
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R &&
+                                            !android.os.Environment.isExternalStorageManager()
+                                        ) {
+                                            Text(
+                                                "Live DL Access",
+                                                color = c.accentGreen,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(c.accentGreen.copy(alpha = 0.14f))
+                                                    .clickable {
+                                                        val intent = android.content.Intent(
+                                                            android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                                            android.net.Uri.parse("package:${context.packageName}")
+                                                        )
+                                                        runCatching { context.startActivity(intent) }.onFailure {
+                                                            runCatching {
+                                                                context.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                                                            }
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
                                         Text("${recentlyAddedVideos.size}", fontSize = 11.5.sp, color = c.textSecondary, fontWeight = FontWeight.Medium)
                                         Text(
                                             "See all",
@@ -2232,11 +2291,11 @@ fun FolderListScreen(
 
         // Video Context Bottom Sheet
         videoActionTarget?.let { video ->
-            ModalBottomSheet(
+            ExpandableModalBottomSheet(
                 onDismissRequest = { videoActionTarget = null },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                 containerColor = c.cardBgElevated,
-                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+                cornerRadius = 28.dp
             ) {
                 Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 32.dp)) {
                     // Header
@@ -2297,11 +2356,11 @@ fun FolderListScreen(
         // Folder Context Bottom Sheet
         folderActionTarget?.let { folder ->
             val isPinned = appPreferences.isFolderPinned(folder.id)
-            ModalBottomSheet(
+            ExpandableModalBottomSheet(
                 onDismissRequest = { folderActionTarget = null },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                 containerColor = c.cardBgElevated,
-                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+                cornerRadius = 28.dp
             ) {
                 Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 32.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 8.dp)) {
@@ -2428,12 +2487,12 @@ fun FolderListScreen(
                 videoInfoData = fileManager.getVideoInfo(video.uri)
             }
             videoInfoData?.let { info ->
-                ModalBottomSheet(
+                ExpandableModalBottomSheet(
                     onDismissRequest = { videoInfoTarget = null; videoInfoData = null },
                     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                     modifier = Modifier.premiumGlass(),
-                containerColor = Color.Transparent,
-                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+                    containerColor = Color.Transparent,
+                    cornerRadius = 28.dp
                 ) {
                     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 32.dp)) {
                         Row(
@@ -3072,6 +3131,26 @@ private fun RecentlyAddedVideoCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+        // Live Downloading Badge (bottom left) when file is actively downloading
+        if (video.isDownloading) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 6.dp, bottom = if (progress > 0 && video.duration > 0) 9.dp else 6.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xFF065F46).copy(alpha = 0.88f))
+                    .border(0.6.dp, Color(0xFF34D399).copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = if (video.size > 0L) "DL · ${formatSize(video.size)}" else "DL",
+                    color = Color(0xFFA7F3D0),
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
         }
         // Bottom right duration badge with frosted blur background (swapped with top)
         if (video.duration > 0L) {

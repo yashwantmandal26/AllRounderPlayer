@@ -248,4 +248,71 @@ class VideoZoomMathTest {
         mode = mode.nextEqualizerMode()
         assertEquals(VideoSoundMode.NORMAL, mode)
     }
+
+    @Test
+    fun videoAmbientModeCyclesBrightDarkOffWithBrightDefault() {
+        var mode = VideoAmbientMode.fromPref(null)
+        assertEquals(VideoAmbientMode.BRIGHT, mode)
+        mode = mode.next()
+        assertEquals(VideoAmbientMode.DARK, mode)
+        mode = mode.next()
+        assertEquals(VideoAmbientMode.OFF, mode)
+        mode = mode.next()
+        assertEquals(VideoAmbientMode.BRIGHT, mode)
+    }
+
+    @Test
+    fun renderedVideoRectDetectsBarsForVerticalHorizontalZoomAndTabletLayouts() {
+        // 16:9 horizontal video on 20:9 Galaxy S24 landscape -> left & right bars
+        val s24Landscape = VideoAmbientMath.computeRenderedVideoRect(
+            screenW = 2400f,
+            screenH = 1080f,
+            videoAspect = 16f / 9f
+        )
+        assertTrue(s24Landscape.hasLeftBar)
+        assertTrue(s24Landscape.hasRightBar)
+        assertFalse(s24Landscape.hasTopBar)
+        assertFalse(s24Landscape.hasBottomBar)
+
+        // 9:16 vertical video on 20:9 portrait -> top & bottom bars
+        val verticalPortrait = VideoAmbientMath.computeRenderedVideoRect(
+            screenW = 1080f,
+            screenH = 2400f,
+            videoAspect = 9f / 16f
+        )
+        assertTrue(verticalPortrait.hasTopBar)
+        assertTrue(verticalPortrait.hasBottomBar)
+        assertFalse(verticalPortrait.hasLeftBar)
+        assertFalse(verticalPortrait.hasRightBar)
+
+        // 9:16 vertical video on tablet landscape (2560x1600) -> left & right bars
+        val verticalTablet = VideoAmbientMath.computeRenderedVideoRect(
+            screenW = 2560f,
+            screenH = 1600f,
+            videoAspect = 9f / 16f
+        )
+        assertTrue(verticalTablet.hasLeftBar)
+        assertTrue(verticalTablet.hasRightBar)
+
+        // Pinch-zoomed out (< 1.0x) on exact 16:9 screen -> bars on all 4 sides
+        val zoomedOut = VideoAmbientMath.computeRenderedVideoRect(
+            screenW = 1920f,
+            screenH = 1080f,
+            videoAspect = 16f / 9f,
+            zoomScale = 0.7f
+        )
+        assertTrue(zoomedOut.hasTopBar)
+        assertTrue(zoomedOut.hasBottomBar)
+        assertTrue(zoomedOut.hasLeftBar)
+        assertTrue(zoomedOut.hasRightBar)
+
+        // Crop / Zoom (RESIZE_MODE_ZOOM = 4) at 1.0x covers screen -> no bars
+        val cropped = VideoAmbientMath.computeRenderedVideoRect(
+            screenW = 2400f,
+            screenH = 1080f,
+            videoAspect = 16f / 9f,
+            resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        )
+        assertFalse(cropped.hasAnyBars)
+    }
 }
