@@ -45,8 +45,8 @@ class VideoZoomMathTest {
     }
 
     @Test
-    fun releaseNearFitSnapsToFitAndZoomOutStaysCentered() {
-        val nearFitLow = VideoZoomMath.ZoomState(scale = 0.98f, panX = 40f, panY = -20f)
+    fun releaseNearFitSnapsTo1xAndNeverZoomsBelow1xOrAbove5x() {
+        val nearFitLow = VideoZoomMath.ZoomState(scale = 0.72f, panX = 40f, panY = -20f)
         val settledLow = VideoZoomMath.settleAfterRelease(nearFitLow, 1080f, 1920f)
         assertEquals(1.0f, settledLow.scale, 0.001f)
         assertEquals(0f, settledLow.panX, 0.001f)
@@ -58,17 +58,33 @@ class VideoZoomMathTest {
         assertEquals(0f, settledHigh.panX, 0.001f)
         assertEquals(0f, settledHigh.panY, 0.001f)
 
-        val zoomedOut = VideoZoomMath.ZoomState(scale = 0.72f, panX = 30f, panY = -15f)
-        val settledOut = VideoZoomMath.settleAfterRelease(zoomedOut, 1080f, 1920f)
-        assertEquals(0.72f, settledOut.scale, 0.001f)
-        assertEquals(0f, settledOut.panX, 0.001f)
-        assertEquals(0f, settledOut.panY, 0.001f)
+        // Pinching inward at 1.0x stays clamped at 1.0x (100%), never shrinking to 0.5x
+        val pinchedIn = VideoZoomMath.applyPinchStep(
+            current = VideoZoomMath.ZoomState(scale = 1.0f),
+            zoomFactor = 0.5f,
+            previousCentroidX = 540f,
+            previousCentroidY = 960f,
+            currentCentroidX = 540f,
+            currentCentroidY = 960f,
+            viewportWidth = 1080f,
+            viewportHeight = 1920f
+        )
+        assertEquals(1.0f, pinchedIn.scale, 0.001f)
+        assertEquals(0f, pinchedIn.panX, 0.001f)
+        assertEquals(0f, pinchedIn.panY, 0.001f)
 
-        val belowMin = VideoZoomMath.ZoomState(scale = 0.45f, panX = 10f, panY = 10f)
-        val settledMin = VideoZoomMath.settleAfterRelease(belowMin, 1080f, 1920f)
-        assertEquals(VideoZoomMath.MIN_ZOOM_SCALE, settledMin.scale, 0.001f)
-        assertEquals(0f, settledMin.panX, 0.001f)
-        assertEquals(0f, settledMin.panY, 0.001f)
+        // Pinching outward allows up to 5.0x (500%) cleanly
+        val pinchedOut = VideoZoomMath.applyPinchStep(
+            current = VideoZoomMath.ZoomState(scale = 3.0f),
+            zoomFactor = 2.5f,
+            previousCentroidX = 540f,
+            previousCentroidY = 960f,
+            currentCentroidX = 540f,
+            currentCentroidY = 960f,
+            viewportWidth = 1080f,
+            viewportHeight = 1920f
+        )
+        assertEquals(5.0f, pinchedOut.scale, 0.001f)
     }
 
     @Test

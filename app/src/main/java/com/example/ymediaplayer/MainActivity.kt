@@ -483,7 +483,7 @@ fun MainApp(
         if (!target.isNullOrEmpty()) {
             com.example.ymediaplayer.service.MusicService.pauseMusic()
             com.example.ymediaplayer.ui.VideoPlayerActivity.finishPipIfActive()
-            com.example.ymediaplayer.player.VideoPlaybackManager.releasePlayer()
+            com.example.ymediaplayer.player.VideoPlaybackManager.releasePlayer(clearQueue = false)
             com.example.ymediaplayer.data.VideoRepository.getCachedVideoDimensions(target)?.let { (w, h) ->
                 VideoPlaybackManager.setInitialDimensions(w, h)
             }
@@ -560,7 +560,7 @@ fun MainApp(
                             onVideoClick = { uri -> 
                                 com.example.ymediaplayer.service.MusicService.pauseMusic()
                                 com.example.ymediaplayer.ui.VideoPlayerActivity.finishPipIfActive()
-                                com.example.ymediaplayer.player.VideoPlaybackManager.releasePlayer()
+                                com.example.ymediaplayer.player.VideoPlaybackManager.releasePlayer(clearQueue = false)
                                 com.example.ymediaplayer.data.VideoRepository.getCachedVideoDimensions(uri)?.let { (w, h) ->
                                     VideoPlaybackManager.setInitialDimensions(w, h)
                                 }
@@ -603,7 +603,7 @@ fun MainApp(
                         onVideoClick = { uri ->
                             com.example.ymediaplayer.service.MusicService.pauseMusic()
                             com.example.ymediaplayer.ui.VideoPlayerActivity.finishPipIfActive()
-                            com.example.ymediaplayer.player.VideoPlaybackManager.releasePlayer()
+                            com.example.ymediaplayer.player.VideoPlaybackManager.releasePlayer(clearQueue = false)
                             com.example.ymediaplayer.data.VideoRepository.getCachedVideoDimensions(uri)?.let { (w, h) ->
                                 VideoPlaybackManager.setInitialDimensions(w, h)
                             }

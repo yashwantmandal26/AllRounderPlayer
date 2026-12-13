@@ -16,6 +16,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer as VlcMediaPlayer
+import org.videolan.libvlc.interfaces.IMedia
 import org.videolan.libvlc.util.VLCVideoLayout
 import java.io.File
 
@@ -89,8 +90,9 @@ class VlcVideoFallbackController {
         currentResizeMode = resizeMode
         softwareRetryUsed = forceSoftware
         hasEnded.value = false
-        statusNote.value = if (forceSoftware) "Software recovery active" else "Compatibility engine: recovering stream"
+        statusNote.value = null
         isActive.value = true
+        Log.d("VlcFallback", if (forceSoftware) "Software recovery active" else "Compatibility engine: recovering stream")
 
         launchVlcPlayback(
             context = context.applicationContext,
@@ -174,9 +176,7 @@ class VlcVideoFallbackController {
                             isPlaying.value = true
                             hasEnded.value = false
                             VideoPlaybackManager.isPlaying.value = true
-                            statusNote.value = if (softwareRetryUsed) {
-                                "Software recovery active"
-                            } else null
+                            statusNote.value = null
                             val len = mp.length
                             if (len > 0L) {
                                 durationMs.longValue = len
@@ -225,7 +225,8 @@ class VlcVideoFallbackController {
                             if (!softwareRetryUsed) {
                                 softwareRetryUsed = true
                                 val resumeAt = positionMs.longValue.coerceAtLeast(startPositionMs)
-                                statusNote.value = "Hardware decoder failed; retrying software recovery"
+                                Log.d("VlcFallback", "Hardware decoder failed; retrying software recovery")
+                                statusNote.value = null
                                 launchVlcPlayback(
                                     context = context,
                                     uriString = uriString,
@@ -255,8 +256,12 @@ class VlcVideoFallbackController {
 
     private fun refreshVideoDimensions(mp: VlcMediaPlayer) {
         val track = runCatching { mp.currentVideoTrack }.getOrNull() ?: return
-        val w = track.width
-        val h = track.height
+        val rotated = track.orientation == IMedia.VideoTrack.Orientation.LeftTop ||
+            track.orientation == IMedia.VideoTrack.Orientation.LeftBottom ||
+            track.orientation == IMedia.VideoTrack.Orientation.RightTop ||
+            track.orientation == IMedia.VideoTrack.Orientation.RightBottom
+        val w = if (rotated) track.height else track.width
+        val h = if (rotated) track.width else track.height
         if (w > 0 && h > 0) {
             videoWidth.intValue = w
             videoHeight.intValue = h

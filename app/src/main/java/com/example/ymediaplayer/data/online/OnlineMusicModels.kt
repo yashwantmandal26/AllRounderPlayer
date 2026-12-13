@@ -18,6 +18,7 @@ enum class OnlineCountry(
 ) {
     INDIA("IN", "India", "🇮🇳"),
     GLOBAL("ZZ", "Global", "🌐"),
+    IRAN("IR", "Iran", "🇮🇷"),
     INDONESIA("ID", "Indonesia", "🇮🇩"),
     USA("US", "USA", "🇺🇸"),
     UK("GB", "UK", "🇬🇧"),

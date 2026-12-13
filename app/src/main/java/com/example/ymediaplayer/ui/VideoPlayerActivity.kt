@@ -83,6 +83,15 @@ class VideoPlayerActivity : ComponentActivity() {
 
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+        }
         DisplayRefreshRateHelper.applyWindowRefreshRate(this)
 
         val initialLp = window.attributes
@@ -321,9 +330,10 @@ class VideoPlayerActivity : ComponentActivity() {
             }
         }
 
+        val isReplacementLaunch = activeInstance?.get() != null
         if (isFinishing && !com.example.ymediaplayer.player.VideoPlaybackManager.isMiniPlayerActive.value) {
             com.example.ymediaplayer.service.VideoPlaybackService.stopService(this)
-            com.example.ymediaplayer.player.VideoPlaybackManager.releasePlayer()
+            com.example.ymediaplayer.player.VideoPlaybackManager.releasePlayer(clearQueue = !isReplacementLaunch)
         }
     }
 
@@ -332,14 +342,15 @@ class VideoPlayerActivity : ComponentActivity() {
         if (activeInstance?.get() == this) {
             activeInstance = null
         }
+        val hasNewerActivePlayer = activeInstance?.get() != null
         onUserLeaveHintListener = null
         if (!isChangingConfigurations) {
             if (isStreaming && !streamTorrentHash.isNullOrBlank()) {
                 com.example.ymediaplayer.mycinema.service.TorrentEngine.cleanupStream(this, streamTorrentHash!!)
             }
-            if (!com.example.ymediaplayer.player.VideoPlaybackManager.isMiniPlayerActive.value) {
+            if (!hasNewerActivePlayer && !com.example.ymediaplayer.player.VideoPlaybackManager.isMiniPlayerActive.value) {
                 com.example.ymediaplayer.service.VideoPlaybackService.stopService(this)
-                com.example.ymediaplayer.player.VideoPlaybackManager.releasePlayer()
+                com.example.ymediaplayer.player.VideoPlaybackManager.releasePlayer(clearQueue = true)
             }
         }
     }

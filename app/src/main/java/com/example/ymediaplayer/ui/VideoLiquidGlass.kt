@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.view.PixelCopy
 import android.view.SurfaceView
+import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import androidx.compose.foundation.background
@@ -59,6 +60,59 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
+ * Locates the active video rendering view ([TextureView] or [SurfaceView]) backing playback
+ * (ExoPlayer or LibVLC fallback), ignoring auxiliary subtitle surfaces.
+ */
+internal fun findActiveVideoView(
+    playerView: PlayerView?,
+    vlcLayoutView: View?,
+    isVlcActive: Boolean
+): View? {
+    if (!isVlcActive) {
+        return playerView?.videoSurfaceView
+    }
+    val root = vlcLayoutView ?: return null
+    if (root is TextureView || root is SurfaceView) return root
+
+    var bestTexture: TextureView? = null
+    var bestSurface: SurfaceView? = null
+    var fallbackView: View? = null
+
+    val queue = ArrayDeque<View>()
+    queue.add(root)
+    while (queue.isNotEmpty()) {
+        val current = queue.removeFirst()
+        val entryName = if (current.id != View.NO_ID) {
+            runCatching { current.resources.getResourceEntryName(current.id) }.getOrNull().orEmpty()
+        } else ""
+        val isSubtitleSurface = entryName.contains("subtitle", ignoreCase = true)
+
+        if (current is TextureView) {
+            if (!isSubtitleSurface && current.isAvailable && current.width > 0 && current.height > 0) {
+                if (bestTexture == null || current.width * current.height > bestTexture.width * bestTexture.height) {
+                    bestTexture = current
+                }
+            } else if (!isSubtitleSurface && fallbackView == null) {
+                fallbackView = current
+            }
+        } else if (current is SurfaceView) {
+            if (!isSubtitleSurface && current.width > 0 && current.height > 0) {
+                if (bestSurface == null || current.width * current.height > bestSurface.width * bestSurface.height) {
+                    bestSurface = current
+                }
+            } else if (!isSubtitleSurface && fallbackView == null) {
+                fallbackView = current
+            }
+        } else if (current is ViewGroup) {
+            for (i in 0 until current.childCount) {
+                queue.add(current.getChildAt(i))
+            }
+        }
+    }
+    return bestTexture ?: bestSurface ?: fallbackView
+}
+
+/**
  * Locates the active [SurfaceView] backing video playback (for HDR ExoPlayer or LibVLC fallback)
  * so Liquid Glass can sample frames via throttled [PixelCopy] when overlays are visible.
  */
@@ -66,25 +120,7 @@ internal fun findActiveVideoSurfaceView(
     playerView: PlayerView?,
     vlcLayoutView: View?,
     isVlcActive: Boolean
-): SurfaceView? {
-    if (!isVlcActive) {
-        return playerView?.videoSurfaceView as? SurfaceView
-    }
-    val root = vlcLayoutView ?: return null
-    if (root is SurfaceView) return root
-    val queue = ArrayDeque<View>()
-    queue.add(root)
-    while (queue.isNotEmpty()) {
-        val current = queue.removeFirst()
-        if (current is SurfaceView) return current
-        if (current is ViewGroup) {
-            for (i in 0 until current.childCount) {
-                queue.add(current.getChildAt(i))
-            }
-        }
-    }
-    return null
-}
+): SurfaceView? = findActiveVideoView(playerView, vlcLayoutView, isVlcActive) as? SurfaceView
 
 /**
  * Throttled [PixelCopy] frame sampler for hardware [SurfaceView] pipelines (10-bit HDR, VLC fallback,
@@ -134,11 +170,13 @@ internal fun rememberSurfaceBackdropSnapshot(
 
         try {
             while (isActive) {
-                val sv = findActiveVideoSurfaceView(playerView, vlcLayoutView, isVlcActive)
-                if (sv != null && sv.width > 0 && sv.height > 0 && sv.holder.surface.isValid) {
+                val activeView = findActiveVideoView(playerView, vlcLayoutView, isVlcActive)
+                val isReadyTexture = activeView is TextureView && activeView.isAvailable && activeView.width > 0 && activeView.height > 0
+                val isReadySurface = activeView is SurfaceView && activeView.width > 0 && activeView.height > 0 && activeView.holder.surface.isValid
+                if (activeView != null && (isReadyTexture || isReadySurface)) {
                     val maxDim = 240
-                    val w = sv.width
-                    val h = sv.height
+                    val w = activeView.width
+                    val h = activeView.height
                     val (sampleW, sampleH) = if (w >= h) {
                         maxDim to max(24, (maxDim * (h.toFloat() / w)).roundToInt())
                     } else {
@@ -158,7 +196,11 @@ internal fun rememberSurfaceBackdropSnapshot(
                     val targetBmp = if (useSlotA) bitmapA else bitmapB
                     val targetImg = if (useSlotA) imageA else imageB
                     if (targetBmp != null && targetImg != null) {
-                        val ok = requestSurfacePixelCopy(sv, targetBmp, copyHandler)
+                        val ok = when (activeView) {
+                            is TextureView -> runCatching { activeView.getBitmap(targetBmp); true }.getOrDefault(false)
+                            is SurfaceView -> requestSurfacePixelCopy(activeView, targetBmp, copyHandler)
+                            else -> false
+                        }
                         if (isActive && ok) {
                             snapshot.value = targetImg
                             useSlotA = !useSlotA

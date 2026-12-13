@@ -29,10 +29,13 @@ import java.io.File
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.layout.*
@@ -576,6 +579,10 @@ fun MusicScreen(
 
     var lastLoadedOnlineKey by remember { mutableStateOf<String?>(null) }
     var lastLoadedReloadNonce by remember { mutableIntStateOf(-1) }
+    var isOnlineLoadingMore by remember { mutableStateOf(false) }
+    var onlineCanLoadMore by remember { mutableStateOf(true) }
+    var onlineNextChartOffset by remember { mutableIntStateOf(-1) }
+    var onlineNextExtraPage by remember { mutableIntStateOf(0) }
     LaunchedEffect(
         isTabSelected,
         musicMode,
@@ -663,20 +670,31 @@ fun MusicScreen(
         } else {
             lastDebouncedSearchQuery = ""
             onlineCollections = emptyList()
-            onlineRepository.getDiscoveryTracks(
+            isOnlineLoadingMore = false
+            onlineCanLoadMore = true
+            onlineNextChartOffset = -1
+            onlineNextExtraPage = 0
+            onlineRepository.getDiscoveryPage(
                 source = selectedOnlineSource,
                 vibe = selectedOnlineVibe,
                 language = selectedOnlineLanguage,
                 window = selectedOnlineWindow,
+                pageSize = 25,
                 forceRefresh = isManualReload,
                 country = selectedOnlineCountry
             ).fold(
-                onSuccess = { tracks ->
-                    onlineSongs = tracks
+                onSuccess = { page ->
+                    onlineSongs = page.tracks
+                    onlineNextChartOffset = page.nextChartOffset
+                    onlineNextExtraPage = page.nextExtraPage
+                    onlineCanLoadMore = page.hasMore
                     lastLoadedOnlineKey = requestKey
                     lastLoadedReloadNonce = onlineReloadNonce
                 },
-                onFailure = { error -> onlineError = error.message ?: "Could not load online music" }
+                onFailure = { error ->
+                    onlineCanLoadMore = false
+                    onlineError = error.message ?: "Could not load online music"
+                }
             )
         }
         isOnlineLoading = false
@@ -1278,6 +1296,71 @@ fun MusicScreen(
     val onlineSearchListState = rememberLazyListState()
     val onlineCollectionListState = rememberLazyListState()
 
+    LaunchedEffect(
+        onlineFeedListState,
+        musicMode,
+        searchQuery,
+        selectedOnlineSection,
+        selectedOnlineCollection,
+        onlineSongs.size,
+        isOnlineLoading,
+        onlineCanLoadMore,
+        lastLoadedOnlineKey
+    ) {
+        if (musicMode != "ONLINE" ||
+            searchQuery.isNotBlank() ||
+            selectedOnlineSection != OnlineLibrarySection.DISCOVER ||
+            selectedOnlineCollection != null ||
+            isOnlineLoading ||
+            !onlineCanLoadMore ||
+            onlineSongs.isEmpty()
+        ) {
+            return@LaunchedEffect
+        }
+        val captureKey = lastLoadedOnlineKey ?: return@LaunchedEffect
+        snapshotFlow {
+            val layoutInfo = onlineFeedListState.layoutInfo
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val total = layoutInfo.totalItemsCount
+            total > 0 && lastVisible >= (total - 6).coerceAtLeast(0)
+        }.distinctUntilChanged().collect { nearBottom ->
+            if (nearBottom && !isOnlineLoadingMore && onlineCanLoadMore && captureKey == lastLoadedOnlineKey) {
+                isOnlineLoadingMore = true
+                val res = onlineRepository.loadMoreDiscoveryTracks(
+                    source = selectedOnlineSource,
+                    vibe = selectedOnlineVibe,
+                    language = selectedOnlineLanguage,
+                    window = selectedOnlineWindow,
+                    country = selectedOnlineCountry,
+                    existingTracks = onlineSongs,
+                    nextChartOffset = onlineNextChartOffset,
+                    nextExtraPage = onlineNextExtraPage,
+                    pageSize = 25
+                )
+                if (captureKey == lastLoadedOnlineKey) {
+                    res.fold(
+                        onSuccess = { page ->
+                            if (page.tracks.isNotEmpty()) {
+                                val existingUris = onlineSongs.mapTo(HashSet()) { it.uri }
+                                val freshOnly = page.tracks.filter { existingUris.add(it.uri) }
+                                if (freshOnly.isNotEmpty()) {
+                                    onlineSongs = onlineSongs + freshOnly
+                                }
+                            }
+                            onlineNextChartOffset = page.nextChartOffset
+                            onlineNextExtraPage = page.nextExtraPage
+                            onlineCanLoadMore = page.hasMore && (page.tracks.isNotEmpty() || page.nextChartOffset >= 0)
+                        },
+                        onFailure = {
+                            onlineCanLoadMore = false
+                        }
+                    )
+                }
+                isOnlineLoadingMore = false
+            }
+        }
+    }
+
     val activeMusicListState = when {
         musicMode == "ONLINE" -> when {
             selectedOnlineCollection != null -> onlineCollectionListState
@@ -1301,12 +1384,30 @@ fun MusicScreen(
     }
 
     var headerHeightPx by remember { mutableFloatStateOf(0f) }
-    val headerOffsetAnim = remember { Animatable(0f) }
+    var headerOffsetPx by remember { mutableFloatStateOf(0f) }
     val headerScope = rememberCoroutineScope()
+    var headerResetJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val canCollapseHeader = !isSearching && searchQuery.isBlank()
+    fun animateHeaderToTop() {
+        headerResetJob?.cancel()
+        val start = headerOffsetPx.coerceIn(-headerHeightPx.coerceAtLeast(0f), 0f)
+        if (start == 0f) {
+            headerOffsetPx = 0f
+            return
+        }
+        headerResetJob = headerScope.launch {
+            animate(
+                initialValue = start,
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+            ) { value, _ ->
+                headerOffsetPx = value
+            }
+        }
+    }
     LaunchedEffect(canCollapseHeader) {
-        if (!canCollapseHeader && headerOffsetAnim.value != 0f) {
-            headerOffsetAnim.animateTo(0f, tween(durationMillis = 260, easing = FastOutSlowInEasing))
+        if (!canCollapseHeader && headerOffsetPx != 0f) {
+            animateHeaderToTop()
         }
     }
     LaunchedEffect(
@@ -1319,19 +1420,8 @@ fun MusicScreen(
         selectedOnlineSearchTab,
         isSearching
     ) {
-        if (headerOffsetAnim.value != 0f) {
-            headerOffsetAnim.animateTo(0f, tween(durationMillis = 260, easing = FastOutSlowInEasing))
-        }
-    }
-    LaunchedEffect(activeMusicListState) {
-        snapshotFlow {
-            !activeMusicListState.isScrollInProgress &&
-                activeMusicListState.firstVisibleItemIndex == 0 &&
-                activeMusicListState.firstVisibleItemScrollOffset == 0
-        }.distinctUntilChanged().collect { atTopAndIdle ->
-            if (atTopAndIdle && headerOffsetAnim.value < -0.5f) {
-                headerOffsetAnim.animateTo(0f, tween(durationMillis = 280, easing = FastOutSlowInEasing))
-            }
+        if (headerOffsetPx != 0f) {
+            animateHeaderToTop()
         }
     }
     val musicHeaderNestedScroll = remember {
@@ -1339,12 +1429,13 @@ fun MusicScreen(
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (!canCollapseHeader || headerHeightPx <= 1f) return Offset.Zero
                 val dy = available.y
-                if (dy < 0f && headerOffsetAnim.value > -headerHeightPx) {
-                    val prev = headerOffsetAnim.value
-                    val next = (prev + dy).coerceIn(-headerHeightPx, 0f)
-                    val consumed = next - prev
+                val clampedPrev = headerOffsetPx.coerceIn(-headerHeightPx, 0f)
+                if (dy < 0f && clampedPrev > -headerHeightPx) {
+                    headerResetJob?.cancel()
+                    val next = (clampedPrev + dy).coerceIn(-headerHeightPx, 0f)
+                    val consumed = next - clampedPrev
                     if (consumed != 0f) {
-                        headerScope.launch { headerOffsetAnim.snapTo(next) }
+                        headerOffsetPx = next
                         return Offset(0f, consumed)
                     }
                 }
@@ -1358,29 +1449,17 @@ fun MusicScreen(
             ): Offset {
                 if (!canCollapseHeader || headerHeightPx <= 1f) return Offset.Zero
                 val dy = available.y
-                if (dy > 0f && headerOffsetAnim.value < 0f) {
-                    val prev = headerOffsetAnim.value
-                    val next = (prev + dy).coerceIn(-headerHeightPx, 0f)
-                    val used = next - prev
+                val clampedPrev = headerOffsetPx.coerceIn(-headerHeightPx, 0f)
+                if (dy > 0f && clampedPrev < 0f) {
+                    headerResetJob?.cancel()
+                    val next = (clampedPrev + dy).coerceIn(-headerHeightPx, 0f)
+                    val used = next - clampedPrev
                     if (used != 0f) {
-                        headerScope.launch { headerOffsetAnim.snapTo(next) }
+                        headerOffsetPx = next
                         return Offset(0f, used)
                     }
                 }
                 return Offset.Zero
-            }
-
-            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                if (!canCollapseHeader || headerHeightPx <= 1f) return Velocity.Zero
-                val current = headerOffsetAnim.value
-                if (current < 0f && current > -headerHeightPx) {
-                    val target = if (current <= -headerHeightPx * 0.35f) -headerHeightPx else 0f
-                    headerOffsetAnim.animateTo(
-                        targetValue = target,
-                        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
-                    )
-                }
-                return Velocity.Zero
             }
         }
     }
@@ -1615,8 +1694,38 @@ fun MusicScreen(
                 ) {
                     // ─── Top Bar & Navigation ───────────────────────────────────────
                     run {
+                val latestActiveListState by rememberUpdatedState(activeMusicListState)
+                val headerDragState = rememberDraggableState { dy ->
+                    if (!canCollapseHeader || headerHeightPx <= 1f) return@rememberDraggableState
+                    headerResetJob?.cancel()
+                    val listState = latestActiveListState
+                    if (dy < 0f) {
+                        val clampedPrev = headerOffsetPx.coerceIn(-headerHeightPx, 0f)
+                        val next = (clampedPrev + dy).coerceIn(-headerHeightPx, 0f)
+                        val consumedByHeader = next - clampedPrev
+                        if (consumedByHeader != 0f) {
+                            headerOffsetPx = next
+                        }
+                        val leftover = dy - consumedByHeader
+                        if (leftover < -0.1f) {
+                            listState.dispatchRawDelta(-leftover)
+                        }
+                    } else if (dy > 0f) {
+                        val consumedByList = -listState.dispatchRawDelta(-dy)
+                        val leftover = dy - consumedByList
+                        if (leftover > 0.1f) {
+                            val clampedPrev = headerOffsetPx.coerceIn(-headerHeightPx, 0f)
+                            headerOffsetPx = (clampedPrev + leftover).coerceIn(-headerHeightPx, 0f)
+                        }
+                    }
+                }
                 Column(
                     modifier = Modifier
+                        .draggable(
+                            state = headerDragState,
+                            orientation = Orientation.Vertical,
+                            enabled = canCollapseHeader
+                        )
                         .clipToBounds()
                         .layout { measurable, constraints ->
                             val placeable = measurable.measure(constraints)
@@ -1625,7 +1734,7 @@ fun MusicScreen(
                                 headerHeightPx = fullH.toFloat()
                             }
                             val offsetInt = if (canCollapseHeader) {
-                                headerOffsetAnim.value.roundToInt().coerceIn(-fullH, 0)
+                                headerOffsetPx.roundToInt().coerceIn(-fullH, 0)
                             } else {
                                 0
                             }
@@ -2286,6 +2395,34 @@ fun MusicScreen(
                                         openOrPlaySong(song, visibleSongs)
                                     }
                                 )
+                            }
+                            if (isOnlineLoadingMore &&
+                                searchQuery.isBlank() &&
+                                selectedOnlineSection == OnlineLibrarySection.DISCOVER &&
+                                activeCollection == null
+                            ) {
+                                item(key = "online_load_more_footer") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 16.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = c.accentBlue,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(
+                                            text = "Loading more trending tracks...",
+                                            color = c.textSecondary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -4160,7 +4297,7 @@ private fun openMusicInFileExplorer(context: Context, song: MusicItem) {
             if (parentFolder != null && parentFolder.exists()) {
                 val folderUri = androidx.core.content.FileProvider.getUriForFile(
                     context,
-                    "${context.packageName}.fileprovider",
+                    "${context.packageName}.provider",
                     parentFolder
                 )
                 val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -5485,12 +5622,12 @@ fun FullScreenMusicPlayer(
     var pendingDiscSingleTapJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val coroutineScope = rememberCoroutineScope()
 
-    val scratchAudio = remember(song.uri, artworkStyle) {
+    val scratchAudio = remember(song.uri) {
         com.example.ymediaplayer.player.VinylScratchAudio(context.applicationContext, song.uri)
     }
     var scratchWasPlaying by remember { mutableStateOf(false) }
     var scratchGestureGeneration by remember { mutableIntStateOf(0) }
-    LaunchedEffect(scratchAudio, (djScrubPosition ?: currentPosition) / 2000L, isDjScratching) {
+    LaunchedEffect(scratchAudio, artworkStyle, (djScrubPosition ?: currentPosition) / 2000L, isDjScratching) {
         if (artworkStyle.equals("VINYL", ignoreCase = true)) scratchAudio.prepare(djScrubPosition ?: currentPosition)
     }
     DisposableEffect(scratchAudio) {
@@ -5615,7 +5752,7 @@ fun FullScreenMusicPlayer(
         }
     }
 
-    LaunchedEffect(isPlaying, isDjScratching, artworkStyle) {
+    LaunchedEffect(isPlaying, isDjScratching) {
         var lastFrameNs = 0L
         var angularVelocity = if (isPlaying && !isDjScratching) 25f else 0f
         var settledIdleFrames = 0
@@ -5732,12 +5869,31 @@ fun FullScreenMusicPlayer(
         screenHeightDp < 840 -> 284.dp
         else -> 320.dp
     }
-    val alignedVolumePillHeight = when {
+    val targetVolumePillHeight = when {
         isFullLyricsOpen -> fullLyricsPaneHeight
         artworkStyle.uppercase() == "VINYL" -> vinylSize
         artworkStyle.uppercase() == "SPECTRUM" -> spectrumCardSize
         else -> squareCardSize
     }
+    val alignedVolumePillHeight by animateDpAsState(
+        targetValue = targetVolumePillHeight,
+        animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+        label = "volumePillHeight"
+    )
+    val artworkStageHeight = maxOf(
+        vinylSize + 8.dp,
+        squareCardSize + 24.dp,
+        spectrumCardSize + 34.dp
+    )
+    val animatedHaloSize by animateDpAsState(
+        targetValue = when (artworkStyle.uppercase()) {
+            "VINYL" -> vinylSize + 24.dp
+            "SPECTRUM" -> spectrumCardSize + 18.dp
+            else -> squareCardSize + 18.dp
+        },
+        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+        label = "artworkHaloSize"
+    )
 
     val musicBackdropLayer = rememberGraphicsLayer()
     var musicBackdropPos by remember { mutableStateOf(Offset.Zero) }
@@ -6089,6 +6245,7 @@ fun FullScreenMusicPlayer(
         // ─── Customizable Artwork: three player designs with double-tap like ───
         val latestIsFavorite by rememberUpdatedState(isFavorite)
         val latestOnFavoriteToggle by rememberUpdatedState(onFavoriteToggle)
+        val latestArtworkStyle by rememberUpdatedState(artworkStyle)
 
         val onExpandStoryLyrics = remember(song.uri) {
             {
@@ -6173,40 +6330,37 @@ fun FullScreenMusicPlayer(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(artworkStageHeight)
                         .onGloballyPositioned { coords ->
                             val bounds = coords.boundsInRoot()
                             artworkCenterYInRoot = bounds.top + (bounds.height / 2f)
                         }
                         .testTag("music_player_artwork")
-                    .pointerInput(artworkStyle) {
-                        if (artworkStyle.uppercase() != "VINYL") {
+                        .pointerInput(Unit) {
                             detectTapGestures(
                                 onTap = {
-                                    view.performHaptic(HapticType.LIGHT)
-                                    onToggleArtworkStyle()
+                                    if (!latestArtworkStyle.equals("VINYL", ignoreCase = true)) {
+                                        view.performHaptic(HapticType.LIGHT)
+                                        onToggleArtworkStyle()
+                                    }
                                 },
                                 onDoubleTap = {
-                                    if (!latestIsFavorite) {
-                                        latestOnFavoriteToggle()
-                                        view.performHaptic(HapticType.MEDIUM)
-                                    } else {
-                                        AppHeartFeedback.trigger(view)
+                                    if (!latestArtworkStyle.equals("VINYL", ignoreCase = true)) {
+                                        if (!latestIsFavorite) {
+                                            latestOnFavoriteToggle()
+                                            view.performHaptic(HapticType.MEDIUM)
+                                        } else {
+                                            AppHeartFeedback.trigger(view)
+                                        }
                                     }
                                 }
                             )
                         }
-                    }
                 ) {
                     // Calm, soft ambient backdrop behind artwork; reads energy only in graphicsLayer draw phase.
                     Box(
                         modifier = Modifier
-                            .size(
-                                when (artworkStyle.uppercase()) {
-                                    "VINYL" -> vinylSize + 24.dp
-                                    "SPECTRUM" -> spectrumCardSize + 18.dp
-                                    else -> squareCardSize + 18.dp
-                                }
-                            )
+                            .size(animatedHaloSize)
                             .clip(CircleShape)
                             .graphicsLayer {
                                 alpha = if (isPlaying) {
@@ -6227,10 +6381,19 @@ fun FullScreenMusicPlayer(
                             }
                     )
 
-                Crossfade(
+                AnimatedContent(
                     targetState = artworkStyle.uppercase(),
-                    animationSpec = tween(260),
-                    label = "artworkCrossfade"
+                    transitionSpec = {
+                        (fadeIn(tween(340, easing = FastOutSlowInEasing)) +
+                            scaleIn(initialScale = 0.93f, animationSpec = tween(340, easing = FastOutSlowInEasing)))
+                            .togetherWith(
+                                fadeOut(tween(240, easing = FastOutSlowInEasing)) +
+                                    scaleOut(targetScale = 0.94f, animationSpec = tween(240, easing = FastOutSlowInEasing))
+                            )
+                            .using(SizeTransform(clip = false))
+                    },
+                    contentAlignment = Alignment.Center,
+                    label = "artworkThemeTransition"
                 ) { currentTheme ->
                     when (currentTheme) {
                         "VINYL" -> {
@@ -8155,6 +8318,11 @@ private fun ShareSongOptionsDialog(
     }
     var isPreparingFile by remember(song.uri) { mutableStateOf(false) }
     var errorMessage by remember(song.uri) { mutableStateOf<String?>(null) }
+    var isDialogActive by remember(song.uri) { mutableStateOf(true) }
+    DisposableEffect(song.uri) {
+        isDialogActive = true
+        onDispose { isDialogActive = false }
+    }
     val readyAudio = remember(song.uri, downloadState?.status) {
         com.example.ymediaplayer.data.online.OnlineMusicDownloader.resolveShareableAudio(context, song)
     }
@@ -8293,11 +8461,19 @@ private fun ShareSongOptionsDialog(
                                     isPreparingFile = false
                                     res.fold(
                                         onSuccess = { fileRes ->
-                                            onDismiss()
-                                            openAndroidShareAudioIntent(fileRes)
+                                            if (isDialogActive) {
+                                                onDismiss()
+                                                openAndroidShareAudioIntent(fileRes)
+                                            } else {
+                                                AppToast.show(context, "Song downloaded — tap Share anytime")
+                                            }
                                         },
                                         onFailure = { err ->
-                                            errorMessage = err.message ?: "Could not download song file to share"
+                                            if (isDialogActive) {
+                                                errorMessage = err.message ?: "Could not download song file to share"
+                                            } else {
+                                                AppToast.show(context, err.message ?: "Download failed")
+                                            }
                                         }
                                     )
                                 }

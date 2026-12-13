@@ -6,6 +6,10 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -34,6 +38,7 @@ import androidx.compose.ui.window.DialogProperties
 import android.os.Build
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -2185,13 +2190,14 @@ private fun ZoomableGalleryPage(
     isCurrentPage: Boolean,
     onZoomStateChanged: (Boolean) -> Unit
 ) {
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+    val coroutineScope = rememberCoroutineScope()
+    val scaleAnim = remember { Animatable(1f) }
+    val offsetAnim = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
 
     LaunchedEffect(isCurrentPage) {
         if (!isCurrentPage) {
-            scale = 1f
-            offset = Offset.Zero
+            scaleAnim.snapTo(1f)
+            offsetAnim.snapTo(Offset.Zero)
             onZoomStateChanged(false)
         }
     }
@@ -2202,9 +2208,11 @@ private fun ZoomableGalleryPage(
             .pointerInput(Unit) {
                 detectTapGestures(
                     onDoubleTap = { tapOffset ->
-                        val targetScale = if (scale > 1.2f) 1f else 2.5f
-                        scale = targetScale
-                        offset = if (targetScale == 1f) Offset.Zero else {
+                        val isCurrentlyZoomed = scaleAnim.targetValue > 1.15f || scaleAnim.value > 1.15f
+                        val targetScale = if (isCurrentlyZoomed) 1f else 2.5f
+                        val targetOffset = if (targetScale == 1f) {
+                            Offset.Zero
+                        } else {
                             val centerX = size.width / 2f
                             val centerY = size.height / 2f
                             val maxOffX = (size.width * (targetScale - 1f) / 2f).coerceAtLeast(0f)
@@ -2215,50 +2223,79 @@ private fun ZoomableGalleryPage(
                             )
                         }
                         onZoomStateChanged(targetScale > 1.05f)
+                        val zoomSpec = tween<Float>(durationMillis = 220, easing = FastOutSlowInEasing)
+                        val panSpec = tween<Offset>(durationMillis = 220, easing = FastOutSlowInEasing)
+                        coroutineScope.launch {
+                            launch { scaleAnim.animateTo(targetScale, zoomSpec) }
+                            launch { offsetAnim.animateTo(targetOffset, panSpec) }
+                        }
                     }
                 )
             }
             .pointerInput(Unit) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
+                    var panStarted = false
+                    var totalPan = Offset.Zero
+                    val touchSlop = viewConfiguration.touchSlop
                     do {
                         val event = awaitPointerEvent()
                         val pointerCount = event.changes.size
 
                         if (pointerCount > 1) {
+                            panStarted = true
                             // Two fingers: Pinch-to-zoom & pan smoothly
                             val zoomChange = event.calculateZoom()
                             val panChange = event.calculatePan()
-                            val newScale = (scale * zoomChange).coerceIn(1f, 5.0f)
-                            scale = newScale
-                            onZoomStateChanged(newScale > 1.05f)
-
+                            val newScale = (scaleAnim.value * zoomChange).coerceIn(1f, 5.0f)
                             val maxOffsetX = (size.width * (newScale - 1f) / 2f).coerceAtLeast(0f)
                             val maxOffsetY = (size.height * (newScale - 1f) / 2f).coerceAtLeast(0f)
-                            val newOffset = offset + panChange
-                            offset = Offset(
-                                newOffset.x.coerceIn(-maxOffsetX, maxOffsetX),
-                                newOffset.y.coerceIn(-maxOffsetY, maxOffsetY)
-                            )
+                            val newOffset = if (newScale <= 1.02f) {
+                                Offset.Zero
+                            } else {
+                                val candidate = offsetAnim.value + panChange
+                                Offset(
+                                    candidate.x.coerceIn(-maxOffsetX, maxOffsetX),
+                                    candidate.y.coerceIn(-maxOffsetY, maxOffsetY)
+                                )
+                            }
+                            coroutineScope.launch {
+                                scaleAnim.snapTo(newScale)
+                                offsetAnim.snapTo(newOffset)
+                            }
+                            onZoomStateChanged(newScale > 1.05f)
                             event.changes.forEach { it.consume() }
-                        } else if (scale > 1.05f) {
-                            // Single finger while zoomed in: pan around the photo
+                        } else if (scaleAnim.value > 1.05f) {
+                            // Single finger while zoomed in: pan ONLY after exceeding touch slop
+                            // so clean double-taps pass straight through to detectTapGestures to zoom out.
                             val panChange = event.calculatePan()
-                            val maxOffsetX = (size.width * (scale - 1f) / 2f).coerceAtLeast(0f)
-                            val maxOffsetY = (size.height * (scale - 1f) / 2f).coerceAtLeast(0f)
-                            val newOffset = offset + panChange
-                            offset = Offset(
-                                newOffset.x.coerceIn(-maxOffsetX, maxOffsetX),
-                                newOffset.y.coerceIn(-maxOffsetY, maxOffsetY)
-                            )
-                            event.changes.forEach { it.consume() }
+                            if (!panStarted) {
+                                totalPan += panChange
+                                if (totalPan.getDistance() > touchSlop) {
+                                    panStarted = true
+                                }
+                            }
+                            if (panStarted && panChange != Offset.Zero) {
+                                val s = scaleAnim.value
+                                val maxOffsetX = (size.width * (s - 1f) / 2f).coerceAtLeast(0f)
+                                val maxOffsetY = (size.height * (s - 1f) / 2f).coerceAtLeast(0f)
+                                val candidate = offsetAnim.value + panChange
+                                val clamped = Offset(
+                                    candidate.x.coerceIn(-maxOffsetX, maxOffsetX),
+                                    candidate.y.coerceIn(-maxOffsetY, maxOffsetY)
+                                )
+                                coroutineScope.launch { offsetAnim.snapTo(clamped) }
+                                event.changes.forEach { it.consume() }
+                            }
                         }
                         // When scale <= 1.05f and single finger: DO NOT CONSUME. Allow HorizontalPager to swipe smoothly!
                     } while (event.changes.any { it.pressed })
 
-                    if (scale <= 1.05f) {
-                        scale = 1f
-                        offset = Offset.Zero
+                    if (scaleAnim.value <= 1.05f && scaleAnim.targetValue <= 1.05f) {
+                        coroutineScope.launch {
+                            scaleAnim.snapTo(1f)
+                            offsetAnim.snapTo(Offset.Zero)
+                        }
                         onZoomStateChanged(false)
                     }
                 }
@@ -2272,10 +2309,12 @@ private fun ZoomableGalleryPage(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    translationX = offset.x
-                    translationY = offset.y
+                    val s = scaleAnim.value
+                    val off = offsetAnim.value
+                    scaleX = s
+                    scaleY = s
+                    translationX = off.x
+                    translationY = off.y
                 }
         )
     }

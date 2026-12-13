@@ -7,10 +7,10 @@ package com.example.ymediaplayer.ui
  */
 object VideoZoomMath {
     const val FIT_ZOOM_SCALE = 1.0f
-    const val MIN_ZOOM_SCALE = 0.5f
-    const val PINCH_MIN_SCALE = 0.45f
+    const val MIN_ZOOM_SCALE = 1.0f
+    const val PINCH_MIN_SCALE = 1.0f
     const val MAX_ZOOM_SCALE = 5.0f
-    const val SNAP_TO_FIT_LOW_THRESHOLD = 0.96f
+    const val SNAP_TO_FIT_LOW_THRESHOLD = 1.0f
     const val SNAP_TO_FIT_THRESHOLD = 1.04f
 
     data class ZoomState(
@@ -110,9 +110,9 @@ object VideoZoomMath {
     }
 
     /**
-     * Snaps scale back to 1.0x fit when released near 1.0x ([SNAP_TO_FIT_LOW_THRESHOLD]..[SNAP_TO_FIT_THRESHOLD]),
-     * preserves zoom-out down to [MIN_ZOOM_SCALE] centered at (0, 0),
-     * and clamps pan offsets to valid bounds when zoomed in.
+     * Snaps scale back to 1.0x fit when released near 1.0x (<= [SNAP_TO_FIT_THRESHOLD]),
+     * never zooming below 1.0x ([MIN_ZOOM_SCALE]),
+     * and clamps pan offsets to valid bounds up to [MAX_ZOOM_SCALE] (5.0x) when zoomed in.
      */
     fun settleAfterRelease(
         current: ZoomState,
@@ -121,17 +121,10 @@ object VideoZoomMath {
         contentWidth: Float = viewportWidth,
         contentHeight: Float = viewportHeight
     ): ZoomState {
-        if (current.scale in SNAP_TO_FIT_LOW_THRESHOLD..SNAP_TO_FIT_THRESHOLD) {
+        if (current.scale <= SNAP_TO_FIT_THRESHOLD) {
             return ZoomState(scale = FIT_ZOOM_SCALE, panX = 0f, panY = 0f)
         }
-        if (current.scale < SNAP_TO_FIT_LOW_THRESHOLD) {
-            return ZoomState(
-                scale = current.scale.coerceIn(MIN_ZOOM_SCALE, FIT_ZOOM_SCALE),
-                panX = 0f,
-                panY = 0f
-            )
-        }
-        val clampedScale = current.scale.coerceAtMost(MAX_ZOOM_SCALE)
+        val clampedScale = current.scale.coerceIn(MIN_ZOOM_SCALE, MAX_ZOOM_SCALE)
         val (clampedX, clampedY) = clampPan(
             scale = clampedScale,
             panX = current.panX,

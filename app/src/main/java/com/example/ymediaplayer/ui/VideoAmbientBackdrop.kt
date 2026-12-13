@@ -2,7 +2,9 @@ package com.example.ymediaplayer.ui
 
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
+import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.Build
@@ -30,12 +32,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.nativeCanvas
@@ -103,6 +108,12 @@ internal data class AmbientLayout(
     val peakLeft: Float,
     val peakRight: Float,
     val fadeRightZero: Float
+)
+
+internal data class MeasuredSurfaceBox(
+    val pvWidth: Float,
+    val pvHeight: Float,
+    val rect: androidx.compose.ui.geometry.Rect
 )
 
 internal data class RenderedVideoRect(
@@ -231,6 +242,121 @@ internal object VideoAmbientMath {
             val b = srcB[i].roundToInt().coerceIn(0, 255)
             (0xFF shl 24) or (r shl 16) or (g shl 8) or b
         }
+    }
+
+    /**
+     * Trims thin dead-black border strips (e.g. asymmetric codec/padding/pillarbox columns or
+     * letterbox rows up to ~14% per edge) by replicating the nearest live video edge outward
+     * before spatial smoothing & blur. Leaves genuine dark night scenes untouched.
+     */
+    fun trimDeadBlackBorders(pixels: IntArray, width: Int, height: Int): IntArray {
+        if (width < 8 || height < 8 || pixels.size != width * height) return pixels
+
+        var peakMax = 0
+        for (i in pixels.indices) {
+            val p = pixels[i]
+            val m = max((p ushr 16) and 0xFF, max((p ushr 8) and 0xFF, p and 0xFF))
+            if (m > peakMax) peakMax = m
+        }
+        // Genuine pitch-dark or fade-to-black frame: keep ambient dark naturally.
+        if (peakMax < 28) return pixels
+
+        fun colStats(x: Int): Pair<Int, Int> {
+            var maxVal = 0
+            var sumVal = 0
+            for (y in 0 until height) {
+                val p = pixels[y * width + x]
+                val m = max((p ushr 16) and 0xFF, max((p ushr 8) and 0xFF, p and 0xFF))
+                if (m > maxVal) maxVal = m
+                sumVal += m
+            }
+            return maxVal to (sumVal / height)
+        }
+
+        fun rowStats(y: Int): Pair<Int, Int> {
+            var maxVal = 0
+            var sumVal = 0
+            val rowOff = y * width
+            for (x in 0 until width) {
+                val p = pixels[rowOff + x]
+                val m = max((p ushr 16) and 0xFF, max((p ushr 8) and 0xFF, p and 0xFF))
+                if (m > maxVal) maxVal = m
+                sumVal += m
+            }
+            return maxVal to (sumVal / width)
+        }
+
+        val maxColScan = max(1, (width * 0.14f).roundToInt()).coerceAtMost(width / 4)
+        val maxRowScan = max(1, (height * 0.14f).roundToInt()).coerceAtMost(height / 4)
+
+        var leftTrim = 0
+        while (leftTrim < maxColScan) {
+            val (mx, mean) = colStats(leftTrim)
+            if (mx <= 18 && mean <= 10) leftTrim++ else break
+        }
+        if (leftTrim > 0 && colStats(leftTrim).first < 22) leftTrim = 0
+
+        var rightTrim = 0
+        while (rightTrim < maxColScan) {
+            val (mx, mean) = colStats(width - 1 - rightTrim)
+            if (mx <= 18 && mean <= 10) rightTrim++ else break
+        }
+        if (rightTrim > 0 && colStats(width - 1 - rightTrim).first < 22) rightTrim = 0
+
+        var topTrim = 0
+        while (topTrim < maxRowScan) {
+            val (mx, mean) = rowStats(topTrim)
+            if (mx <= 18 && mean <= 10) topTrim++ else break
+        }
+        if (topTrim > 0 && rowStats(topTrim).first < 22) topTrim = 0
+
+        var bottomTrim = 0
+        while (bottomTrim < maxRowScan) {
+            val (mx, mean) = rowStats(height - 1 - bottomTrim)
+            if (mx <= 18 && mean <= 10) bottomTrim++ else break
+        }
+        if (bottomTrim > 0 && rowStats(bottomTrim).first < 22) bottomTrim = 0
+
+        if (leftTrim == 0 && rightTrim == 0 && topTrim == 0 && bottomTrim == 0) {
+            return pixels
+        }
+
+        val out = pixels.copyOf()
+        val validLeft = leftTrim
+        val validRight = width - 1 - rightTrim
+        if (validLeft <= validRight) {
+            if (leftTrim > 0) {
+                for (y in 0 until height) {
+                    val row = y * width
+                    val edgeColor = out[row + validLeft]
+                    for (x in 0 until validLeft) out[row + x] = edgeColor
+                }
+            }
+            if (rightTrim > 0) {
+                for (y in 0 until height) {
+                    val row = y * width
+                    val edgeColor = out[row + validRight]
+                    for (x in (validRight + 1) until width) out[row + x] = edgeColor
+                }
+            }
+        }
+        val validTop = topTrim
+        val validBottom = height - 1 - bottomTrim
+        if (validTop <= validBottom) {
+            if (topTrim > 0) {
+                val srcOff = validTop * width
+                for (y in 0 until validTop) {
+                    System.arraycopy(out, srcOff, out, y * width, width)
+                }
+            }
+            if (bottomTrim > 0) {
+                val srcOff = validBottom * width
+                for (y in (validBottom + 1) until height) {
+                    System.arraycopy(out, srcOff, out, y * width, width)
+                }
+            }
+        }
+        return out
     }
 
     /**
@@ -386,6 +512,7 @@ internal fun VideoAmbientBackdrop(
     val currentRawBitmap = remember(playerView, mediaUrl) { mutableStateOf<Bitmap?>(null) }
     val previousRawBitmap = remember(playerView, mediaUrl) { mutableStateOf<Bitmap?>(null) }
     val exactVideoAspect = remember(playerView, mediaUrl) { mutableFloatStateOf(16f / 9f) }
+    val measuredSurfaceBox = remember(playerView, mediaUrl) { mutableStateOf<MeasuredSurfaceBox?>(null) }
     val frameRevision = remember(playerView, mediaUrl) { mutableLongStateOf(0L) }
     val crossfadeAlpha = remember(playerView, mediaUrl) { Animatable(1f) }
 
@@ -409,6 +536,9 @@ internal fun VideoAmbientBackdrop(
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var lastPosition = Long.MIN_VALUE
             var reusableBitmap: Bitmap? = null
+            var rawSurfaceBitmap: Bitmap? = null
+            var rawAllocW = 0
+            var rawAllocH = 0
             var frameBitmapA: Bitmap? = null
             var frameBitmapB: Bitmap? = null
             var imageBitmapA: ImageBitmap? = null
@@ -418,12 +548,46 @@ internal fun VideoAmbientBackdrop(
             var allocatedH = 0
             var smoothedPixels: IntArray? = null
             var sampledPixels = IntArray(0)
+            val cropPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
             while (isActive) {
                 val usingVlc = vlcActiveState.value
                 val player = if (usingVlc) null else playerView.player
                 val playbackState = if (usingVlc) Player.STATE_READY else (player?.playbackState ?: Player.STATE_IDLE)
                 val position = if (usingVlc) vlcPositionState.value else (player?.currentPosition ?: 0L)
+
+                val activeSurfaceView = findActiveVideoView(playerView, vlcLayoutState.value, usingVlc)
+                if (!usingVlc && activeSurfaceView != null && activeSurfaceView.width > 4 && activeSurfaceView.height > 4 &&
+                    playerView.width > 4 && playerView.height > 4
+                ) {
+                    var offsetX = 0f
+                    var offsetY = 0f
+                    var cursor: View? = activeSurfaceView
+                    var reachedRoot = false
+                    while (cursor != null) {
+                        if (cursor === playerView) {
+                            reachedRoot = true
+                            break
+                        }
+                        offsetX += cursor.left.toFloat()
+                        offsetY += cursor.top.toFloat()
+                        cursor = cursor.parent as? View
+                    }
+                    measuredSurfaceBox.value = if (reachedRoot) {
+                        MeasuredSurfaceBox(
+                            pvWidth = playerView.width.toFloat(),
+                            pvHeight = playerView.height.toFloat(),
+                            rect = androidx.compose.ui.geometry.Rect(
+                                left = offsetX,
+                                top = offsetY,
+                                right = offsetX + activeSurfaceView.width.toFloat(),
+                                bottom = offsetY + activeSurfaceView.height.toFloat()
+                            )
+                        )
+                    } else null
+                } else {
+                    measuredSurfaceBox.value = null
+                }
 
                 if (!usingVlc && (playbackState == Player.STATE_IDLE ||
                     (playbackState == Player.STATE_BUFFERING && currentFrame.value != null))
@@ -436,23 +600,21 @@ internal fun VideoAmbientBackdrop(
                     continue
                 }
                 withFrameNanos { }
-
                 val (vw, vh) = if (usingVlc) {
                     val vW = vlcWidthState.value.takeIf { it > 0 }?.toFloat()
                     val vH = vlcHeightState.value.takeIf { it > 0 }?.toFloat()
-                    val sv = findActiveVideoSurfaceView(playerView, vlcLayoutState.value, true)
-                    (vW ?: sv?.width?.takeIf { it > 0 }?.toFloat() ?: 16f) to
-                        (vH ?: sv?.height?.takeIf { it > 0 }?.toFloat() ?: 9f)
+                    (vW ?: activeSurfaceView?.width?.takeIf { it > 0 }?.toFloat() ?: 16f) to
+                        (vH ?: activeSurfaceView?.height?.takeIf { it > 0 }?.toFloat() ?: 9f)
                 } else {
                     val videoSize = player?.videoSize
                     val pixelRatio = videoSize?.pixelWidthHeightRatio?.takeIf { it > 0f } ?: 1f
                     val rawVw = videoSize?.width?.takeIf { it > 0 }?.let { it * pixelRatio }
                     val rawVh = videoSize?.height?.takeIf { it > 0 }?.toFloat()
-                    val surfaceView = playerView.videoSurfaceView
-                    (rawVw ?: surfaceView?.width?.takeIf { it > 0 }?.toFloat() ?: 16f) to
-                        (rawVh ?: surfaceView?.height?.takeIf { it > 0 }?.toFloat() ?: 9f)
+                    (rawVw ?: activeSurfaceView?.width?.takeIf { it > 0 }?.toFloat() ?: 16f) to
+                        (rawVh ?: activeSurfaceView?.height?.takeIf { it > 0 }?.toFloat() ?: 9f)
                 }
-                exactVideoAspect.floatValue = (vw / vh).coerceIn(0.1f, 10f)
+                val videoAspect = (vw / vh).coerceIn(0.1f, 10f)
+                exactVideoAspect.floatValue = videoAspect
 
                 // Match MyCinema's 128px long-edge sample resolution, adapted for vertical & horizontal videos
                 val maxDim = 128
@@ -481,26 +643,66 @@ internal fun VideoAmbientBackdrop(
                 }
 
                 val target = activeTarget
-                val captured = if (usingVlc) {
-                    val sv = findActiveVideoSurfaceView(playerView, vlcLayoutState.value, true)
-                    if (sv != null && sv.width > 0 && sv.height > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        captureSurfaceFrame(sv, target, bgHandler)
-                    } else false
-                } else {
-                    when (val surface = playerView.videoSurfaceView) {
-                        is TextureView -> if (surface.isAvailable && surface.width > 0 && surface.height > 0) {
-                            try {
-                                surface.getBitmap(target)
+                val captured = if (activeSurfaceView != null && activeSurfaceView.width > 0 && activeSurfaceView.height > 0) {
+                    val viewW = activeSurfaceView.width
+                    val viewH = activeSurfaceView.height
+                    val viewAspect = viewW.toFloat() / viewH.toFloat()
+                    val needsInnerCrop = abs(viewAspect - videoAspect) > 0.06f
+
+                    val captureDest = if (needsInnerCrop) {
+                        val (rawW, rawH) = if (viewW >= viewH) {
+                            160 to max(48, (160f * (viewH.toFloat() / viewW)).roundToInt())
+                        } else {
+                            max(48, (160f * (viewW.toFloat() / viewH)).roundToInt()) to 160
+                        }
+                        val existingRaw = rawSurfaceBitmap
+                        if (existingRaw == null || rawAllocW != rawW || rawAllocH != rawH) {
+                            rawAllocW = rawW
+                            rawAllocH = rawH
+                            val createdRaw = Bitmap.createBitmap(rawW, rawH, Bitmap.Config.ARGB_8888)
+                            rawSurfaceBitmap = createdRaw
+                            createdRaw
+                        } else {
+                            existingRaw
+                        }
+                    } else {
+                        target
+                    }
+
+                    val rawOk = when (activeSurfaceView) {
+                        is TextureView -> if (activeSurfaceView.isAvailable) {
+                            runCatching {
+                                activeSurfaceView.getBitmap(captureDest)
                                 true
-                            } catch (_: Throwable) {
-                                false
-                            }
+                            }.getOrDefault(false)
                         } else false
-                        is SurfaceView -> if (surface.width > 0 && surface.height > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            captureSurfaceFrame(surface, target, bgHandler)
+                        is SurfaceView -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            captureSurfaceFrame(activeSurfaceView, captureDest, bgHandler)
                         } else false
                         else -> false
                     }
+
+                    if (rawOk && needsInnerCrop) {
+                        val rw = captureDest.width
+                        val rh = captureDest.height
+                        val (cropW, cropH) = if (viewAspect > videoAspect) {
+                            ((rw * (videoAspect / viewAspect)).roundToInt().coerceIn(2, rw)) to rh
+                        } else {
+                            rw to ((rh * (viewAspect / videoAspect)).roundToInt().coerceIn(2, rh))
+                        }
+                        val cropX = ((rw - cropW) / 2).coerceIn(0, rw - cropW)
+                        val cropY = ((rh - cropH) / 2).coerceIn(0, rh - cropH)
+                        val canvas = Canvas(target)
+                        canvas.drawBitmap(
+                            captureDest,
+                            Rect(cropX, cropY, cropX + cropW, cropY + cropH),
+                            Rect(0, 0, target.width, target.height),
+                            cropPaint
+                        )
+                    }
+                    rawOk
+                } else {
+                    false
                 }
 
                 if (isActive && captured) {
@@ -511,9 +713,10 @@ internal fun VideoAmbientBackdrop(
                     val isBatterySaver = saveBattery.value
                     val updatedSmoothed = withContext(Dispatchers.Default) {
                         target.getPixels(sampledPixels, 0, sampleW, 0, 0, sampleW, sampleH)
+                        val borderTrimmed = VideoAmbientMath.trimDeadBlackBorders(sampledPixels, sampleW, sampleH)
                         val smoothed = VideoAmbientMath.smoothAmbientPixels(
                             previous = prevSmoothed,
-                            sampled = sampledPixels,
+                            sampled = borderTrimmed,
                             blendAlpha = if (isBatterySaver) 0.42f else 0.58f,
                             deadband = 2,
                             maxStepPerChannel = if (isBatterySaver) 56 else 104
@@ -605,7 +808,7 @@ internal fun VideoAmbientBackdrop(
                         float gapY = fg.y < 0.0 ? max(uVidRect.y, 1.0) / vidH : max(uSize.y - uVidRect.w, 1.0) / vidH;
 
                         float2 depth = margin * min(float2(1.0), float2(uReflDepth) / max(float2(gapX, gapY), float2(0.0001)));
-                        float2 edgeClamped = clamp(fg, float2(0.012), float2(0.988));
+                        float2 edgeClamped = clamp(fg, float2(0.016), float2(0.984));
                         float2 s = float2(fg.x < 0.5 ? -1.0 : 1.0, fg.y < 0.5 ? -1.0 : 1.0);
                         return clamp(edgeClamped - s * depth, float2(0.005), float2(0.995));
                     }
@@ -676,6 +879,45 @@ internal fun VideoAmbientBackdrop(
         }
     }
 
+    fun resolveActiveVideoRect(w: Float, h: Float): RenderedVideoRect {
+        val measured = measuredSurfaceBox.value
+        if (!isVlcFallbackActive && measured != null && measured.pvWidth > 8f && measured.pvHeight > 8f &&
+            abs(measured.pvWidth - w) < 4f && abs(measured.pvHeight - h) < 4f
+        ) {
+            val base = measured.rect
+            val safeZoom = zoomScale.coerceAtLeast(0.1f)
+            val baseW = (base.right - base.left).coerceAtLeast(1f)
+            val baseH = (base.bottom - base.top).coerceAtLeast(1f)
+            val cx = base.left + baseW * 0.5f + panX
+            val cy = base.top + baseH * 0.5f + panY
+            val scaledW = baseW * safeZoom
+            val scaledH = baseH * safeZoom
+            val vidLeft = cx - scaledW * 0.5f
+            val vidTop = cy - scaledH * 0.5f
+            val vidRight = vidLeft + scaledW
+            val vidBottom = vidTop + scaledH
+            return RenderedVideoRect(
+                vidLeft = vidLeft,
+                vidTop = vidTop,
+                vidRight = vidRight,
+                vidBottom = vidBottom,
+                hasTopBar = vidTop > 1.5f,
+                hasBottomBar = vidBottom < h - 1.5f,
+                hasLeftBar = vidLeft > 1.5f,
+                hasRightBar = vidRight < w - 1.5f
+            )
+        }
+        return VideoAmbientMath.computeRenderedVideoRect(
+            screenW = w,
+            screenH = h,
+            videoAspect = exactVideoAspect.floatValue,
+            resizeMode = resizeMode,
+            zoomScale = zoomScale,
+            panX = panX,
+            panY = panY
+        )
+    }
+
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && agslAmbientShader != null) {
         val shaderPaint = remember {
             Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG).apply {
@@ -695,15 +937,7 @@ internal fun VideoAmbientBackdrop(
                     val h = size.height
                     if (w <= 8f || h <= 8f) return@drawBehind
 
-                    val rect = VideoAmbientMath.computeRenderedVideoRect(
-                        screenW = w,
-                        screenH = h,
-                        videoAspect = exactVideoAspect.floatValue,
-                        resizeMode = resizeMode,
-                        zoomScale = zoomScale,
-                        panX = panX,
-                        panY = panY
-                    )
+                    val rect = resolveActiveVideoRect(w, h)
                     if (!rect.hasAnyBars) return@drawBehind
 
                     val cf = crossfadeAlpha.value.coerceIn(0f, 1f)
@@ -731,10 +965,22 @@ internal fun VideoAmbientBackdrop(
                     agslAmbientShader.setFloatUniform("uAmbientLevel", ambientLevel)
                     agslAmbientShader.setFloatUniform("uCrossfade", if (prevBmp != null) cf else 1f)
 
-                    drawIntoCanvas { canvas ->
-                        shaderPaint.shader = agslAmbientShader
-                        canvas.nativeCanvas.drawRect(0f, 0f, w, h, shaderPaint)
-                        shaderPaint.shader = null
+                    val clipL = if (rect.hasLeftBar && rect.vidRight - rect.vidLeft > 4f) rect.vidLeft + 0.5f else rect.vidLeft
+                    val clipT = if (rect.hasTopBar && rect.vidBottom - rect.vidTop > 4f) rect.vidTop + 0.5f else rect.vidTop
+                    val clipR = if (rect.hasRightBar && rect.vidRight - rect.vidLeft > 4f) rect.vidRight - 0.5f else rect.vidRight
+                    val clipB = if (rect.hasBottomBar && rect.vidBottom - rect.vidTop > 4f) rect.vidBottom - 0.5f else rect.vidBottom
+                    clipRect(
+                        left = clipL,
+                        top = clipT,
+                        right = clipR,
+                        bottom = clipB,
+                        clipOp = ClipOp.Difference
+                    ) {
+                        drawIntoCanvas { canvas ->
+                            shaderPaint.shader = agslAmbientShader
+                            canvas.nativeCanvas.drawRect(0f, 0f, w, h, shaderPaint)
+                            shaderPaint.shader = null
+                        }
                     }
                 }
         )
@@ -751,8 +997,32 @@ internal fun VideoAmbientBackdrop(
     Box(
         Modifier
             .fillMaxSize()
-            .blur(radius = 26.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
-            .drawBehind {
+            .drawWithContent {
+                val w = size.width
+                val h = size.height
+                if (w <= 8f || h <= 8f) return@drawWithContent
+                val rect = resolveActiveVideoRect(w, h)
+                if (!rect.hasAnyBars) return@drawWithContent
+                val clipL = if (rect.hasLeftBar && rect.vidRight - rect.vidLeft > 4f) rect.vidLeft + 0.5f else rect.vidLeft
+                val clipT = if (rect.hasTopBar && rect.vidBottom - rect.vidTop > 4f) rect.vidTop + 0.5f else rect.vidTop
+                val clipR = if (rect.hasRightBar && rect.vidRight - rect.vidLeft > 4f) rect.vidRight - 0.5f else rect.vidRight
+                val clipB = if (rect.hasBottomBar && rect.vidBottom - rect.vidTop > 4f) rect.vidBottom - 0.5f else rect.vidBottom
+                clipRect(
+                    left = clipL,
+                    top = clipT,
+                    right = clipR,
+                    bottom = clipB,
+                    clipOp = ClipOp.Difference
+                ) {
+                    this@drawWithContent.drawContent()
+                }
+            }
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .blur(radius = 26.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                .drawBehind {
                 @Suppress("UNUSED_VARIABLE")
                 val rev = frameRevision.longValue
                 val cf = crossfadeAlpha.value.coerceIn(0f, 1f)
@@ -762,15 +1032,7 @@ internal fun VideoAmbientBackdrop(
                 val h = size.height
                 if (w <= 8f || h <= 8f) return@drawBehind
 
-                val rect = VideoAmbientMath.computeRenderedVideoRect(
-                    screenW = w,
-                    screenH = h,
-                    videoAspect = exactVideoAspect.floatValue,
-                    resizeMode = resizeMode,
-                    zoomScale = zoomScale,
-                    panX = panX,
-                    panY = panY
-                )
+                val rect = resolveActiveVideoRect(w, h)
                 if (!rect.hasAnyBars) return@drawBehind
 
                 data class AxisTile(
@@ -844,7 +1106,8 @@ internal fun VideoAmbientBackdrop(
                 if (prev != null && cf < 0.995f) renderReflectedTiles(prev, 1f)
                 if (curr != null) renderReflectedTiles(curr, if (prev != null) cf else 1f)
             }
-    )
+        )
+    }
 }
 
 private suspend fun captureSurfaceFrame(

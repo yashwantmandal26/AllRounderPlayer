@@ -875,6 +875,7 @@ fun FolderDetailScreen(
 
                     // Action Items
                     VideoActionItem(Icons.Rounded.PlayArrow, "Play", c.accentBlue) {
+                        com.example.ymediaplayer.player.VideoPlaybackManager.activePlaylistQueue = displayVideos
                         onVideoClick(video.uri.toString())
                         videoActionTarget = null
                     }

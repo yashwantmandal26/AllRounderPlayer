@@ -77,6 +77,10 @@ class OnlineMusicClientsTest {
         assertEquals(4, OnlineSearchTab.entries.size)
         assertTrue(OnlineLanguage.entries.any { it == OnlineLanguage.HINDI && it.saavnLang == "hindi" })
         assertTrue(OnlineCountry.entries.any { it == OnlineCountry.INDONESIA && it.code == "ID" })
+        assertEquals(OnlineCountry.INDIA, OnlineCountry.entries[0])
+        assertEquals(OnlineCountry.GLOBAL, OnlineCountry.entries[1])
+        assertEquals(OnlineCountry.IRAN, OnlineCountry.entries[2])
+        assertEquals(OnlineCountry.INDONESIA, OnlineCountry.entries[3])
     }
 
     @Test
@@ -260,5 +264,56 @@ class OnlineMusicClientsTest {
         assertTrue(YouTubeInnertubeClient.isTrackLikeItem(realSong))
         assertFalse(YouTubeInnertubeClient.isTrackLikeItem(radioMix))
         assertFalse(YouTubeInnertubeClient.isTrackLikeItem(jukebox))
+    }
+
+    @Test
+    fun `SpotifyChartsClient parses Kworb daily HTML, Spotify JSON, Apple RSS, and scores track matches`() {
+        val kworbHtml = """
+            <tr><td class="text mp"><div><a href="../artist/1.html">Hamza Malik</a> - <a href="../track/a.html">Alfaaz</a> (w/ <a href="../artist/2.html">Zain Zohaib</a>)</div></td><td>1</td></tr>
+            <tr><td class="text mp"><div><a href="../artist/3.html">Sai Abhyankkar</a> - <a href="../track/b.html">Veezha Veera (From &quot;O.M: Operation Mole&quot;)</a></div></td><td>2</td></tr>
+        """.trimIndent()
+        val kworbSeeds = SpotifyChartsClient.parseKworbChartHtml(kworbHtml, 10)
+        assertEquals(2, kworbSeeds.size)
+        assertEquals(ChartTrackSeed(1, "Alfaaz", "Hamza Malik"), kworbSeeds[0])
+        assertEquals(ChartTrackSeed(2, "Veezha Veera (From \"O.M: Operation Mole\")", "Sai Abhyankkar"), kworbSeeds[1])
+
+        val spotifyJson = """
+            {
+              "chartEntryViewResponses": [
+                {
+                  "displayChart": {"chartMetadata": {"dimensions": {"chartType": "TOP_TRACK"}}},
+                  "entries": [
+                    {
+                      "chartEntryData": {"currentRank": 1},
+                      "trackMetadata": {"trackName": "Last Christmas", "artists": [{"name": "Wham!"}]}
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        val spSeeds = SpotifyChartsClient.parseSpotifyPublicGlobalJson(spotifyJson, 10)
+        assertEquals(listOf(ChartTrackSeed(1, "Last Christmas", "Wham!")), spSeeds)
+
+        val appleJson = """
+            {"feed": {"results": [{"name": "Ashke", "artistName": "Karan Aujla & MXRCI"}]}}
+        """.trimIndent()
+        val amSeeds = SpotifyChartsClient.parseAppleMusicRssJson(appleJson, 10)
+        assertEquals(listOf(ChartTrackSeed(1, "Ashke", "Karan Aujla & MXRCI")), amSeeds)
+
+        val exactScore = SpotifyChartsClient.scoreTrackMatch(
+            "Veezha Veera (From \"O.M: Operation Mole\")",
+            "Sai Abhyankkar",
+            "Veezha Veera",
+            "Sai Abhyankkar, Tippu"
+        )
+        val lofiScore = SpotifyChartsClient.scoreTrackMatch(
+            "Veezha Veera",
+            "Sai Abhyankkar",
+            "Veezha Veera (Slowed + Reverb Lo-Fi)",
+            "DJ Random"
+        )
+        assertTrue(exactScore >= 110)
+        assertTrue(exactScore > lofiScore)
     }
 }

@@ -1028,3 +1028,51 @@ object VideoPlaybackManager {
     private const val MAX_DIAGNOSTICS_FILE_BYTES = 512 * 1024L
     private const val STABLE_PLAYBACK_RESET_MS = 30_000L
 }
+
+/**
+ * Pure queue index navigation helper for video playlists so ordered feeds like
+ * Recently Added and Continue Watching never wrap around past their start/end
+ * unless the user explicitly enables Repeat All.
+ */
+internal object VideoQueueNavigation {
+    fun resolvePreviousIndex(
+        currentIndex: Int,
+        size: Int,
+        repeatMode: Int
+    ): Int {
+        if (size <= 1 || currentIndex !in 0 until size) return -1
+        return when {
+            currentIndex > 0 -> currentIndex - 1
+            repeatMode == Player.REPEAT_MODE_ALL -> size - 1
+            else -> -1
+        }
+    }
+
+    fun resolveNextIndex(
+        currentIndex: Int,
+        size: Int,
+        repeatMode: Int,
+        isShuffleOn: Boolean = false,
+        randomIndexProvider: () -> Int = { (0 until size).random() }
+    ): Int {
+        if (size <= 1) return -1
+        if (isShuffleOn) {
+            var candidate = randomIndexProvider().coerceIn(0, size - 1)
+            var guard = 0
+            while (candidate == currentIndex && guard < 12) {
+                candidate = randomIndexProvider().coerceIn(0, size - 1)
+                guard++
+            }
+            if (candidate == currentIndex) {
+                candidate = (currentIndex + 1) % size
+            }
+            return candidate
+        }
+        if (currentIndex < 0) return 0
+        return when {
+            currentIndex < size - 1 -> currentIndex + 1
+            repeatMode == Player.REPEAT_MODE_ALL -> 0
+            else -> -1
+        }
+    }
+}

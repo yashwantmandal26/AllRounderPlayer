@@ -200,6 +200,38 @@ object JioSaavnClient {
             .sortedByDescending { it.plays }
             .map { it.id }
 
+    suspend fun findBestMatch(title: String, artist: String): MusicItem? = withContext(Dispatchers.IO) {
+        val cleanTitle = SpotifyChartsClient.cleanQueryTitle(title)
+        val primaryArtist = artist.split(',', '&', ';').firstOrNull()?.trim().orEmpty()
+        val queries = listOfNotNull(
+            "$cleanTitle $primaryArtist".trim().takeIf { it.isNotBlank() },
+            cleanTitle.takeIf { it.isNotBlank() && it != "$cleanTitle $primaryArtist".trim() }
+        )
+
+        var bestItem: MusicItem? = null
+        var bestScore = Int.MIN_VALUE
+        for (q in queries) {
+            val payload = runCatching {
+                callApi(
+                    "__call" to "search.getResults",
+                    "q" to q,
+                    "p" to "1",
+                    "n" to "6"
+                )
+            }.getOrNull() ?: continue
+            val candidates = decodeSearchItemsSafely(payload).mapNotNull(::toMusicItem)
+            for (cand in candidates) {
+                val score = SpotifyChartsClient.scoreTrackMatch(title, artist, cand.title, cand.artist)
+                if (score > bestScore) {
+                    bestScore = score
+                    bestItem = cand
+                }
+            }
+            if (bestScore >= 110) break
+        }
+        if (bestScore >= 55) bestItem else null
+    }
+
     suspend fun getDiscoveryTracks(
         vibe: OnlineVibeFilter,
         language: OnlineLanguage,

@@ -222,7 +222,7 @@ object OnlineMusicDownloader {
 
     private fun shareUriForLocalFile(context: Context, file: File): Uri? {
         if (!file.exists() || file.length() <= 0L) return null
-        val authority = "${context.packageName}.fileprovider"
+        val authority = "${context.packageName}.provider"
         runCatching { return FileProvider.getUriForFile(context, authority, file) }
         // Fallback: copy to cacheDir/share_audio which is guaranteed inside <cache-path>
         return runCatching {
@@ -236,6 +236,24 @@ object OnlineMusicDownloader {
             }
             FileProvider.getUriForFile(context, authority, cachedCopy)
         }.getOrNull()
+    }
+
+    private fun shareUriForContentStream(context: Context, contentUri: Uri, fileName: String): Uri {
+        val authority = "${context.packageName}.provider"
+        val copied = runCatching {
+            val shareDir = File(context.cacheDir, "share_audio").apply { mkdirs() }
+            val cachedCopy = File(shareDir, fileName)
+            context.contentResolver.openInputStream(contentUri)?.use { input ->
+                FileOutputStream(cachedCopy).use { output ->
+                    input.copyTo(output)
+                    output.flush()
+                }
+            }
+            if (cachedCopy.exists() && cachedCopy.length() > 0L) {
+                FileProvider.getUriForFile(context, authority, cachedCopy)
+            } else null
+        }.getOrNull()
+        return copied ?: contentUri
     }
 
     fun resolveShareableAudio(context: Context, song: MusicItem): ShareableAudioResult? {
@@ -282,7 +300,8 @@ object OnlineMusicDownloader {
                     }.getOrDefault(false)
                     if (readable) {
                         val name = recorded.fileName.ifBlank { "${sanitizeFileBaseName(song.title, song.artist)}.m4a" }
-                        return ShareableAudioResult(parsed, mimeTypeForFileName(name), name)
+                        val safeUri = shareUriForContentStream(appContext, parsed, name)
+                        return ShareableAudioResult(safeUri, mimeTypeForFileName(name), name)
                     }
                 } else if (parsed.scheme == "file" && !parsed.path.isNullOrBlank()) {
                     val f = File(parsed.path!!)

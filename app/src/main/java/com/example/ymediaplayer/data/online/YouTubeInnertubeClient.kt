@@ -134,6 +134,34 @@ object YouTubeInnertubeClient {
             .map { it.first }
             .take(limit)
 
+    suspend fun findBestMatch(title: String, artist: String): MusicItem? = withContext(Dispatchers.IO) {
+        val cleanTitle = SpotifyChartsClient.cleanQueryTitle(title)
+        val primaryArtist = artist.split(',', '&', ';').firstOrNull()?.trim().orEmpty()
+        val queries = listOfNotNull(
+            "$cleanTitle $primaryArtist".trim().takeIf { it.isNotBlank() },
+            cleanTitle.takeIf { it.isNotBlank() && it != "$cleanTitle $primaryArtist".trim() }
+        )
+
+        var bestItem: MusicItem? = null
+        var bestScore = Int.MIN_VALUE
+        for (q in queries) {
+            val candidates = runCatching { searchSongsRaw(q) }
+                .getOrDefault(emptyList())
+                .map { it.first }
+                .filter(::isTrackLikeItem)
+                .take(8)
+            for (cand in candidates) {
+                val score = SpotifyChartsClient.scoreTrackMatch(title, artist, cand.title, cand.artist)
+                if (score > bestScore) {
+                    bestScore = score
+                    bestItem = cand
+                }
+            }
+            if (bestScore >= 110) break
+        }
+        if (bestScore >= 55) bestItem else null
+    }
+
     suspend fun searchCollections(
         query: String,
         tab: OnlineSearchTab,
@@ -250,6 +278,9 @@ object YouTubeInnertubeClient {
 
         if (vibe == OnlineVibeFilter.TRENDING) {
             if (language == OnlineLanguage.ALL) {
+                if (country == OnlineCountry.IRAN) {
+                    return@withContext getIranTrendingPage(window, pageIndex = 0, limit = limit)
+                }
                 return@withContext getCharts(country.code, window, limit)
             }
 
@@ -406,6 +437,103 @@ object YouTubeInnertubeClient {
             .map { it.first }
             .filter(::isTrackLikeItem)
             .take(limit)
+    }
+
+    /**
+     * Fetches real Persian / Iranian trending playlists & fresh Persian hits page-by-page
+     * for Iran (`OnlineCountry.IRAN`), since Spotify/Apple/YouTube regional charts do not publish `IR`.
+     */
+    suspend fun getIranTrendingPage(
+        window: OnlineChartWindow,
+        pageIndex: Int = 0,
+        limit: Int = 25
+    ): List<MusicItem> = withContext(Dispatchers.IO) {
+        val currentYear = Calendar.getInstance().get(Calendar.YEAR)
+        val queries = when (window) {
+            OnlineChartWindow.DAY -> listOf(
+                "Trending Persian Songs $currentYear",
+                "Top Persian Hits $currentYear",
+                "Iran Top 50 Persian",
+                "New Persian Music $currentYear",
+                "Persian Pop Hits"
+            )
+            OnlineChartWindow.WEEK -> listOf(
+                "Top Persian Hits $currentYear",
+                "Iran Top 50 Persian",
+                "Trending Persian Songs $currentYear",
+                "Best Persian Songs $currentYear",
+                "Persian Pop Hits"
+            )
+            OnlineChartWindow.MONTH -> listOf(
+                "Iran Top 50 Persian",
+                "Best Persian Songs $currentYear",
+                "Top Persian Hits $currentYear",
+                "Popular Iranian Songs",
+                "Persian Pop Hits"
+            )
+        }
+        val query = queries.getOrNull(pageIndex) ?: return@withContext emptyList()
+        val playlists = runCatching {
+            searchCollections(query, OnlineSearchTab.PLAYLISTS, 4)
+                .filter { !MIX_OR_COMPILATION_REGEX.containsMatchIn(it.title) }
+        }.getOrDefault(emptyList())
+
+        val seen = HashSet<String>()
+        val collected = mutableListOf<MusicItem>()
+        for (pl in playlists.take(2)) {
+            val tracks = runCatching { browseCollection(pl.id, limit + 15) }
+                .getOrDefault(emptyList())
+                .filter(::isTrackLikeItem)
+            for (t in tracks) {
+                if (seen.add(t.uri.toString())) {
+                    collected.add(t)
+                    if (collected.size >= limit) return@withContext collected
+                }
+            }
+        }
+        val raw = runCatching { searchSongsRaw(query) }
+            .getOrDefault(emptyList())
+            .map { it.first }
+            .filter(::isTrackLikeItem)
+        for (t in raw) {
+            if (seen.add(t.uri.toString())) {
+                collected.add(t)
+                if (collected.size >= limit) break
+            }
+        }
+        collected
+    }
+
+    /**
+     * Fetches additional real chart / new-release pages for continuous scroll beyond the primary chart.
+     */
+    suspend fun getExtraTrendingPage(
+        country: OnlineCountry,
+        window: OnlineChartWindow,
+        pageIndex: Int,
+        limit: Int = 25
+    ): List<MusicItem> = withContext(Dispatchers.IO) {
+        if (country == OnlineCountry.IRAN) {
+            return@withContext getIranTrendingPage(window, pageIndex + 1, limit)
+        }
+        val region = country.code
+        val gl = if (region == "ZZ") "US" else region
+        return@withContext when (pageIndex) {
+            0 -> getCharts(region, OnlineChartWindow.MONTH, 100)
+                .drop(25)
+                .take(limit)
+                .ifEmpty { getExploreNewReleases(gl, limit) }
+            1 -> getExploreNewReleases(gl, limit + 25)
+            else -> {
+                val directory = runCatching { fetchChartDirectory(region) }.getOrDefault(emptyList())
+                val candidateIds = directory.map { it.browseId }.distinct()
+                val targetId = candidateIds.getOrNull(pageIndex) ?: return@withContext emptyList()
+                runCatching { browseCollection(targetId, limit + 10) }
+                    .getOrDefault(emptyList())
+                    .filter(::isTrackLikeItem)
+                    .take(limit)
+            }
+        }
     }
 
     suspend fun getExploreNewReleases(region: String = "IN", limit: Int = 35): List<MusicItem> =

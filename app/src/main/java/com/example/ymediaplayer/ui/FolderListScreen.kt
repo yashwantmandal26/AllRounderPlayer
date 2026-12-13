@@ -1310,7 +1310,7 @@ fun FolderListScreen(
                                     }
                                     com.example.ymediaplayer.service.MusicService.pauseMusic()
                                     com.example.ymediaplayer.ui.VideoPlayerActivity.finishPipIfActive()
-                                    com.example.ymediaplayer.player.VideoPlaybackManager.releasePlayer()
+                                    com.example.ymediaplayer.player.VideoPlaybackManager.releasePlayer(clearQueue = false)
                                     val movieIntent = Intent(context, com.example.ymediaplayer.ui.VideoPlayerActivity::class.java).apply {
                                         flags = Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP
                                         putExtra(com.example.ymediaplayer.ui.VideoPlayerActivity.EXTRA_VIDEO_URL, movie.file.absolutePath)
@@ -1343,7 +1343,7 @@ fun FolderListScreen(
                                         )
                                         com.example.ymediaplayer.service.MusicService.pauseMusic()
                                         com.example.ymediaplayer.ui.VideoPlayerActivity.finishPipIfActive()
-                                        com.example.ymediaplayer.player.VideoPlaybackManager.releasePlayer()
+                                        com.example.ymediaplayer.player.VideoPlaybackManager.releasePlayer(clearQueue = false)
                                         val streamIntent = Intent(context, com.example.ymediaplayer.ui.VideoPlayerActivity::class.java).apply {
                                             flags = Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP
                                             putExtra(com.example.ymediaplayer.ui.VideoPlayerActivity.EXTRA_VIDEO_URL, TorrentEngine.getFilePath(context, hash) ?: "")
@@ -1871,31 +1871,6 @@ fun FolderListScreen(
                                         Text("RECENTLY ADDED", color = c.textSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
                                     }
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R &&
-                                            !android.os.Environment.isExternalStorageManager()
-                                        ) {
-                                            Text(
-                                                "Live DL Access",
-                                                color = c.accentGreen,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .background(c.accentGreen.copy(alpha = 0.14f))
-                                                    .clickable {
-                                                        val intent = android.content.Intent(
-                                                            android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                                            android.net.Uri.parse("package:${context.packageName}")
-                                                        )
-                                                        runCatching { context.startActivity(intent) }.onFailure {
-                                                            runCatching {
-                                                                context.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-                                                            }
-                                                        }
-                                                    }
-                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
                                         Text("${recentlyAddedVideos.size}", fontSize = 11.5.sp, color = c.textSecondary, fontWeight = FontWeight.Medium)
                                         Text(
                                             "See all",
@@ -2316,7 +2291,28 @@ fun FolderListScreen(
                     HorizontalDivider(color = c.glassBorder)
                     Spacer(Modifier.height(8.dp))
                     // Actions
-                    VideoActionItem(Icons.Rounded.PlayArrow, "Play", c.accentBlue) { onVideoClick(video.uri.toString()); videoActionTarget = null }
+                    VideoActionItem(Icons.Rounded.PlayArrow, "Play", c.accentBlue) {
+                        when (videoActionSection) {
+                            VideoHomeSection.RECENTLY_ADDED -> {
+                                val excludeSec = appPreferences.getExcludeShortClipsSeconds()
+                                val hidden = appPreferences.getHiddenHomeVideos(VideoHomeSection.RECENTLY_ADDED)
+                                com.example.ymediaplayer.player.VideoPlaybackManager.activePlaylistQueue =
+                                    allUniqueVideos.filter { v ->
+                                        v.uri.toString() !in hidden && (excludeSec == 0 || v.duration >= excludeSec * 1000L)
+                                    }.sortedWith(
+                                        compareByDescending<VideoItem> { it.dateAdded }.thenByDescending { it.id }
+                                    )
+                            }
+                            VideoHomeSection.CONTINUE_WATCHING -> {
+                                com.example.ymediaplayer.player.VideoPlaybackManager.activePlaylistQueue = continueWatchingVideos
+                            }
+                            null -> {
+                                com.example.ymediaplayer.player.VideoPlaybackManager.activePlaylistQueue = null
+                            }
+                        }
+                        onVideoClick(video.uri.toString())
+                        videoActionTarget = null
+                    }
                     VideoActionItem(if (favorites.contains(video.uri.toString())) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                         if (favorites.contains(video.uri.toString())) "Remove from Favorites" else "Add to Favorites",
                         if (favorites.contains(video.uri.toString())) Color(0xFFFF4D6D) else c.textPrimary) {
