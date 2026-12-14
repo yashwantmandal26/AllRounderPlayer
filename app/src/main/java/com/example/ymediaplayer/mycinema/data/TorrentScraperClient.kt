@@ -103,6 +103,10 @@ class TorrentScraperClient {
         }
     }
 
+    fun clearCache() {
+        sourcesCache.clear()
+    }
+
     fun searchSourcesFlow(
         imdbId: String,
         fallbackTitle: String,
@@ -515,7 +519,11 @@ class TorrentScraperClient {
                     val movies = data.optJSONArray("movies") ?: return@use null
                     if (movies.length() == 0) return@use null
 
-                    val movie = movies.getJSONObject(0)
+                    val movie = (0 until movies.length()).firstNotNullOfOrNull { index ->
+                        movies.optJSONObject(index)?.takeIf {
+                            it.optString("imdb_code").equals(imdbId, ignoreCase = true)
+                        }
+                    } ?: return@use null
                     val movieTitle = movie.optString("title_long", fallbackTitle)
                     val torrents = movie.optJSONArray("torrents") ?: return@use null
 

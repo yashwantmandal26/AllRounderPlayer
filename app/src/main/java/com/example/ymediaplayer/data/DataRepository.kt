@@ -435,7 +435,7 @@ class AppPreferences(private val prefs: SharedPreferences) {
     fun isCinemaDownloadCompleted(filePath: String): Boolean {
         val norm = filePath.replace("\\", "/").lowercase().trim()
         val set = prefs.getStringSet("completed_cinema_downloads", emptySet()) ?: emptySet()
-        return set.contains(norm) || set.contains(java.io.File(norm).name)
+        return set.contains(norm)
     }
 
     fun removeCinemaDownloadCompleted(filePath: String) {

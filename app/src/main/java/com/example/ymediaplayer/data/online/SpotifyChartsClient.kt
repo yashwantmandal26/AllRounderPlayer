@@ -2,8 +2,9 @@ package com.example.ymediaplayer.data.online
 
 import com.example.ymediaplayer.data.MusicItem
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -27,7 +28,8 @@ data class ChartTrackSeed(
 data class PagedChartResult(
     val tracks: List<MusicItem>,
     val nextOffset: Int,
-    val hasMoreSeeds: Boolean
+    val hasMoreSeeds: Boolean,
+    val chartRanks: Map<String, Int> = emptyMap()
 )
 
 /**
@@ -298,7 +300,8 @@ object SpotifyChartsClient {
         window: OnlineChartWindow,
         offset: Int = 0,
         pageSize: Int = 25,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        onProgress: (suspend (PagedChartResult) -> Unit)? = null
     ): PagedChartResult = withContext(Dispatchers.IO) {
         val targetCount = pageSize.coerceIn(1, 35)
         val allSeeds = fetchChartSeeds(
@@ -317,42 +320,51 @@ object SpotifyChartsClient {
         }
 
         val gate = Semaphore(10)
-        val partialByRank = ConcurrentHashMap<Int, MusicItem>()
+        val matchedByRank = sortedMapOf<Int, MusicItem>()
+        val nextOffset = (offset + pageSeeds.size).coerceAtMost(allSeeds.size)
+        fun resolvedPage(): PagedChartResult {
+            val ranked = matchedByRank.entries.distinctBy { it.value.uri }
+            return PagedChartResult(
+                tracks = ranked.map { it.value },
+                nextOffset = nextOffset,
+                hasMoreSeeds = nextOffset < allSeeds.size,
+                chartRanks = ranked.associate { it.value.uri.toString() to it.key }
+            )
+        }
+
         withTimeoutOrNull(8_500L) {
             coroutineScope {
-                pageSeeds.map { seed ->
-                    async {
+                val matches = Channel<Pair<Int, MusicItem>>(Channel.UNLIMITED)
+                val jobs = pageSeeds.map { seed ->
+                    launch {
                         gate.withPermit {
-                            withTimeoutOrNull(4_000L) {
+                            val match = withTimeoutOrNull(4_000L) {
                                 when (source) {
                                     OnlineMusicSource.JIOSAAVN ->
                                         JioSaavnClient.findBestMatch(seed.title, seed.artist)
                                     OnlineMusicSource.YOUTUBE_MUSIC ->
                                         YouTubeInnertubeClient.findBestMatch(seed.title, seed.artist)
                                 }
-                            }?.let { matched ->
-                                partialByRank[seed.rank] = matched
                             }
+                            if (match != null) matches.send(seed.rank to match)
                         }
                     }
-                }.awaitAll()
+                }
+                launch {
+                    jobs.joinAll()
+                    matches.close()
+                }
+                for ((rank, match) in matches) {
+                    matchedByRank[rank] = match
+                    if (onProgress != null) onProgress(resolvedPage())
+                }
             }
         }
 
-        val seenUris = HashSet<String>()
-        val tracks = partialByRank.entries
-            .sortedBy { it.key }
-            .map { it.value }
-            .filter { seenUris.add(it.uri.toString()) }
-        val nextOffset = (offset + pageSeeds.size).coerceAtMost(allSeeds.size)
-        PagedChartResult(
-            tracks = tracks,
-            nextOffset = nextOffset,
-            hasMoreSeeds = nextOffset < allSeeds.size
-        )
+        resolvedPage()
     }
 
-    private fun fetchUrlText(url: String): String {
+    private suspend fun fetchUrlText(url: String): String {
         val req = Request.Builder()
             .url(url)
             .header(
@@ -362,10 +374,7 @@ object SpotifyChartsClient {
             )
             .header("Accept", "application/json,text/html;q=0.9,*/*;q=0.8")
             .build()
-        return httpClient.newCall(req).execute().use { resp ->
-            check(resp.isSuccessful) { "HTTP ${resp.code} from $url" }
-            resp.body.string()
-        }
+        return httpClient.newCall(req).awaitOnlineMusicBody()
     }
 
     private fun normalizeForMatch(input: String): String {

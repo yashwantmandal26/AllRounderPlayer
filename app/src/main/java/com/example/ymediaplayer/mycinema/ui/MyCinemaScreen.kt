@@ -1,6 +1,9 @@
 package com.example.ymediaplayer.mycinema.ui
 
 import android.content.Intent
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.widget.Toast
 import com.example.ymediaplayer.MainActivity
 import com.example.ymediaplayer.ui.AppToast
@@ -20,6 +23,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -67,15 +71,20 @@ import com.example.ymediaplayer.data.AppPreferences
 import com.example.ymediaplayer.mycinema.data.MyCinemaRepository
 import com.example.ymediaplayer.mycinema.data.TmdbItem
 import com.example.ymediaplayer.mycinema.data.TorrentSource
+import com.example.ymediaplayer.mycinema.data.CinemaBrowse
+import com.example.ymediaplayer.mycinema.data.CinemaFeed
+import com.example.ymediaplayer.mycinema.data.CinemaMediaFilter
+import com.example.ymediaplayer.mycinema.data.CinemaSort
 import com.example.ymediaplayer.mycinema.data.currentCinemaDateIso
+import com.example.ymediaplayer.mycinema.service.completedCinemaFiles
+import com.example.ymediaplayer.mycinema.service.completedCinemaRevision
+import com.example.ymediaplayer.mycinema.service.notifyCompletedCinemaChanged
 import com.example.ymediaplayer.theme.LocalAppColors
 import com.example.ymediaplayer.ui.LocalObservedRefreshRate
 import com.example.ymediaplayer.ui.homeSearchSurface
 import com.example.ymediaplayer.ui.bounceClick
 import com.example.ymediaplayer.ui.buildVideoThumbnailRequest
 import com.example.ymediaplayer.ui.smoothFrameRate
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -139,49 +148,43 @@ fun MyCinemaScreen(
     }
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    var isSearching by remember { mutableStateOf(false) }
     var isCinemaSearchFocused by remember { mutableStateOf(false) }
     var cinemaRecentSearches by remember { mutableStateOf(appPreferences.getCinemaRecentSearches()) }
-    var searchResults by remember { mutableStateOf<List<TmdbItem>>(emptyList()) }
 
     var offlineMovies by remember { mutableStateOf<List<OfflineCinemaMovie>>(emptyList()) }
     val cinemaDownloadsMap by com.example.ymediaplayer.mycinema.service.TorrentEngine.downloads.collectAsState()
 
-    var recentlyReleased by remember { mutableStateOf(repository.getMemoryCachedRecentlyReleased()) }
-    var trendingMovies by remember { mutableStateOf(repository.getMemoryCachedTrendingMovies()) }
-    var trendingSeries by remember { mutableStateOf(repository.getMemoryCachedTrendingSeries()) }
-    var trendingIndia by remember { mutableStateOf(repository.getMemoryCachedTrendingIndia()) }
-
-    var upcomingFilter by remember { mutableStateOf("ALL") } // "ALL", "THEATRICAL", "OTT"
-    var upcomingMovies by remember { mutableStateOf<List<TmdbItem>>(emptyList()) }
-    var isLoadingUpcoming by remember { mutableStateOf(false) }
-
     var selectedGenreFilter by rememberSaveable { mutableStateOf<String?>(null) }
-    var genreSortFilter by rememberSaveable { mutableStateOf("POPULAR") } // "POPULAR", "NEWEST", "RATING"
-    var genreTypeFilter by rememberSaveable { mutableStateOf("ALL") } // "ALL", "MOVIE", "TV"
-    var genreRecommendations by remember { mutableStateOf<List<TmdbItem>>(emptyList()) }
-    var isLoadingGenreRecommendations by remember { mutableStateOf(false) }
+    var genreSortFilter by rememberSaveable { mutableStateOf(CinemaSort.POPULAR) }
+    var genreTypeFilter by rememberSaveable { mutableStateOf(CinemaMediaFilter.ALL) }
+    var searchYear by rememberSaveable { mutableStateOf<Int?>(null) }
+    var genreYear by rememberSaveable { mutableStateOf<Int?>(null) }
+    var currentDateKey by remember { mutableStateOf(currentCinemaDateIso()) }
 
-    LaunchedEffect(selectedGenreFilter) {
-        val g = selectedGenreFilter
-        genreSortFilter = "POPULAR"
-        genreTypeFilter = "ALL"
-        if (g.isNullOrBlank()) {
-            genreRecommendations = emptyList()
-            isLoadingGenreRecommendations = false
-        } else {
-            isLoadingGenreRecommendations = true
-            try {
-                genreRecommendations = repository.getMediaByGenre(g)
-            } finally {
-                isLoadingGenreRecommendations = false
+    val feedRows = remember(repository) {
+        CinemaFeed.entries.associateWith { section -> CinemaFeedRowState(repository.cachedFeed(section)) }
+    }
+    for ((section, row) in feedRows) {
+        key(section) {
+            LaunchedEffect(repository, refreshTrigger, currentDateKey, row.retry) {
+                val force = refreshTrigger > 0 || row.retry > 0 || row.date != currentDateKey
+                row.date = currentDateKey
+                row.loading = true
+                row.error = null
+                try {
+                    repository.hydrateFeedCachesFromDisk()
+                    row.items = repository.cachedFeed(section)
+                    row.items = repository.getFeed(section, force)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    row.error = cinemaLoadError(context)
+                } finally {
+                    row.loading = false
+                }
             }
         }
     }
-
-    var isLoadingFeed by remember { mutableStateOf(recentlyReleased.isEmpty() && trendingMovies.isEmpty()) }
-    var currentDateKey by remember { mutableStateOf(currentCinemaDateIso()) }
-    var lastFeedDateKey by remember { mutableStateOf(currentDateKey) }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -197,7 +200,7 @@ fun MyCinemaScreen(
     var itemSources by remember { mutableStateOf<List<TorrentSource>>(emptyList()) }
     var isLoadingSources by remember { mutableStateOf(false) }
     var sourcesSearchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    var localOfflineRefreshTrigger by remember { mutableIntStateOf(0) }
+    val completedRevision by completedCinemaRevision.collectAsState()
     var selectedOfflineMovieForOptions by remember { mutableStateOf<OfflineCinemaMovie?>(null) }
     var movieToDelete by remember { mutableStateOf<OfflineCinemaMovie?>(null) }
     var movieForDetails by remember { mutableStateOf<OfflineCinemaMovie?>(null) }
@@ -224,167 +227,104 @@ fun MyCinemaScreen(
             .sortedBy { it.id }
             .joinToString("|") { "${it.id}:${it.status}:${it.savePath.orEmpty()}" }
     }
-    LaunchedEffect(refreshTrigger, offlineScanKey, localOfflineRefreshTrigger) {
+    LaunchedEffect(refreshTrigger, offlineScanKey, completedRevision) {
         delay(200)
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val files = completedCinemaFiles(context, cinemaDownloadsMap.values)
+            val previouslyShown = offlineMovies.associateBy { it.file.absolutePath }
+            val localRows = files.map { file ->
+                val cleanTitle = cleanMovieFileName(file.nameWithoutExtension)
+                previouslyShown[file.absolutePath] ?: OfflineCinemaMovie(
+                    file, cleanTitle.ifBlank { file.nameWithoutExtension },
+                    com.example.ymediaplayer.mycinema.service.formatTorrentBytes(file.length()), ""
+                )
+            }
+            offlineMovies = localRows
             val list = mutableListOf<OfflineCinemaMovie>()
-            val downloadDirs = listOfNotNull(
-                com.example.ymediaplayer.mycinema.service.TorrentEngine.getDownloadDir(context),
-                com.example.ymediaplayer.mycinema.service.TorrentEngine.getLegacyDownloadDir(context)
-            ).distinctBy { it.absolutePath }
-            val inProgressPaths = cinemaDownloadsMap.values.filter {
-                it.status != com.example.ymediaplayer.mycinema.service.TorrentDownloadState.Status.FINISHED
-            }.mapNotNull { it.savePath }.toSet()
-            val inProgressIds = cinemaDownloadsMap.values.filter {
-                it.status != com.example.ymediaplayer.mycinema.service.TorrentDownloadState.Status.FINISHED
-            }.map { it.id.lowercase() }.toSet()
-
-            for (downloadDir in downloadDirs) {
-                if (downloadDir.exists() && downloadDir.isDirectory) {
-                    downloadDir.walkTopDown().filter { file ->
-                        file.isFile && file.length() > 0 &&
-                        !file.name.endsWith(".part", ignoreCase = true) &&
-                        (file.extension.equals("mp4", true) ||
-                         file.extension.equals("mkv", true) ||
-                         file.extension.equals("webm", true) ||
-                         file.extension.equals("avi", true) ||
-                         file.extension.equals("mov", true) ||
-                         file.extension.equals("ts", true)) &&
-                        com.example.ymediaplayer.mycinema.service.TorrentEngine.getActiveTorrent(file.absolutePath) == null &&
-                        !inProgressPaths.contains(file.absolutePath) &&
-                        !inProgressIds.any { file.name.lowercase().contains(it) }
-                    }.forEach { file ->
-                    val isExplicitlyCompleted = appPreferences.isCinemaDownloadCompleted(file.absolutePath) ||
-                        cinemaDownloadsMap.values.any {
-                            it.status == com.example.ymediaplayer.mycinema.service.TorrentDownloadState.Status.FINISHED &&
-                            (it.savePath == file.absolutePath || it.title.equals(file.nameWithoutExtension, true))
-                        }
-
-                    val durationMs = try {
-                        val retriever = android.media.MediaMetadataRetriever()
-                        try {
-                            retriever.setDataSource(file.absolutePath)
-                            retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                        } finally {
-                            try { retriever.release() } catch (_: Exception) {}
-                        }
-                    } catch (_: Exception) { 0L }
-
-                    // Strict check: An offline movie must be fully completed and NOT an uncompleted sparse torrent file
-                    if (!isExplicitlyCompleted || com.example.ymediaplayer.mycinema.service.TorrentEngine.isSparseUncompletedFile(file)) {
-                        return@forEach
+            for (file in files) {
+                val durationMs = try {
+                    val retriever = android.media.MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(file.absolutePath)
+                        retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                    } finally {
+                        try { retriever.release() } catch (_: Exception) {}
                     }
+                } catch (_: Exception) { 0L }
 
-                    val sizeStr = com.example.ymediaplayer.mycinema.service.formatTorrentBytes(file.length())
-                    val durStr = if (durationMs > 0) {
-                        val totalSecs = durationMs / 1000
-                        val hrs = totalSecs / 3600
-                        val mins = (totalSecs % 3600) / 60
-                        if (hrs > 0) "${hrs}h ${mins}m" else "${mins}m"
-                    } else ""
+                val sizeStr = com.example.ymediaplayer.mycinema.service.formatTorrentBytes(file.length())
+                val durStr = if (durationMs > 0) {
+                    val totalSecs = durationMs / 1000
+                    val hrs = totalSecs / 3600
+                    val mins = (totalSecs % 3600) / 60
+                    if (hrs > 0) "${hrs}h ${mins}m" else "${mins}m"
+                } else ""
 
-                    val cleanTitle = cleanMovieFileName(file.nameWithoutExtension)
-                    var poster = appPreferences.getCinemaPoster(file.nameWithoutExtension)
-                        ?: appPreferences.getCinemaPoster(file.name)
-                        ?: appPreferences.getCinemaPoster(cleanTitle)
+                val cleanTitle = cleanMovieFileName(file.nameWithoutExtension)
+                var poster = appPreferences.getCinemaPoster(file.nameWithoutExtension)
+                    ?: appPreferences.getCinemaPoster(file.name)
+                    ?: appPreferences.getCinemaPoster(cleanTitle)
 
-                    if (poster.isNullOrBlank() && cleanTitle.isNotBlank()) {
-                        try {
-                            val searchResults = repository.search(cleanTitle)
-                            val match = searchResults.firstOrNull { !it.fullPosterUrl.isNullOrBlank() }
-                            if (match != null && !match.fullPosterUrl.isNullOrBlank()) {
-                                poster = match.fullPosterUrl
-                                appPreferences.saveCinemaPoster(cleanTitle, poster)
-                                appPreferences.saveCinemaPoster(file.nameWithoutExtension, poster)
-                                appPreferences.saveCinemaPoster(file.name, poster)
-                            }
-                        } catch (_: Exception) {}
-                    }
-
-                    list.add(
-                        OfflineCinemaMovie(
-                            file = file,
-                            title = if (cleanTitle.isNotBlank()) cleanTitle else file.nameWithoutExtension,
-                            sizeFormatted = sizeStr,
-                            durationFormatted = durStr,
-                            durationMs = durationMs,
-                            posterUrl = poster
-                        )
-                    )
+                if (poster.isNullOrBlank() && cleanTitle.isNotBlank()) {
+                    try {
+                        val searchResults = repository.search(cleanTitle)
+                        val match = searchResults.singleOrNull {
+                            it.baseDisplayName.equals(cleanTitle, ignoreCase = true)
+                        }
+                        if (match != null && !match.fullPosterUrl.isNullOrBlank()) {
+                            poster = match.fullPosterUrl
+                            appPreferences.saveCinemaPoster(file.nameWithoutExtension, poster)
+                            appPreferences.saveCinemaPoster(file.name, poster)
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     }
                 }
+
+                list.add(
+                    OfflineCinemaMovie(
+                        file = file,
+                        title = if (cleanTitle.isNotBlank()) cleanTitle else file.nameWithoutExtension,
+                        sizeFormatted = sizeStr,
+                        durationFormatted = durStr,
+                        durationMs = durationMs,
+                        posterUrl = poster
+                    )
+                )
             }
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                offlineMovies = list
-                    .distinctBy { runCatching { it.file.canonicalPath }.getOrDefault(it.file.absolutePath) }
-                    .sortedByDescending { it.file.lastModified() }
-            }
+            offlineMovies = list
         }
     }
 
-    // Load initial feed concurrently with structured concurrency
-    LaunchedEffect(refreshTrigger, currentDateKey) {
-        val force = refreshTrigger > 0 || currentDateKey != lastFeedDateKey
-        lastFeedDateKey = currentDateKey
-        if (!force && recentlyReleased.isEmpty() && trendingMovies.isEmpty()) {
-            repository.hydrateFeedCachesFromDisk()
-            val memRecent = repository.getMemoryCachedRecentlyReleased()
-            val memTrending = repository.getMemoryCachedTrendingMovies()
-            val memIndia = repository.getMemoryCachedTrendingIndia()
-            val memSeries = repository.getMemoryCachedTrendingSeries()
-            if (memRecent.isNotEmpty() || memTrending.isNotEmpty()) {
-                recentlyReleased = memRecent
-                trendingMovies = memTrending
-                trendingIndia = memIndia
-                trendingSeries = memSeries
-                isLoadingFeed = false
-            }
-        }
-        isLoadingFeed = recentlyReleased.isEmpty() && trendingMovies.isEmpty()
+    val request = when {
+        searchQuery.isNotBlank() -> CinemaBrowse(query = searchQuery.trim(), year = searchYear)
+        selectedGenreFilter != null -> CinemaBrowse(
+            genre = selectedGenreFilter, year = genreYear, sort = genreSortFilter, media = genreTypeFilter
+        )
+        else -> null
+    }
+    val browse = remember(repository, request) { CinemaBrowseState() }
+    LaunchedEffect(browse, browse.loadTrigger) {
+        val filters = request ?: return@LaunchedEffect
+        browse.loading = true
+        browse.error = null
         try {
-            coroutineScope {
-                val d1 = async { runCatching { repository.getRecentlyReleased(forceRefresh = force) }.getOrDefault(emptyList()) }
-                val d2 = async { runCatching { repository.getTrendingMovies(forceRefresh = force) }.getOrDefault(emptyList()) }
-                val d3 = async { runCatching { repository.getTrendingIndia(forceRefresh = force) }.getOrDefault(emptyList()) }
-                val d4 = async { runCatching { repository.getTrendingSeries(forceRefresh = force) }.getOrDefault(emptyList()) }
-                val d5 = async { runCatching { repository.getUpcomingMovies(filter = upcomingFilter, forceRefresh = force) }.getOrDefault(emptyList()) }
-
-                recentlyReleased = d1.await()
-                trendingMovies = d2.await()
-                trendingIndia = d3.await()
-                trendingSeries = d4.await()
-                upcomingMovies = d5.await()
-            }
-        } finally {
-            isLoadingFeed = false
-        }
-    }
-
-    // Refetch upcoming when filter changes
-    LaunchedEffect(upcomingFilter) {
-        isLoadingUpcoming = true
-        upcomingMovies = runCatching {
-            repository.getUpcomingMovies(filter = upcomingFilter, forceRefresh = false)
-        }.getOrDefault(emptyList())
-        isLoadingUpcoming = false
-    }
-
-    // Debounced search
-    LaunchedEffect(searchQuery) {
-        val trimmed = searchQuery.trim()
-        if (trimmed.isEmpty()) {
-            searchResults = emptyList()
-            isSearching = false
-        } else {
-            isSearching = true
-            delay(350)
-            searchResults = repository.search(trimmed)
-            isSearching = false
-            if (trimmed.length >= 2) {
-                delay(550)
-                appPreferences.addCinemaRecentSearch(trimmed)
+            val cursor = browse.nextPages
+            if (cursor == null && filters.query.isNotEmpty() && browse.loadTrigger == 0) delay(350)
+            val page = repository.browse(filters, cursor)
+            val merged = (browse.items + page.items).distinctBy { it.isSeries to it.id }
+            browse.items = if (filters.genre == null) merged else filters.sort.order(merged)
+            browse.nextPages = page.nextPages
+            if (cursor == null && filters.query.length >= 2) {
+                appPreferences.addCinemaRecentSearch(filters.query)
                 cinemaRecentSearches = appPreferences.getCinemaRecentSearches()
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            browse.error = cinemaLoadError(context)
+        } finally {
+            browse.loading = false
         }
     }
 
@@ -537,6 +477,9 @@ fun MyCinemaScreen(
                                 if (selectedGenreFilter.equals(genreName, ignoreCase = true)) {
                                     selectedGenreFilter = null
                                 } else {
+                                    genreSortFilter = CinemaSort.POPULAR
+                                    genreTypeFilter = CinemaMediaFilter.ALL
+                                    genreYear = null
                                     selectedGenreFilter = genreName
                                 }
                             }
@@ -545,230 +488,54 @@ fun MyCinemaScreen(
                 }
             }
 
-            // Secondary Filters Row (Active when a genre is selected)
-            AnimatedVisibility(
-                visible = !selectedGenreFilter.isNullOrBlank() && searchQuery.isBlank(),
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
-            ) {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
+            if (request != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    item {
-                        CinemaFilterOptionChip(
-                            label = "🔥 Popular",
-                            isSelected = genreSortFilter == "POPULAR",
-                            onClick = {
-                                view.performHaptic(HapticType.LIGHT)
-                                genreSortFilter = "POPULAR"
-                            }
-                        )
+                    if (request.genre != null) {
+                        CinemaDropdown(genreSortFilter.label, "Sort titles", CinemaSort.entries, { it.label }) { genreSortFilter = it }
+                        CinemaDropdown(genreTypeFilter.label, "Media type", CinemaMediaFilter.entries, { it.label }) { genreTypeFilter = it }
                     }
-                    item {
-                        CinemaFilterOptionChip(
-                            label = "📅 New to Old",
-                            isSelected = genreSortFilter == "NEWEST",
-                            onClick = {
-                                view.performHaptic(HapticType.LIGHT)
-                                genreSortFilter = "NEWEST"
-                            }
-                        )
+                    val years = remember(currentDateKey) {
+                        listOf(null) + ((currentDateKey.take(4).toInt() + 5) downTo 1888).toList()
                     }
-                    item {
-                        CinemaFilterOptionChip(
-                            label = "⭐ Top Rated",
-                            isSelected = genreSortFilter == "RATING",
-                            onClick = {
-                                view.performHaptic(HapticType.LIGHT)
-                                genreSortFilter = "RATING"
-                            }
-                        )
-                    }
-                    item {
-                        CinemaFilterOptionChip(
-                            label = "🎬 Movies",
-                            isSelected = genreTypeFilter == "MOVIE",
-                            onClick = {
-                                view.performHaptic(HapticType.LIGHT)
-                                genreTypeFilter = if (genreTypeFilter == "MOVIE") "ALL" else "MOVIE"
-                            }
-                        )
-                    }
-                    item {
-                        CinemaFilterOptionChip(
-                            label = "📺 Series",
-                            isSelected = genreTypeFilter == "TV",
-                            onClick = {
-                                view.performHaptic(HapticType.LIGHT)
-                                genreTypeFilter = if (genreTypeFilter == "TV") "ALL" else "TV"
-                            }
-                        )
+                    CinemaDropdown(request.year?.toString() ?: "Any year", "Release year", years, { it?.toString() ?: "Any year" }) {
+                        if (request.genre == null) searchYear = it else genreYear = it
                     }
                 }
             }
 
-            // Main Content Area (Hoisted scroll states survive Search and Genre toggles)
             val feedListState = androidx.compose.foundation.lazy.rememberLazyListState()
-            val searchGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
-            val genreGridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
-
-            if (searchQuery.isNotBlank()) {
-                // Search Results Grid
-                if (isSearching) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(
-                            color = c.accentBlue,
-                            strokeWidth = 3.dp,
-                            modifier = Modifier.size(36.dp)
-                        )
+            if (request != null) {
+                LazyVerticalGrid(
+                    state = key(request) { androidx.compose.foundation.lazy.grid.rememberLazyGridState() },
+                    columns = GridCells.Adaptive(minSize = adaptive.posterGridMinWidth),
+                    contentPadding = PaddingValues(start = adaptive.horizontalGutter, end = adaptive.horizontalGutter, top = 8.dp, bottom = 96.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (adaptive.isCompactNarrow) 8.dp else 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth().weight(1f)
+                ) {
+                    items(browse.items, key = { "${it.isSeries}_${it.id}" }) { item ->
+                        MyCinemaCard(item = item, onClick = { onMovieCardClick(item) })
                     }
-                } else if (searchResults.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "No movies or shows found for \"$searchQuery\"",
-                            color = c.textSecondary,
-                            fontSize = 14.sp
-                        )
-                    }
-                } else {
-                    LazyVerticalGrid(
-                        state = searchGridState,
-                        columns = GridCells.Adaptive(minSize = adaptive.posterGridMinWidth),
-                        contentPadding = PaddingValues(start = adaptive.horizontalGutter, end = adaptive.horizontalGutter, top = 8.dp, bottom = 96.dp),
-                        horizontalArrangement = Arrangement.spacedBy(if (adaptive.isCompactNarrow) 8.dp else 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        itemsIndexed(searchResults, key = { idx, it -> "${idx}_${it.mediaType}_${it.id}" }) { _, item ->
-                            MyCinemaCard(item = item, onClick = { onMovieCardClick(item) })
-                        }
-                    }
-                }
-            } else if (!selectedGenreFilter.isNullOrBlank()) {
-                // Genre-specific Media Grid with active filters
-                val currentGenre = selectedGenreFilter!!
-                val displayedGenreItems = remember(genreRecommendations, genreSortFilter, genreTypeFilter) {
-                    var items = genreRecommendations
-                    if (genreTypeFilter == "MOVIE") {
-                        items = items.filter { it.mediaType.equals("movie", ignoreCase = true) }
-                    } else if (genreTypeFilter == "TV") {
-                        items = items.filter { it.mediaType.equals("tv", ignoreCase = true) }
-                    }
-                    when (genreSortFilter) {
-                        "NEWEST" -> items.sortedByDescending { it.releaseDate ?: it.firstAirDate ?: "" }
-                        "RATING" -> items.sortedByDescending { it.voteAverage }
-                        else -> items
-                    }
-                }
-
-                if (isLoadingGenreRecommendations) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(
-                            color = c.accentBlue,
-                            strokeWidth = 3.dp,
-                            modifier = Modifier.size(36.dp)
-                        )
-                    }
-                } else if (displayedGenreItems.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = "No titles found in $currentGenre",
-                                color = c.textSecondary,
-                                fontSize = 14.sp
-                            )
-                            if (genreTypeFilter != "ALL" || genreSortFilter != "POPULAR") {
-                                Surface(
-                                    onClick = {
-                                        genreTypeFilter = "ALL"
-                                        genreSortFilter = "POPULAR"
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = c.accentBlue.copy(alpha = 0.15f),
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, c.accentBlue)
-                                ) {
-                                    Text(
-                                        text = "Reset Filters",
-                                        color = c.accentBlue,
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                                    )
-                                }
+                    item(key = "browse_status", span = { GridItemSpan(maxLineSpan) }) {
+                        when {
+                            browse.error != null -> CinemaLoadNotice(browse.error.orEmpty(), onRetry = { browse.loadTrigger++ })
+                            browse.loading -> CinemaLoadNotice(if (browse.items.isEmpty()) "Loading titles…" else "Loading more titles…", loading = true)
+                            browse.nextPages?.isNotEmpty() == true && browse.items.isEmpty() -> {
+                                TextButton(onClick = { browse.loadTrigger++ }) { Text("Load more results") }
                             }
-                        }
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "${displayedGenreItems.size} ${currentGenre.uppercase()} TITLES",
-                                color = c.textSecondary,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.5.sp
-                            )
-                            Text(
-                                text = "Show All Feed",
-                                color = c.accentBlue,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable {
-                                        view.performHaptic(HapticType.LIGHT)
-                                        selectedGenreFilter = null
-                                    }
-                                    .padding(horizontal = 6.dp, vertical = 4.dp)
-                            )
-                        }
-
-                        LazyVerticalGrid(
-                            state = genreGridState,
-                            columns = GridCells.Adaptive(minSize = adaptive.posterGridMinWidth),
-                            contentPadding = PaddingValues(start = adaptive.horizontalGutter, end = adaptive.horizontalGutter, top = 6.dp, bottom = 96.dp),
-                            horizontalArrangement = Arrangement.spacedBy(if (adaptive.isCompactNarrow) 8.dp else 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            itemsIndexed(displayedGenreItems, key = { idx, it -> "genre_grid_${idx}_${it.mediaType}_${it.id}" }) { _, item ->
-                                MyCinemaCard(item = item, onClick = { onMovieCardClick(item) })
+                            browse.nextPages?.isNotEmpty() == true -> {
+                                val next = browse.nextPages
+                                LaunchedEffect(browse, next) { browse.loadTrigger++ }
+                                CinemaLoadNotice("Loading more titles…", loading = true)
                             }
+                            browse.items.isEmpty() -> CinemaLoadNotice(
+                                if (request.genre != null) "No ${request.genre.lowercase()} titles match these filters"
+                                else "No movies or series match this search"
+                            )
                         }
                     }
                 }
@@ -804,122 +571,31 @@ fun MyCinemaScreen(
                         }
                     }
 
-                    // 1. Recently Released (Movies & Web Series)
-                    if (recentlyReleased.isNotEmpty()) {
-                        item(key = "section_recently_released") {
-                            SectionHeader(title = "🆕 RECENTLY RELEASED")
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                itemsIndexed(recentlyReleased, key = { idx, item -> "recent_${idx}_${item.mediaType}_${item.id}" }, contentType = { _, _ -> "mycinema_card" }) { _, item ->
-                                    MyCinemaCard(item = item, onClick = { onMovieCardClick(item) }, modifier = Modifier.width(movieCardWidth))
+                    for ((section, row) in feedRows) {
+                        item(key = section.cacheKey) {
+                            Spacer(Modifier.height(12.dp))
+                            SectionHeader(title = section.title)
+                            if (row.items.isNotEmpty()) {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    items(row.items, key = { "${it.isSeries}_${it.id}" }, contentType = { "mycinema_card" }) { item ->
+                                        MyCinemaCard(
+                                            item = item,
+                                            onClick = { onMovieCardClick(item) },
+                                            showReleaseDate = section == CinemaFeed.UPCOMING,
+                                            showPremiereDate = section == CinemaFeed.RECENT,
+                                            modifier = Modifier.width(movieCardWidth)
+                                        )
+                                    }
                                 }
                             }
-                        }
-                    }
 
-                    // 2. Trending Worldwide
-                    if (trendingMovies.isNotEmpty()) {
-                        item(key = "section_trending_movies") {
-                            Spacer(Modifier.height(18.dp))
-                            SectionHeader(title = "🔥 TRENDING MOVIES")
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                itemsIndexed(trendingMovies, key = { idx, item -> "trend_m_${idx}_${item.id}" }, contentType = { _, _ -> "mycinema_card" }) { _, item ->
-                                    MyCinemaCard(item = item, onClick = { onMovieCardClick(item) }, modifier = Modifier.width(movieCardWidth))
-                                }
-                            }
-                        }
-                    }
-
-                    // 3. Popular in India
-                    if (trendingIndia.isNotEmpty()) {
-                        item(key = "section_trending_india") {
-                            Spacer(Modifier.height(18.dp))
-                            SectionHeader(title = "🇮🇳 POPULAR IN INDIA")
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                itemsIndexed(trendingIndia, key = { idx, item -> "trend_in_${idx}_${item.id}" }, contentType = { _, _ -> "mycinema_card" }) { _, item ->
-                                    MyCinemaCard(item = item, onClick = { onMovieCardClick(item) }, modifier = Modifier.width(movieCardWidth))
-                                }
-                            }
-                        }
-                    }
-
-                    // 4. Trending Series
-                    if (trendingSeries.isNotEmpty()) {
-                        item(key = "section_trending_series") {
-                            Spacer(Modifier.height(18.dp))
-                            SectionHeader(title = "📺 TOP WEB SERIES")
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                itemsIndexed(trendingSeries, key = { idx, item -> "trend_s_${idx}_${item.id}" }, contentType = { _, _ -> "mycinema_card" }) { _, item ->
-                                    MyCinemaCard(item = item, onClick = { onMovieCardClick(item) }, modifier = Modifier.width(movieCardWidth))
-                                }
-                            }
-                        }
-                    }
-
-                    // 5. Upcoming Movies
-                    item(key = "section_upcoming") {
-                        Spacer(Modifier.height(18.dp))
-                        SectionHeader(title = "📅 UPCOMING MOVIES")
-
-                        if (isLoadingUpcoming) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(140.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                CircularProgressIndicator(color = c.accentBlue, modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
-                            }
-                        } else if (upcomingMovies.isEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                contentAlignment = Alignment.CenterStart
-                            ) {
-                                Text(
-                                    text = "No upcoming movies found after today",
-                                    color = c.textSecondary,
-                                    fontSize = 12.5.sp
-                                )
-                            }
-                        } else {
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                itemsIndexed(upcomingMovies, key = { idx, item -> "upcoming_${idx}_${item.id}" }) { _, item ->
-                                    MyCinemaCard(
-                                        item = item,
-                                        onClick = { onMovieCardClick(item) },
-                                        showReleaseDate = true,
-                                        modifier = Modifier.width(movieCardWidth)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (isLoadingFeed && recentlyReleased.isEmpty() && trendingMovies.isEmpty()) {
-                        item {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(280.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                CircularProgressIndicator(color = c.accentBlue, modifier = Modifier.size(32.dp))
+                            when {
+                                row.error != null -> CinemaLoadNotice(row.error.orEmpty(), onRetry = { row.retry++ })
+                                row.loading && row.items.isEmpty() -> CinemaLoadNotice("Loading…", loading = true)
+                                row.items.isEmpty() -> CinemaLoadNotice("No titles currently listed")
                             }
                         }
                     }
@@ -962,6 +638,9 @@ fun MyCinemaScreen(
                     },
                     onGenreClick = { clickedGenre ->
                         searchQuery = ""
+                        genreSortFilter = CinemaSort.POPULAR
+                        genreTypeFilter = CinemaMediaFilter.ALL
+                        genreYear = null
                         selectedGenreFilter = clickedGenre
                         activeDetailItem = null
                     }
@@ -1085,7 +764,7 @@ fun MyCinemaScreen(
                                     }
                                 } catch (_: Exception) {}
                                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                    localOfflineRefreshTrigger++
+                                    notifyCompletedCinemaChanged()
                                     com.example.ymediaplayer.ui.AppToast.show(
                                         context,
                                         if (deleted) "Deleted: ${target.title}" else "Could not delete: ${target.title}"
@@ -1159,6 +838,7 @@ private fun MyCinemaCard(
     item: TmdbItem,
     onClick: () -> Unit,
     showReleaseDate: Boolean = false,
+    showPremiereDate: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val c = LocalAppColors.current
@@ -1239,18 +919,17 @@ private fun MyCinemaCard(
 
             // Bottom Release Date Banner (for upcoming movies)
             if (showReleaseDate && item.formattedReleaseDate.isNotEmpty()) {
-                val isOtt = item.ottPlatformHint != null && item.ottPlatformHint != "Theatres"
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .background(if (isOtt) Color(0xFF0277BD).copy(alpha = 0.90f) else Color.Black.copy(alpha = 0.85f))
+                        .background(Color.Black.copy(alpha = 0.85f))
                         .padding(vertical = 3.5.dp, horizontal = 4.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = if (isOtt) "📺 ${item.ottPlatformHint} • ${item.formattedReleaseDate}" else "🎬 Theatres • ${item.formattedReleaseDate}",
-                        color = if (isOtt) Color(0xFFE1F5FE) else Color(0xFFFFD54F),
+                        text = item.formattedReleaseDate,
+                        color = Color(0xFFFFD54F),
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -1275,15 +954,16 @@ private fun MyCinemaCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            if (item.displayYear.isNotEmpty()) {
+            val dateLabel = if (showPremiereDate) item.formattedReleaseDate else item.displayYear
+            if (dateLabel.isNotEmpty()) {
                 Text(
-                    text = item.displayYear,
+                    text = dateLabel,
                     color = c.textSecondary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium
                 )
             }
-            if (item.isSeries) {
+            if (item.isSeries && !showPremiereDate) {
                 Text(
                     text = "• Web Series",
                     color = Color(0xFFCE93D8),
@@ -1439,42 +1119,65 @@ private fun CinemaPillChip(
     }
 }
 
+private class CinemaFeedRowState(initial: List<TmdbItem>) {
+    var items by mutableStateOf(initial)
+    var loading by mutableStateOf(true)
+    var error by mutableStateOf<String?>(null)
+    var retry by mutableIntStateOf(0)
+    var date = currentCinemaDateIso()
+}
+
+private class CinemaBrowseState {
+    var items by mutableStateOf<List<TmdbItem>>(emptyList())
+    var nextPages by mutableStateOf<Map<String, Int>?>(null)
+    var loading by mutableStateOf(true)
+    var error by mutableStateOf<String?>(null)
+    var loadTrigger by mutableIntStateOf(0)
+}
+
+internal fun cinemaLoadError(context: Context): String {
+    val connectivity = context.getSystemService(ConnectivityManager::class.java)
+    val capabilities = connectivity?.getNetworkCapabilities(connectivity.activeNetwork)
+    return if (capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) != true) {
+        "You're offline. Check your connection."
+    } else {
+        "Couldn't load from TMDB. Try again."
+    }
+}
+
 @Composable
-private fun CinemaFilterOptionChip(
-    label: String,
-    isSelected: Boolean,
-    onClick: () -> Unit
-) {
-    val c = LocalAppColors.current
-    val background by animateColorAsState(
-        if (isSelected) c.accentBlue.copy(alpha = if (c.isDark) 0.28f else 0.18f)
-        else c.cardBgElevated,
-        tween(220, easing = FastOutSlowInEasing), label = "cinemaFilterBackground"
-    )
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier
-            .heightIn(min = 40.dp)
-            .holdActionHint {
-                if (isSelected) "Movie filter $label is active"
-                else "Sort/filter MYCinema by $label"
-            },
-        color = background,
-        border = if (isSelected) {
-            androidx.compose.foundation.BorderStroke(1.2.dp, c.accentBlue)
-        } else {
-            androidx.compose.foundation.BorderStroke(1.dp, c.glassBorder.copy(alpha = 0.6f))
-        }
+internal fun CinemaLoadNotice(message: String, loading: Boolean = false, onRetry: (() -> Unit)? = null) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = label,
-            color = if (isSelected) c.accentBlue else c.textSecondary,
-            fontSize = 11.5.sp,
-            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
-                .wrapContentHeight(Alignment.CenterVertically)
-        )
+        if (loading) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+        Text(message, color = LocalAppColors.current.textSecondary, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        if (onRetry != null) TextButton(onClick = onRetry) { Text("Retry") }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun <T> CinemaDropdown(label: String, description: String, options: List<T>, optionLabel: (T) -> String, onSelect: (T) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { expanded = true }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+            Text(label, fontSize = 12.sp, maxLines = 1)
+            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = description, modifier = Modifier.size(16.dp))
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, modifier = Modifier.heightIn(max = 280.dp)) {
+            options.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(optionLabel(option)) },
+                    onClick = {
+                        expanded = false
+                        onSelect(option)
+                    }
+                )
+            }
+        }
     }
 }
 

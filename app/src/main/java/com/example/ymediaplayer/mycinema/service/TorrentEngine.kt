@@ -181,13 +181,13 @@ object TorrentEngine {
     /**
      * Checks if a file on disk is an uncompleted sparse torrent pre-allocation (all zeroes / parts file present).
      */
-    fun isSparseUncompletedFile(file: java.io.File): Boolean {
+    fun isSparseUncompletedFile(file: java.io.File, checkPartsFile: Boolean = true): Boolean {
         if (!file.exists() || !file.isFile) return true
         if (file.length() < 1024L) return true
 
         // Check if any matching .parts file exists in the directory
         val dir = file.parentFile
-        if (dir != null && dir.exists()) {
+        if (checkPartsFile && dir != null && dir.exists()) {
             val partsFiles = dir.listFiles { _, name -> name.endsWith(".parts", ignoreCase = true) }
             if (!partsFiles.isNullOrEmpty()) {
                 return true
@@ -1283,6 +1283,35 @@ object TorrentEngine {
                 else TorrentDownloadState.Status.DOWNLOADING)
             }
         } catch (_: Throwable) {}
+    }
+
+    @Synchronized
+    fun retryDownload(context: Context, hash: String) {
+        val id = normalizeInfoHash(hash) ?: return
+        val state = _downloads.value[id] ?: return
+        if (state.isStream || state.status != TorrentDownloadState.Status.ERROR) return
+        val prefs = com.example.ymediaplayer.data.AppPreferences(context)
+        if (prefs.isWifiOnlyDownloadEnabled() && !isConnectedToWifi(context)) {
+            updateState(id) { it.copy(error = "Connect to Wi-Fi to retry this download") }
+            return
+        }
+
+        try {
+            val handle = sessionManager?.find(Sha1Hash.parseHex(id))
+            if (handle != null && handle.isValid) {
+                updateState(id) { it.copy(status = TorrentDownloadState.Status.CONNECTING, error = null) }
+                handle.swig().clear_error()
+                handle.resume()
+                startProgressTicker()
+            } else {
+                val source = TorrentSource(title = state.title, quality = "", size = "", magnet = state.magnet, seeds = 0)
+                if (startDownload(context, source, state.title, isSequential = state.isSequential) == null) {
+                    _downloads.update { it + (id to state.copy(error = "Could not restart this download")) }
+                }
+            }
+        } catch (_: Exception) {
+            updateState(id) { it.copy(status = TorrentDownloadState.Status.ERROR, error = "Could not restart this download") }
+        }
     }
 
     fun setSequential(hash: String, sequential: Boolean) {

@@ -58,6 +58,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.*
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -406,17 +407,17 @@ fun MusicScreen(
     var onlineError by remember { mutableStateOf<String?>(null) }
     var onlineReloadNonce by remember { mutableIntStateOf(0) }
     var lastDebouncedSearchQuery by remember { mutableStateOf("") }
-    var selectedOnlineSource by remember { mutableStateOf(OnlineMusicSource.JIOSAAVN) }
+    var selectedOnlineSource by rememberSaveable { mutableStateOf(OnlineMusicSource.JIOSAAVN) }
     var selectedOnlineSection by remember { mutableStateOf(OnlineLibrarySection.DISCOVER) }
     var onlineHistorySongs by remember { mutableStateOf<List<MusicItem>>(emptyList()) }
     var onlineFavoriteSongs by remember { mutableStateOf<List<MusicItem>>(emptyList()) }
     val onlineFavoriteUris = remember(onlineFavoriteSongs) {
         onlineFavoriteSongs.mapTo(HashSet()) { it.uri.toString() }
     }
-    var selectedOnlineVibe by remember { mutableStateOf(OnlineVibeFilter.TRENDING) }
-    var selectedOnlineLanguage by remember { mutableStateOf(OnlineLanguage.ALL) }
-    var selectedOnlineWindow by remember { mutableStateOf(OnlineChartWindow.DAY) }
-    var selectedOnlineCountry by remember { mutableStateOf(OnlineCountry.INDIA) }
+    var selectedOnlineVibe by rememberSaveable { mutableStateOf(OnlineVibeFilter.TRENDING) }
+    var selectedOnlineLanguage by rememberSaveable { mutableStateOf(OnlineLanguage.ALL) }
+    var selectedOnlineWindow by rememberSaveable { mutableStateOf(OnlineChartWindow.DAY) }
+    var selectedOnlineCountry by rememberSaveable { mutableStateOf(OnlineCountry.INDIA) }
     var showOnlineCountryMenu by remember { mutableStateOf(false) }
     var selectedOnlineSearchTab by remember { mutableStateOf(OnlineSearchTab.SONGS) }
     var onlineSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -583,6 +584,14 @@ fun MusicScreen(
     var onlineCanLoadMore by remember { mutableStateOf(true) }
     var onlineNextChartOffset by remember { mutableIntStateOf(-1) }
     var onlineNextExtraPage by remember { mutableIntStateOf(0) }
+    val onlineRequestKey = listOf(
+        selectedOnlineSource.name, searchQuery.trim(), selectedOnlineSearchTab.name,
+        selectedOnlineVibe, selectedOnlineLanguage, selectedOnlineWindow, selectedOnlineCountry.code
+    ).joinToString("|")
+    val latestOnlineRequestKey by rememberUpdatedState(onlineRequestKey)
+    var shownDiscoveryKey by remember { mutableStateOf<String?>(null) }
+    var discoveryRanks by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+
     LaunchedEffect(
         isTabSelected,
         musicMode,
@@ -596,19 +605,11 @@ fun MusicScreen(
         onlineReloadNonce
     ) {
         if (musicMode != "ONLINE") return@LaunchedEffect
-        if (!isTabSelected && onlineSongs.isEmpty() && onlineCollections.isEmpty()) return@LaunchedEffect
+        if (!isTabSelected) return@LaunchedEffect
         val trimmedQuery = searchQuery.trim()
-        val requestKey = listOf(
-            selectedOnlineSource.name,
-            trimmedQuery,
-            selectedOnlineSearchTab.name,
-            selectedOnlineVibe,
-            selectedOnlineLanguage,
-            selectedOnlineWindow,
-            selectedOnlineCountry.code
-        ).joinToString("|")
+        val requestKey = onlineRequestKey
         val isManualReload = lastLoadedReloadNonce >= 0 && onlineReloadNonce != lastLoadedReloadNonce
-        if (!isManualReload && requestKey == lastLoadedOnlineKey && onlineError == null) {
+        if (trimmedQuery.isNotEmpty() && !isManualReload && requestKey == lastLoadedOnlineKey && onlineError == null) {
             return@LaunchedEffect
         }
         selectedOnlineCollection = null
@@ -616,88 +617,105 @@ fun MusicScreen(
         onlineCollectionError = null
         isOnlineLoading = true
         onlineError = null
-        if (trimmedQuery.isNotBlank()) {
-            if (selectedOnlineSearchTab == OnlineSearchTab.SONGS) {
-                onlineCollections = emptyList()
-                onlineSongs = emptyList()
-            } else {
-                onlineSongs = emptyList()
-                onlineCollections = emptyList()
-            }
-            if (lastDebouncedSearchQuery != trimmedQuery) {
-                delay(350L)
-                lastDebouncedSearchQuery = trimmedQuery
-            }
-            if (selectedOnlineSearchTab == OnlineSearchTab.SONGS) {
-                onlineRepository.searchSongs(
-                    source = selectedOnlineSource,
-                    query = trimmedQuery,
-                    forceRefresh = isManualReload
-                ).fold(
-                    onSuccess = { tracks ->
-                        onlineSongs = tracks
-                        lastLoadedOnlineKey = requestKey
-                        lastLoadedReloadNonce = onlineReloadNonce
-                    },
-                    onFailure = { error ->
-                        onlineSongs = emptyList()
-                        onlineError = error.message ?: "Could not search online songs"
-                    }
-                )
-            } else {
-                onlineRepository.searchCollections(
-                    source = selectedOnlineSource,
-                    query = trimmedQuery,
-                    tab = selectedOnlineSearchTab,
-                    forceRefresh = isManualReload
-                ).fold(
-                    onSuccess = { cols ->
-                        onlineCollections = cols
-                        lastLoadedOnlineKey = requestKey
-                        lastLoadedReloadNonce = onlineReloadNonce
-                    },
-                    onFailure = { error ->
-                        onlineCollections = emptyList()
-                        onlineError = error.message ?: "Could not search ${selectedOnlineSearchTab.label.lowercase()}"
-                    }
-                )
-            }
-            if (trimmedQuery.length >= 2) {
-                delay(450L)
-                appPreferences.addOnlineRecentSearch(trimmedQuery)
-                onlineRecentSearches = appPreferences.getOnlineRecentSearches()
-            }
-        } else {
-            lastDebouncedSearchQuery = ""
-            onlineCollections = emptyList()
-            isOnlineLoadingMore = false
-            onlineCanLoadMore = true
-            onlineNextChartOffset = -1
-            onlineNextExtraPage = 0
-            onlineRepository.getDiscoveryPage(
-                source = selectedOnlineSource,
-                vibe = selectedOnlineVibe,
-                language = selectedOnlineLanguage,
-                window = selectedOnlineWindow,
-                pageSize = 25,
-                forceRefresh = isManualReload,
-                country = selectedOnlineCountry
-            ).fold(
-                onSuccess = { page ->
-                    onlineSongs = page.tracks
-                    onlineNextChartOffset = page.nextChartOffset
-                    onlineNextExtraPage = page.nextExtraPage
-                    onlineCanLoadMore = page.hasMore
-                    lastLoadedOnlineKey = requestKey
-                    lastLoadedReloadNonce = onlineReloadNonce
-                },
-                onFailure = { error ->
-                    onlineCanLoadMore = false
-                    onlineError = error.message ?: "Could not load online music"
+        try {
+            if (trimmedQuery.isNotBlank()) {
+                shownDiscoveryKey = null
+                if (selectedOnlineSearchTab == OnlineSearchTab.SONGS) {
+                    onlineCollections = emptyList()
+                    onlineSongs = emptyList()
+                } else {
+                    onlineSongs = emptyList()
+                    onlineCollections = emptyList()
                 }
-            )
+                if (lastDebouncedSearchQuery != trimmedQuery) {
+                    delay(350L)
+                    lastDebouncedSearchQuery = trimmedQuery
+                }
+                if (selectedOnlineSearchTab == OnlineSearchTab.SONGS) {
+                    onlineRepository.searchSongs(
+                        source = selectedOnlineSource,
+                        query = trimmedQuery,
+                        forceRefresh = isManualReload
+                    ).fold(
+                        onSuccess = { tracks ->
+                            onlineSongs = tracks
+                            lastLoadedOnlineKey = requestKey
+                            lastLoadedReloadNonce = onlineReloadNonce
+                        },
+                        onFailure = { error ->
+                            onlineSongs = emptyList()
+                            onlineError = error.message ?: "Could not search online songs"
+                        }
+                    )
+                } else {
+                    onlineRepository.searchCollections(
+                        source = selectedOnlineSource,
+                        query = trimmedQuery,
+                        tab = selectedOnlineSearchTab,
+                        forceRefresh = isManualReload
+                    ).fold(
+                        onSuccess = { cols ->
+                            onlineCollections = cols
+                            lastLoadedOnlineKey = requestKey
+                            lastLoadedReloadNonce = onlineReloadNonce
+                        },
+                        onFailure = { error ->
+                            onlineCollections = emptyList()
+                            onlineError = error.message ?: "Could not search ${selectedOnlineSearchTab.label.lowercase()}"
+                        }
+                    )
+                }
+                if (trimmedQuery.length >= 2) {
+                    delay(450L)
+                    appPreferences.addOnlineRecentSearch(trimmedQuery)
+                    onlineRecentSearches = appPreferences.getOnlineRecentSearches()
+                }
+            } else {
+                lastDebouncedSearchQuery = ""
+                onlineCollections = emptyList()
+                isOnlineLoadingMore = false
+                onlineCanLoadMore = false
+                if (shownDiscoveryKey != requestKey) {
+                    onlineSongs = emptyList()
+                    discoveryRanks = emptyMap()
+                }
+                onlineRepository.getDiscoveryPage(
+                    source = selectedOnlineSource,
+                    vibe = selectedOnlineVibe,
+                    language = selectedOnlineLanguage,
+                    window = selectedOnlineWindow,
+                    pageSize = 25,
+                    forceRefresh = isManualReload,
+                    country = selectedOnlineCountry,
+                    onPreview = { page ->
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                            if (latestOnlineRequestKey == requestKey) {
+                                shownDiscoveryKey = requestKey
+                                onlineSongs = page.tracks
+                                discoveryRanks = page.chartRanks
+                            }
+                        }
+                    }
+                ).fold(
+                    onSuccess = { page ->
+                        shownDiscoveryKey = requestKey
+                        onlineSongs = page.tracks
+                        discoveryRanks = page.chartRanks
+                        onlineNextChartOffset = page.nextChartOffset
+                        onlineNextExtraPage = page.nextExtraPage
+                        onlineCanLoadMore = page.hasMore
+                        lastLoadedOnlineKey = requestKey
+                        lastLoadedReloadNonce = onlineReloadNonce
+                    },
+                    onFailure = { error ->
+                        lastLoadedReloadNonce = onlineReloadNonce
+                        onlineError = error.message ?: "Could not load online music"
+                    }
+                )
+            }
+        } finally {
+            isOnlineLoading = false
         }
-        isOnlineLoading = false
     }
 
     LaunchedEffect(selectedOnlineCollection, onlineCollectionReloadNonce) {
@@ -1305,9 +1323,11 @@ fun MusicScreen(
         onlineSongs.size,
         isOnlineLoading,
         onlineCanLoadMore,
-        lastLoadedOnlineKey
+        lastLoadedOnlineKey,
+        onlineRequestKey,
+        isTabSelected
     ) {
-        if (musicMode != "ONLINE" ||
+        if (!isTabSelected || musicMode != "ONLINE" ||
             searchQuery.isNotBlank() ||
             selectedOnlineSection != OnlineLibrarySection.DISCOVER ||
             selectedOnlineCollection != null ||
@@ -1317,7 +1337,7 @@ fun MusicScreen(
         ) {
             return@LaunchedEffect
         }
-        val captureKey = lastLoadedOnlineKey ?: return@LaunchedEffect
+        val captureKey = lastLoadedOnlineKey?.takeIf { it == onlineRequestKey } ?: return@LaunchedEffect
         snapshotFlow {
             val layoutInfo = onlineFeedListState.layoutInfo
             val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -1337,7 +1357,7 @@ fun MusicScreen(
                     nextExtraPage = onlineNextExtraPage,
                     pageSize = 25
                 )
-                if (captureKey == lastLoadedOnlineKey) {
+                if (captureKey == lastLoadedOnlineKey && captureKey == latestOnlineRequestKey) {
                     res.fold(
                         onSuccess = { page ->
                             if (page.tracks.isNotEmpty()) {
@@ -1345,6 +1365,7 @@ fun MusicScreen(
                                 val freshOnly = page.tracks.filter { existingUris.add(it.uri) }
                                 if (freshOnly.isNotEmpty()) {
                                     onlineSongs = onlineSongs + freshOnly
+                                    discoveryRanks = discoveryRanks + page.chartRanks
                                 }
                             }
                             onlineNextChartOffset = page.nextChartOffset
@@ -2066,6 +2087,7 @@ fun MusicScreen(
                     activeCollection != null -> onlineCollectionSongs
                     showingPersonalOnlineTab && selectedOnlineSection == OnlineLibrarySection.HISTORY -> onlineHistorySongs
                     showingPersonalOnlineTab && selectedOnlineSection == OnlineLibrarySection.FAVORITES -> onlineFavoriteSongs
+                    searchQuery.isBlank() && shownDiscoveryKey != onlineRequestKey -> emptyList()
                     else -> onlineSongs
                 }
                 val showingCollections = activeCollection == null &&
@@ -2075,7 +2097,7 @@ fun MusicScreen(
                 val activeListEmpty = if (showingCollections) onlineCollections.isEmpty() else visibleSongs.isEmpty()
 
                 when {
-                    activeCollection == null && !showingPersonalOnlineTab && loadingNow && activeListEmpty -> {
+                    activeCollection == null && !showingPersonalOnlineTab && loadingNow && activeListEmpty && searchQuery.isNotBlank() -> {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(color = c.accentBlue, strokeWidth = 3.dp)
                         }
@@ -2129,7 +2151,7 @@ fun MusicScreen(
                             Text("No ${selectedOnlineSearchTab.label.lowercase()} found", color = c.textSecondary, fontSize = 14.sp)
                         }
                     }
-                    activeCollection == null && !showingCollections && visibleSongs.isEmpty() -> {
+                    activeCollection == null && !showingCollections && visibleSongs.isEmpty() && !loadingNow -> {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text("No online tracks found", color = c.textSecondary, fontSize = 14.sp)
                         }
@@ -2360,7 +2382,7 @@ fun MusicScreen(
                         } else {
                             items(
                                 count = visibleSongs.size,
-                                key = { idx -> "online_${visibleSongs[idx].uri}_$idx" },
+                                key = { idx -> if (showRanked) "ranked_${visibleSongs[idx].uri}" else "online_${visibleSongs[idx].uri}_$idx" },
                                 contentType = { "music_row" }
                             ) { idx ->
                                 val song = visibleSongs[idx]
@@ -2387,7 +2409,7 @@ fun MusicScreen(
                                     isPlaying = isPlaying && isCurrent,
                                     isFavorite = isSongFavorite(song),
                                     playCountBadge = historyBadge,
-                                    rank = if (showRanked) idx + 1 else null,
+                                    rank = if (showRanked) discoveryRanks[song.uri.toString()] ?: (idx + 1).takeIf { discoveryRanks.isEmpty() } else null,
                                     onFavoriteToggle = { toggleSongFavorite(song) },
                                     onLongClick = { onlineSongForOptions = song },
                                     onMoreClick = { onlineSongForOptions = song },
@@ -9573,7 +9595,6 @@ private fun InstagramStoryLyricsBanner(
                                 fallbackText = targetLine.text,
                                 posProvider = posProvider,
                                 accentColor = accentColor,
-                                pastelRose = pastelRose,
                                 isCompactStory = true,
                                 useDarkText = !isDarkCard
                             )
@@ -10159,7 +10180,6 @@ private fun KaraokeSyncedLyricsView(
                                         fallbackText = line.text,
                                         posProvider = posProvider,
                                         accentColor = accentColor,
-                                        pastelRose = pastelRose,
                                         useDarkText = !isDarkLyrics
                                     )
                                 } else {
@@ -10224,14 +10244,13 @@ private fun SyncedWordHighlightedLine(
     fallbackText: String,
     posProvider: () -> Long,
     accentColor: Color,
-    pastelRose: Color,
     isCompactStory: Boolean = false,
     useDarkText: Boolean = false
 ) {
     val doneInk = if (useDarkText) Color(0xFF0F172A) else Color.White
     val idleInk = if (useDarkText) Color(0xFF0F172A).copy(alpha = 0.45f) else Color.White.copy(alpha = 0.50f)
-    val sweepHighlightA = if (useDarkText) Color(0xFF0284C7) else Color(0xFF56F0FF)
-    val sweepHighlightB = if (useDarkText) Color(0xFFD81B60) else Color(0xFFFF66B8)
+    val sweepHighlightA = if (useDarkText) Color(0xFF006AA9) else Color(0xFF50F4FF)
+    val sweepHighlightB = if (useDarkText) Color(0xFFC21868) else Color(0xFFFF69BD)
 
     val textSize = when {
         !isCompactStory -> 17.5.sp
@@ -10258,7 +10277,6 @@ private fun SyncedWordHighlightedLine(
         )
         return
     }
-    val smoothPosMs = posProvider()
     val cornerRadius = if (isCompactStory) 7.dp else 9.dp
     val maxLiftDp = if (isCompactStory) 1.4.dp else 2.2.dp
     val maxScaleDelta = if (isCompactStory) 0.06f else 0.085f
@@ -10271,86 +10289,115 @@ private fun SyncedWordHighlightedLine(
         verticalArrangement = Arrangement.spacedBy(if (isCompactStory) 2.dp else 5.dp),
         maxLines = if (isCompactStory) 2 else Int.MAX_VALUE
     ) {
-        words.forEach { word ->
-            val duration = (word.endMs - word.startMs).coerceAtLeast(140L)
-            val progress = ((smoothPosMs - word.startMs).toFloat() / duration.toFloat()).coerceIn(0f, 1f)
-            val isCompleted = smoothPosMs >= word.startMs + duration
-            val isSinging = !isCompleted && smoothPosMs >= word.startMs
-            val bell = if (isSinging) kotlin.math.sin(progress * Math.PI).toFloat().coerceIn(0f, 1f) else 0f
-
-            val sweepBrush = when {
-                isCompleted -> SolidColor(doneInk)
-                isSinging -> {
-                    val litEnd = progress.coerceIn(0.02f, 0.94f)
-                    val pinkCrest = (litEnd + 0.06f).coerceIn(litEnd + 0.01f, 0.98f)
-                    val fadeEnd = (pinkCrest + 0.12f).coerceIn(pinkCrest + 0.01f, 1f)
-                    Brush.horizontalGradient(
-                        0.0f to doneInk,
-                        litEnd to sweepHighlightA,
-                        pinkCrest to sweepHighlightB,
-                        fadeEnd to idleInk,
-                        1.0f to idleInk
-                    )
-                }
-                else -> SolidColor(idleInk)
-            }
-
-            Box(
-                modifier = Modifier
-                    .graphicsLayer {
-                        val s = 1f + bell * maxScaleDelta
-                        scaleX = s
-                        scaleY = s
-                        translationY = -bell * maxLiftDp.toPx()
-                    }
-                    .clip(RoundedCornerShape(cornerRadius))
-                    .then(
-                        if (bell > 0.03f) {
-                            Modifier
-                                .background(
-                                    Brush.horizontalGradient(
-                                        listOf(
-                                            sweepHighlightA.copy(alpha = (if (useDarkText) 0.14f else 0.22f) * bell),
-                                            accentColor.copy(alpha = (if (useDarkText) 0.14f else 0.22f) * bell),
-                                            sweepHighlightB.copy(alpha = (if (useDarkText) 0.16f else 0.24f) * bell)
-                                        )
-                                    )
-                                )
-                                .border(
-                                    width = 0.7.dp,
-                                    brush = Brush.horizontalGradient(
-                                        listOf(
-                                            sweepHighlightA.copy(alpha = (if (useDarkText) 0.34f else 0.45f) * bell),
-                                            sweepHighlightB.copy(alpha = (if (useDarkText) 0.34f else 0.45f) * bell)
-                                        )
-                                    ),
-                                    shape = RoundedCornerShape(cornerRadius)
-                                )
-                        } else {
-                            Modifier
-                        }
-                    )
-                    // Fixed padding + fixed FontWeight guarantees zero horizontal text reflow during singing
-                    .padding(horizontal = 3.dp, vertical = 1.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = word.text,
-                    maxLines = 1,
-                    style = TextStyle(
-                        brush = sweepBrush,
-                        fontSize = textSize,
-                        fontWeight = FontWeight.Bold,
-                        lineHeight = textLineHeight,
-                        shadow = if (bell > 0.04f && !useDarkText) {
-                            androidx.compose.ui.graphics.Shadow(
-                                color = sweepHighlightA.copy(alpha = 0.62f * bell),
-                                blurRadius = if (isCompactStory) 9f * bell else 12f * bell
-                            )
-                        } else null
-                    )
+        words.forEachIndexed { index, word ->
+            key(index, word.startMs, word.text) {
+                KaraokeHighlightWord(
+                    word, posProvider, doneInk, idleInk, sweepHighlightA, sweepHighlightB,
+                    accentColor, cornerRadius, maxLiftDp, maxScaleDelta,
+                    textSize, textLineHeight, isCompactStory, useDarkText
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun KaraokeHighlightWord(
+    word: LyricWord,
+    posProvider: () -> Long,
+    doneInk: Color,
+    idleInk: Color,
+    sweepHighlightA: Color,
+    sweepHighlightB: Color,
+    accentColor: Color,
+    cornerRadius: androidx.compose.ui.unit.Dp,
+    maxLiftDp: androidx.compose.ui.unit.Dp,
+    maxScaleDelta: Float,
+    textSize: androidx.compose.ui.unit.TextUnit,
+    textLineHeight: androidx.compose.ui.unit.TextUnit,
+    isCompactStory: Boolean,
+    useDarkText: Boolean
+) {
+    val duration = (word.endMs - word.startMs).coerceAtLeast(140L)
+    val elapsed by remember(word, posProvider) {
+        derivedStateOf { (posProvider() - word.startMs).coerceIn(-1L, duration) }
+    }
+    val progress = (elapsed.toFloat() / duration).coerceIn(0f, 1f)
+    val isCompleted = elapsed >= duration
+    val isSinging = elapsed >= 0L && !isCompleted
+    val bell = if (isSinging) kotlin.math.sin(progress * Math.PI).toFloat().coerceIn(0f, 1f) else 0f
+
+    val sweepBrush = when {
+        isCompleted -> SolidColor(doneInk)
+        isSinging -> {
+            val litEnd = progress.coerceIn(0.02f, 0.94f)
+            val pinkCrest = (litEnd + 0.06f).coerceIn(litEnd + 0.01f, 0.98f)
+            val fadeEnd = (pinkCrest + 0.12f).coerceIn(pinkCrest + 0.01f, 1f)
+            Brush.horizontalGradient(
+                0.0f to doneInk,
+                litEnd to sweepHighlightA,
+                pinkCrest to sweepHighlightB,
+                fadeEnd to idleInk,
+                1.0f to idleInk
+            )
+        }
+        else -> SolidColor(idleInk)
+    }
+
+    Box(
+        modifier = Modifier
+            .graphicsLayer {
+                val s = 1f + bell * maxScaleDelta
+                scaleX = s
+                scaleY = s
+                translationY = -bell * maxLiftDp.toPx()
+            }
+            .clip(RoundedCornerShape(cornerRadius))
+            .then(
+                if (bell > 0.03f) {
+                    Modifier
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    sweepHighlightA.copy(alpha = (if (useDarkText) 0.20f else 0.29f) * bell),
+                                    accentColor.copy(alpha = (if (useDarkText) 0.20f else 0.29f) * bell),
+                                    sweepHighlightB.copy(alpha = (if (useDarkText) 0.22f else 0.30f) * bell)
+                                )
+                            )
+                        )
+                        .border(
+                            width = 0.7.dp,
+                            brush = Brush.horizontalGradient(
+                                listOf(
+                                    sweepHighlightA.copy(alpha = (if (useDarkText) 0.50f else 0.60f) * bell),
+                                    sweepHighlightB.copy(alpha = (if (useDarkText) 0.50f else 0.60f) * bell)
+                                )
+                            ),
+                            shape = RoundedCornerShape(cornerRadius)
+                        )
+                } else {
+                    Modifier
+                }
+            )
+            // Fixed padding + fixed FontWeight guarantees zero horizontal text reflow during singing
+            .padding(horizontal = 3.dp, vertical = 1.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = word.text,
+            maxLines = 1,
+            style = TextStyle(
+                brush = sweepBrush,
+                fontSize = textSize,
+                fontWeight = FontWeight.Bold,
+                lineHeight = textLineHeight,
+                shadow = if (bell > 0.04f && !useDarkText) {
+                    androidx.compose.ui.graphics.Shadow(
+                        color = sweepHighlightA.copy(alpha = 0.62f * bell),
+                        blurRadius = if (isCompactStory) 9f * bell else 12f * bell
+                    )
+                } else null
+            )
+        )
     }
 }

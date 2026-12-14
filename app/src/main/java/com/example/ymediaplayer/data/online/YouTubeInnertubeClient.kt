@@ -2,7 +2,12 @@ package com.example.ymediaplayer.data.online
 
 import android.net.Uri
 import com.example.ymediaplayer.data.MusicItem
+import android.os.SystemClock
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -71,21 +76,32 @@ object YouTubeInnertubeClient {
 
     fun buildTrackUri(videoId: String): Uri = Uri.parse("$SCHEME://track/$videoId")
 
+    private val visitorLookup = kotlinx.coroutines.sync.Mutex()
+    private var nextVisitorLookupMs = 0L
+
     suspend fun ensureVisitorData(): String? = withContext(Dispatchers.IO) {
         cachedVisitorData?.let { return@withContext it }
-        runCatching {
-            val req = Request.Builder()
-                .url("https://www.youtube.com/sw.js_data")
-                .header("User-Agent", WEB_USER_AGENT)
-                .build()
-            val body = httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching null
-                resp.body.string()
+        visitorLookup.withLock {
+            cachedVisitorData?.let { return@withLock it }
+            if (SystemClock.elapsedRealtime() < nextVisitorLookupMs) return@withLock null
+
+            val visitor = withTimeoutOrNull(1_500L) {
+                runCatching {
+                    val req = Request.Builder()
+                        .url("https://www.youtube.com/sw.js_data")
+                        .header("User-Agent", WEB_USER_AGENT)
+                        .build()
+                    val body = httpClient.newCall(req).awaitOnlineMusicBody()
+                    val cleaned = body.substringAfter("\n", body.drop(5))
+                    val element = json.parseToJsonElement(cleaned)
+                    findString(element, "visitorData") ?: extractVisitorCookieString(element)
+                }.getOrNull()
             }
-            val cleaned = body.substringAfter("\n", body.drop(5))
-            val element = json.parseToJsonElement(cleaned)
-            findString(element, "visitorData") ?: extractVisitorCookieString(element)
-        }.getOrNull()?.also { cachedVisitorData = it }
+            currentCoroutineContext().ensureActive()
+            if (visitor != null) cachedVisitorData = visitor
+            else nextVisitorLookupMs = SystemClock.elapsedRealtime() + 30_000L
+            visitor
+        }
     }
 
     private fun extractVisitorCookieString(element: JsonElement): String? {
@@ -104,7 +120,10 @@ object YouTubeInnertubeClient {
         sortSongsByViews(searchSongsRaw(query), limit)
     }
 
-    private suspend fun searchSongsRaw(query: String): List<Pair<MusicItem, Long>> {
+    private suspend fun searchSongsRaw(
+        query: String,
+        isExactMatch: (MusicItem) -> Boolean = { false }
+    ): List<Pair<MusicItem, Long>> {
         val cleanQuery = query.trim()
         if (cleanQuery.isBlank()) return emptyList()
 
@@ -116,7 +135,7 @@ object YouTubeInnertubeClient {
             parseSongItemsWithViews(response)
         }.getOrDefault(emptyList())
 
-        if (filtered.size >= 5) return filtered
+        if (filtered.size >= 5 || filtered.any { isExactMatch(it.first) }) return filtered
 
         val unfiltered = runCatching {
             val response = postMusic("search") { put("query", cleanQuery) }
@@ -145,7 +164,11 @@ object YouTubeInnertubeClient {
         var bestItem: MusicItem? = null
         var bestScore = Int.MIN_VALUE
         for (q in queries) {
-            val candidates = runCatching { searchSongsRaw(q) }
+            val candidates = runCatching {
+                searchSongsRaw(q) { item ->
+                    isTrackLikeItem(item) && SpotifyChartsClient.scoreTrackMatch(title, artist, item.title, item.artist) >= 110
+                }
+            }
                 .getOrDefault(emptyList())
                 .map { it.first }
                 .filter(::isTrackLikeItem)
@@ -633,10 +656,7 @@ object YouTubeInnertubeClient {
             }
             .build()
 
-        val rawBody = httpClient.newCall(request).execute().use { response ->
-            check(response.isSuccessful) { "YouTube Music returned HTTP ${response.code}" }
-            response.body.string()
-        }
+        val rawBody = httpClient.newCall(request).awaitOnlineMusicBody()
         return json.parseToJsonElement(rawBody).jsonObject
     }
 

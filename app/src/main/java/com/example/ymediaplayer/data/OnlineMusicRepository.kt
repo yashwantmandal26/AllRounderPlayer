@@ -1,5 +1,7 @@
 package com.example.ymediaplayer.data
 
+import android.content.Context
+import com.example.ymediaplayer.YMediaApplication
 import com.example.ymediaplayer.data.online.JioSaavnClient
 import com.example.ymediaplayer.data.online.OnlineChartWindow
 import com.example.ymediaplayer.data.online.OnlineCollection
@@ -8,9 +10,15 @@ import com.example.ymediaplayer.data.online.OnlineLanguage
 import com.example.ymediaplayer.data.online.OnlineMusicSource
 import com.example.ymediaplayer.data.online.OnlineSearchTab
 import com.example.ymediaplayer.data.online.OnlineVibeFilter
+import com.example.ymediaplayer.data.online.PagedChartResult
 import com.example.ymediaplayer.data.online.SpotifyChartsClient
 import com.example.ymediaplayer.data.online.YouTubeInnertubeClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
 import kotlinx.coroutines.withContext
 
 /**
@@ -24,12 +32,23 @@ class OnlineMusicRepository {
         val tracks: List<MusicItem>,
         val nextChartOffset: Int,
         val nextExtraPage: Int,
-        val hasMore: Boolean
+        val hasMore: Boolean,
+        val chartRanks: Map<String, Int> = emptyMap()
     )
 
+    private data class CachedPage(val timestamp: Long, val page: DiscoveryPageResult) {
+        fun isFresh() = System.currentTimeMillis() - timestamp in 0 until DISCOVERY_TTL_MS
+    }
+
     private companion object {
+        const val DISCOVERY_TTL_MS = 30 * 60 * 1000L
+        const val MAX_DISK_CHARTS = 32
+        val chartPreferences by lazy {
+            YMediaApplication.instance.getSharedPreferences("online_discovery_v1", Context.MODE_PRIVATE)
+        }
         val discoveryCache = java.util.concurrent.ConcurrentHashMap<String, List<MusicItem>>()
-        val discoveryPageCache = java.util.concurrent.ConcurrentHashMap<String, DiscoveryPageResult>()
+        val discoveryPageCache = java.util.concurrent.ConcurrentHashMap<String, CachedPage>()
+        val discoveryRefreshLocks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
         val searchSongsCache = java.util.concurrent.ConcurrentHashMap<String, List<MusicItem>>()
         val searchCollectionsCache = java.util.concurrent.ConcurrentHashMap<String, List<OnlineCollection>>()
     }
@@ -51,6 +70,51 @@ class OnlineMusicRepository {
         return out
     }
 
+    private fun readChart(key: String): CachedPage? = runCatching {
+        val saved = JSONObject(chartPreferences.getString(key, null) ?: return null)
+        val tracks = OnlineTrackStoreCodec.decode(saved.getString("tracks"))
+            .filter { OnlineTrackStoreCodec.isOnlineTrackUriString(it.uriStr) }
+            .map(OnlineTrackStoreCodec::toMusicItem)
+            .distinctBy { it.uri }
+        val savedRanks = saved.optJSONObject("ranks")
+        val ranks = savedRanks?.let { json ->
+            json.keys().asSequence().associateWith(json::getInt)
+        }.orEmpty()
+        if (tracks.isEmpty()) return null
+        CachedPage(saved.getLong("time"), DiscoveryPageResult(
+            tracks = tracks,
+            nextChartOffset = saved.getInt("chartOffset"),
+            nextExtraPage = saved.getInt("extraPage"),
+            hasMore = saved.getBoolean("hasMore"),
+            chartRanks = ranks
+        ))
+    }.getOrNull()
+
+    private fun saveChart(key: String, cached: CachedPage) {
+        runCatching {
+            val page = cached.page
+            val records = page.tracks.map(OnlineTrackStoreCodec::fromMusicItem)
+                .filter { OnlineTrackStoreCodec.isOnlineTrackUriString(it.uriStr) }
+            if (records.isEmpty()) return
+            synchronized(chartPreferences) {
+                val saved = JSONObject()
+                    .put("time", cached.timestamp)
+                    .put("tracks", OnlineTrackStoreCodec.encode(records))
+                    .put("chartOffset", page.nextChartOffset)
+                    .put("extraPage", page.nextExtraPage)
+                    .put("hasMore", page.hasMore)
+                    .put("ranks", JSONObject(page.chartRanks))
+                val editor = chartPreferences.edit().putString(key, saved.toString())
+                chartPreferences.all.entries
+                    .filter { it.key != key }
+                    .sortedByDescending { runCatching { JSONObject(it.value as String).getLong("time") }.getOrDefault(0L) }
+                    .drop(MAX_DISK_CHARTS - 1)
+                    .forEach { editor.remove(it.key) }
+                editor.apply()
+            }
+        }
+    }
+
     suspend fun getDiscoveryPage(
         source: OnlineMusicSource,
         vibe: OnlineVibeFilter,
@@ -58,83 +122,118 @@ class OnlineMusicRepository {
         window: OnlineChartWindow,
         pageSize: Int = 25,
         forceRefresh: Boolean = false,
-        country: OnlineCountry = OnlineCountry.INDIA
+        country: OnlineCountry = OnlineCountry.INDIA,
+        onPreview: suspend (DiscoveryPageResult) -> Unit = {}
     ): Result<DiscoveryPageResult> = withContext(Dispatchers.IO) {
         val cacheKey = "${source.id}|${vibe.id}|${language.id}|${window.id}|${country.code}|$pageSize"
-        if (!forceRefresh) {
-            discoveryPageCache[cacheKey]?.let { cached ->
-                if (cached.tracks.isNotEmpty()) return@withContext Result.success(cached)
+        val persistChart = vibe == OnlineVibeFilter.TRENDING
+        val initialCache = discoveryPageCache[cacheKey] ?: if (persistChart) readChart(cacheKey) else null
+        if (initialCache != null) {
+            if (!forceRefresh && initialCache.isFresh()) return@withContext Result.success(initialCache.page)
+            onPreview(initialCache.page)
+        }
+
+        val refreshLock = discoveryRefreshLocks.computeIfAbsent(cacheKey) { Mutex() }
+        refreshLock.withLock {
+            val latest = discoveryPageCache[cacheKey]
+            if (latest?.isFresh() == true && latest !== initialCache) return@withLock Result.success(latest.page)
+
+            val refreshed = fetchDiscoveryPage(source, vibe, language, window, pageSize, forceRefresh, country) { page ->
+                if (initialCache == null) onPreview(DiscoveryPageResult(page.tracks, -1, 0, false, page.chartRanks))
+            }
+            currentCoroutineContext().ensureActive()
+            val page = refreshed.getOrNull()
+            if (page != null && page.tracks.isNotEmpty()) {
+                val savedPage = page.copy(tracks = page.tracks.distinctBy { it.uri })
+                val cached = CachedPage(System.currentTimeMillis(), savedPage)
+                discoveryPageCache[cacheKey] = cached
+                if (persistChart) saveChart(cacheKey, cached)
+                Result.success(savedPage)
+            } else {
+                val previous = latest ?: initialCache
+                if (previous != null) Result.success(previous.page)
+                else Result.failure(refreshed.exceptionOrNull() ?: IllegalStateException("No tracks are available right now"))
             }
         }
-        runCatching {
-            val isRealSpotifyTrending = vibe == OnlineVibeFilter.TRENDING &&
-                language == OnlineLanguage.ALL &&
-                (window == OnlineChartWindow.DAY || window == OnlineChartWindow.WEEK) &&
-                country != OnlineCountry.IRAN
+    }
 
-            val result = if (isRealSpotifyTrending) {
-                val primaryPage = runCatching {
+    private suspend fun fetchDiscoveryPage(
+        source: OnlineMusicSource,
+        vibe: OnlineVibeFilter,
+        language: OnlineLanguage,
+        window: OnlineChartWindow,
+        pageSize: Int,
+        forceRefresh: Boolean,
+        country: OnlineCountry,
+        onProgress: suspend (PagedChartResult) -> Unit
+    ): Result<DiscoveryPageResult> = runCatching {
+        val isRealSpotifyTrending = vibe == OnlineVibeFilter.TRENDING &&
+            language == OnlineLanguage.ALL &&
+            (window == OnlineChartWindow.DAY || window == OnlineChartWindow.WEEK) &&
+            country != OnlineCountry.IRAN
+
+        val result = if (isRealSpotifyTrending) {
+            val primaryPage = runCatching {
+                SpotifyChartsClient.resolveTrendingPage(
+                    source = source,
+                    country = country,
+                    window = window,
+                    offset = 0,
+                    pageSize = pageSize,
+                    forceRefresh = forceRefresh,
+                    onProgress = onProgress
+                )
+            }.getOrNull()
+            currentCoroutineContext().ensureActive()
+
+            val minAcceptable = if (country == OnlineCountry.INDIA) 5 else minOf(pageSize, 10)
+            if (primaryPage != null && primaryPage.tracks.size >= minAcceptable) {
+                DiscoveryPageResult(
+                    tracks = primaryPage.tracks,
+                    nextChartOffset = if (primaryPage.hasMoreSeeds) primaryPage.nextOffset else -1,
+                    nextExtraPage = 0,
+                    hasMore = true,
+                    chartRanks = primaryPage.chartRanks
+                )
+            } else if (source == OnlineMusicSource.JIOSAAVN) {
+                // Failover to YouTube Music if JioSaavn has network/catalog issues or lacks regional tracks
+                val ytmPage = runCatching {
                     SpotifyChartsClient.resolveTrendingPage(
-                        source = source,
+                        source = OnlineMusicSource.YOUTUBE_MUSIC,
                         country = country,
                         window = window,
                         offset = 0,
-                        pageSize = pageSize,
-                        forceRefresh = forceRefresh
+                        pageSize = pageSize
                     )
                 }.getOrNull()
-
-                val minAcceptable = if (country == OnlineCountry.INDIA) 5 else minOf(pageSize, 10)
-                if (primaryPage != null && primaryPage.tracks.size >= minAcceptable) {
+                if (ytmPage != null && ytmPage.tracks.size >= 5) {
                     DiscoveryPageResult(
-                        tracks = primaryPage.tracks,
-                        nextChartOffset = if (primaryPage.hasMoreSeeds) primaryPage.nextOffset else -1,
+                        tracks = ytmPage.tracks,
+                        nextChartOffset = if (ytmPage.hasMoreSeeds) ytmPage.nextOffset else -1,
                         nextExtraPage = 0,
-                        hasMore = true
+                        hasMore = true,
+                        chartRanks = ytmPage.chartRanks
                     )
-                } else if (source == OnlineMusicSource.JIOSAAVN) {
-                    // Failover to YouTube Music if JioSaavn has network/catalog issues or lacks regional tracks
-                    val ytmPage = runCatching {
-                        SpotifyChartsClient.resolveTrendingPage(
-                            source = OnlineMusicSource.YOUTUBE_MUSIC,
-                            country = country,
-                            window = window,
-                            offset = 0,
-                            pageSize = pageSize,
-                            forceRefresh = forceRefresh
-                        )
-                    }.getOrNull()
-                    if (ytmPage != null && ytmPage.tracks.size >= 5) {
-                        DiscoveryPageResult(
-                            tracks = ytmPage.tracks,
-                            nextChartOffset = if (ytmPage.hasMoreSeeds) ytmPage.nextOffset else -1,
-                            nextExtraPage = 0,
-                            hasMore = true
-                        )
-                    } else {
-                        val fallback = YouTubeInnertubeClient.getDiscoveryTracks(vibe, language, window, pageSize, country)
-                            .ifEmpty { primaryPage?.tracks.orEmpty() }
-                        DiscoveryPageResult(fallback, nextChartOffset = -1, nextExtraPage = 0, hasMore = fallback.isNotEmpty())
-                    }
                 } else {
                     val fallback = YouTubeInnertubeClient.getDiscoveryTracks(vibe, language, window, pageSize, country)
                         .ifEmpty { primaryPage?.tracks.orEmpty() }
                     DiscoveryPageResult(fallback, nextChartOffset = -1, nextExtraPage = 0, hasMore = fallback.isNotEmpty())
                 }
             } else {
-                val tracks = fetchNativeDiscoveryWithFailover(source, vibe, language, window, pageSize, country)
-                DiscoveryPageResult(
-                    tracks = tracks,
-                    nextChartOffset = -1,
-                    nextExtraPage = 0,
-                    hasMore = tracks.isNotEmpty()
-                )
+                val fallback = YouTubeInnertubeClient.getDiscoveryTracks(vibe, language, window, pageSize, country)
+                    .ifEmpty { primaryPage?.tracks.orEmpty() }
+                DiscoveryPageResult(fallback, nextChartOffset = -1, nextExtraPage = 0, hasMore = fallback.isNotEmpty())
             }
-            if (result.tracks.isNotEmpty()) {
-                discoveryPageCache[cacheKey] = result
-            }
-            result
+        } else {
+            val tracks = fetchNativeDiscoveryWithFailover(source, vibe, language, window, pageSize, country)
+            DiscoveryPageResult(
+                tracks = tracks,
+                nextChartOffset = -1,
+                nextExtraPage = 0,
+                hasMore = tracks.isNotEmpty()
+            )
         }
+        result
     }
 
     suspend fun loadMoreDiscoveryTracks(
@@ -189,7 +288,8 @@ class OnlineMusicRepository {
                             tracks = fresh,
                             nextChartOffset = if (chosenPage.hasMoreSeeds) chosenPage.nextOffset else -1,
                             nextExtraPage = nextExtraPage,
-                            hasMore = true
+                            hasMore = true,
+                            chartRanks = chosenPage.chartRanks
                         )
                     }
                     cursor = chosenPage.nextOffset

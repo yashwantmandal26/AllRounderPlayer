@@ -24,6 +24,7 @@ class TorrentDownloadService : Service() {
         const val ACTION_START = "ACTION_START"
         const val ACTION_PAUSE = "ACTION_PAUSE"
         const val ACTION_RESUME = "ACTION_RESUME"
+        private const val ACTION_RETRY = "ACTION_RETRY"
         const val ACTION_CANCEL = "ACTION_CANCEL"
 
         const val EXTRA_HASH = "EXTRA_HASH"
@@ -35,6 +36,10 @@ class TorrentDownloadService : Service() {
 
         fun resume(context: Context, hash: String, title: String) {
             sendRequest(context, hash, title, ACTION_RESUME)
+        }
+
+        fun retry(context: Context, hash: String, title: String) {
+            sendRequest(context, hash, title, ACTION_RETRY)
         }
 
         private fun sendRequest(context: Context, hash: String, title: String, requestAction: String) {
@@ -50,11 +55,12 @@ class TorrentDownloadService : Service() {
                     context.startService(intent)
                 }
             } catch (e: Exception) {
-                TorrentEngine.pause(hash)
-                com.example.ymediaplayer.ui.AppToast.showLong(
-                    context,
-                    "Download paused: ${e.message ?: "background service unavailable"}"
-                )
+                if (requestAction == ACTION_RETRY) {
+                    com.example.ymediaplayer.ui.AppToast.showLong(context, "Couldn't start retry. Try again.")
+                } else {
+                    TorrentEngine.pause(hash)
+                    com.example.ymediaplayer.ui.AppToast.showLong(context, "Download paused: ${e.message ?: "background service unavailable"}")
+                }
             }
         }
     }
@@ -100,7 +106,7 @@ class TorrentDownloadService : Service() {
         val title = intent.getStringExtra(EXTRA_TITLE) ?: "Movie Download"
 
         when (action) {
-            ACTION_START, ACTION_RESUME -> {
+            ACTION_START, ACTION_RESUME, ACTION_RETRY -> {
                 acquireWakeLock()
                 try {
                     startForeground(NOTIFICATION_ID, buildInitialNotification(title))
@@ -111,6 +117,9 @@ class TorrentDownloadService : Service() {
                     return START_NOT_STICKY
                 }
                 if (action == ACTION_RESUME && hash.isNotBlank()) TorrentEngine.resume(hash)
+                if (action == ACTION_RETRY && hash.isNotBlank()) {
+                    serviceScope.launch(Dispatchers.IO) { TorrentEngine.retryDownload(this@TorrentDownloadService, hash) }
+                }
                 startTicker()
             }
             ACTION_PAUSE -> {

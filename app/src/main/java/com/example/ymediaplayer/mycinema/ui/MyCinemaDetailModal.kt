@@ -9,6 +9,10 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -50,11 +54,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,7 +78,7 @@ import com.example.ymediaplayer.mycinema.data.MyCinemaRepository
 import com.example.ymediaplayer.mycinema.data.TmdbCastMember
 import com.example.ymediaplayer.mycinema.data.TmdbItem
 import com.example.ymediaplayer.mycinema.data.TmdbMediaImage
-import com.example.ymediaplayer.mycinema.data.TmdbWatchProviderItem
+import com.example.ymediaplayer.mycinema.data.CinemaWatchAccess
 import com.example.ymediaplayer.mycinema.data.TmdbSeasonInfo
 import com.example.ymediaplayer.mycinema.data.TmdbEpisodeItem
 import com.example.ymediaplayer.mycinema.data.DownloadSite
@@ -112,11 +122,10 @@ fun MyCinemaDetailModal(
     var isLoadingExtended by remember(itemKey) { mutableStateOf(true) }
 
     val isUnreleased = remember(item, extendedInfo, currentDate) {
-        val raw = item.releaseDate ?: item.firstAirDate
+        val releaseDate = extendedInfo?.releaseDate ?: item.premiereDate
         val status = extendedInfo?.status?.lowercase()?.trim()
-        val releaseDate = raw?.take(10).orEmpty()
         when {
-            releaseDate.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) -> releaseDate > currentDate
+            releaseDate != null -> releaseDate > currentDate
             status != null && status in listOf("post production", "in production", "planned", "rumored") -> true
             else -> false
         }
@@ -130,7 +139,8 @@ fun MyCinemaDetailModal(
         youtubeTrailerKey = repository.getTrailerYoutubeKey(item.isSeries, item.id)
     }
 
-    LaunchedEffect(itemKey) {
+    var detailsRetry by remember(itemKey) { mutableIntStateOf(0) }
+    LaunchedEffect(itemKey, detailsRetry) {
         isLoadingExtended = true
         extendedInfo = repository.getCinemaExtendedInfo(item)
         isLoadingExtended = false
@@ -437,7 +447,10 @@ fun MyCinemaDetailModal(
                 }
 
                 // Actual Release Date below About Movie
-                val releaseDateFormatted = item.formattedReleaseDate.ifBlank { item.displayYear }
+                val datedItem = extendedInfo?.releaseDate?.let { date ->
+                    if (item.isSeries) item.copy(firstAirDate = date) else item.copy(releaseDate = date)
+                } ?: item
+                val releaseDateFormatted = datedItem.formattedReleaseDate.ifBlank { datedItem.displayYear }
                 if (releaseDateFormatted.isNotBlank()) {
                     Spacer(Modifier.height(10.dp))
                     Row(
@@ -556,13 +569,13 @@ fun MyCinemaDetailModal(
                             Text("TRAILER", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                         }
 
-                        // Remind Me / Add to Watchlist Button
+                        // Save an upcoming title to the watchlist
                         OutlinedButton(
                             onClick = {
                                 isBookmarked = appPreferences.toggleCinemaWatchlist(item)
                                 com.example.ymediaplayer.ui.AppToast.show(
                                     context,
-                                    if (isBookmarked) "Added to Watchlist (Reminder set)" else "Removed from Watchlist"
+                                    if (isBookmarked) "Added to Watchlist" else "Removed from Watchlist"
                                 )
                             },
                             shape = RoundedCornerShape(12.dp),
@@ -580,7 +593,7 @@ fun MyCinemaDetailModal(
                                 modifier = Modifier.size(17.dp)
                             )
                             Spacer(Modifier.width(6.dp))
-                            Text(if (isBookmarked) "SAVED" else "REMIND ME", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text(if (isBookmarked) "WATCHLISTED" else "ADD TO WATCHLIST", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 } else {
@@ -619,46 +632,26 @@ fun MyCinemaDetailModal(
                     )
                 }
 
-                // BROWSE THE SHOW (Seasons & Episodes System) - Immediately visible for Series
-                if (item.isSeries) {
+                if (isLoadingExtended) {
                     Spacer(Modifier.height(18.dp))
-                    BrowseTheShowSection(
-                        item = item,
-                        seasons = extendedInfo?.seasons ?: emptyList(),
-                        repository = repository,
-                        onChooseEpisodeSource = { ep ->
-                            onChooseSource(
-                                item.copy(
-                                    overview = ep.overview ?: item.overview,
-                                    logoPath = extendedInfo?.logoPath ?: item.logoPath,
-                                    selectedSeason = ep.seasonNumber,
-                                    selectedEpisode = ep.episodeNumber
-                                )
-                            )
-                        }
-                    )
-                }
-
-                // TOP CAST SECTION (Just after the movie/series introduction & episodes)
-                if (extendedInfo?.topCast?.isNotEmpty() == true) {
+                    CinemaMetadataSkeleton()
+                } else if (extendedInfo?.topCast?.isNotEmpty() == true) {
                     Spacer(Modifier.height(18.dp))
                     TopCastSection(cast = extendedInfo!!.topCast)
                 }
 
-                // 1. WHERE TO WATCH (OFFICIAL AVAILABILITY)
-                if (extendedInfo != null) {
+                if (!isLoadingExtended) {
                     Spacer(Modifier.height(16.dp))
-                    OfficialAvailabilityCard(
-                        extendedInfo = extendedInfo!!,
-                        isUnreleased = isUnreleased,
-                        releaseDateFormatted = releaseDateFormatted,
-                        movieTitle = item.displayName,
-                        movieYear = item.displayYear
-                    )
+                    val details = extendedInfo
+                    if (details != null && details != CinemaExtendedInfo()) {
+                        OfficialAvailabilityCard(details, item.displayName, item.displayYear)
+                    } else {
+                        CinemaLoadNotice(cinemaLoadError(context), onRetry = { detailsRetry++ })
+                    }
                 }
 
                 // 2. BOX OFFICE & OFFICIAL BUDGET
-                if (extendedInfo != null && (extendedInfo!!.budget > 0 || extendedInfo!!.revenue > 0 || !isUnreleased)) {
+                if (extendedInfo != null && (extendedInfo!!.budget > 0 || extendedInfo!!.revenue > 0)) {
                     Spacer(Modifier.height(14.dp))
                     BoxOfficeBudgetCard(
                         extendedInfo = extendedInfo!!,
@@ -925,13 +918,153 @@ fun MyCinemaDetailModal(
                     )
                 }
 
-                // POSTERS & PHOTOS GALLERY (After Research & Reviews)
-                if (extendedInfo?.galleryImages?.isNotEmpty() == true) {
+                if (isLoadingExtended) {
+                    Spacer(Modifier.height(24.dp))
+                    CinemaGallerySkeleton()
+                } else if (extendedInfo?.galleryImages?.isNotEmpty() == true) {
                     Spacer(Modifier.height(24.dp))
                     PostersGallerySection(images = extendedInfo!!.galleryImages)
                 }
 
+                if (item.isSeries && !isLoadingExtended) {
+                    Spacer(Modifier.height(18.dp))
+                    BrowseTheShowSection(
+                        item = item,
+                        seasons = extendedInfo?.seasons ?: emptyList(),
+                        repository = repository,
+                        onChooseEpisodeSource = { ep ->
+                            onChooseSource(
+                                item.copy(
+                                    overview = ep.overview ?: item.overview,
+                                    logoPath = extendedInfo?.logoPath ?: item.logoPath,
+                                    selectedSeason = ep.seasonNumber,
+                                    selectedEpisode = ep.episodeNumber
+                                )
+                            )
+                        }
+                    )
+                }
+
                 Spacer(Modifier.height(56.dp).navigationBarsPadding())
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberCinemaSkeletonSweep(): State<Float> =
+    rememberInfiniteTransition(label = "cinemaSkeleton").animateFloat(
+        initialValue = -0.5f,
+        targetValue = 1.5f,
+        animationSpec = infiniteRepeatable(tween(1500, easing = LinearEasing)),
+        label = "highlight"
+    )
+
+@Composable
+private fun CinemaSkeletonBlock(
+    sweep: State<Float>,
+    modifier: Modifier,
+    shape: Shape = RoundedCornerShape(7.dp)
+) {
+    Box(
+        modifier.clip(shape).drawWithCache {
+            val colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.15f), Color.Transparent)
+            val base = Color.White.copy(alpha = 0.10f)
+            val band = size.width * 0.55f
+            onDrawBehind {
+                drawRect(base)
+                val center = sweep.value * size.width
+                drawRect(
+                    Brush.linearGradient(colors, Offset(center - band, 0f), Offset(center + band, size.height))
+                )
+            }
+        }
+    )
+}
+
+private fun Modifier.cinemaSkeletonSemantics(label: String): Modifier = semantics(mergeDescendants = true) {
+    contentDescription = label
+    progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
+}
+
+@Composable
+private fun CinemaMetadataSkeleton() {
+    val sweep = rememberCinemaSkeletonSweep()
+    Column(
+        modifier = Modifier.fillMaxWidth().cinemaSkeletonSemantics("Loading cast and watch availability"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        CinemaSkeletonBlock(sweep, Modifier.width(90.dp).height(14.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            repeat(4) {
+                Column(
+                    Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CinemaSkeletonBlock(sweep, Modifier.fillMaxWidth(0.78f).aspectRatio(1f), CircleShape)
+                    CinemaSkeletonBlock(sweep, Modifier.fillMaxWidth(0.9f).height(10.dp))
+                    CinemaSkeletonBlock(sweep, Modifier.fillMaxWidth(0.62f).height(8.dp))
+                }
+            }
+        }
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = Color(0xFF141722),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
+        ) {
+            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                CinemaSkeletonBlock(sweep, Modifier.fillMaxWidth(0.58f).height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CinemaSkeletonBlock(sweep, Modifier.weight(1f).height(34.dp))
+                    CinemaSkeletonBlock(sweep, Modifier.weight(1f).height(34.dp))
+                    Spacer(Modifier.weight(0.5f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CinemaGallerySkeleton() {
+    val sweep = rememberCinemaSkeletonSweep()
+    Column(
+        modifier = Modifier.fillMaxWidth().cinemaSkeletonSemantics("Loading posters and gallery"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        CinemaSkeletonBlock(sweep, Modifier.width(136.dp).height(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            repeat(2) {
+                CinemaSkeletonBlock(sweep, Modifier.weight(1f).aspectRatio(16f / 9f), RoundedCornerShape(12.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun CinemaEpisodesSkeleton() {
+    val sweep = rememberCinemaSkeletonSweep()
+    Column(
+        modifier = Modifier.fillMaxWidth().cinemaSkeletonSemantics("Loading episodes"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        repeat(2) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFF141722),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
+            ) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        CinemaSkeletonBlock(sweep, Modifier.weight(0.4f).aspectRatio(16f / 9f))
+                        Column(Modifier.weight(0.6f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CinemaSkeletonBlock(sweep, Modifier.fillMaxWidth(0.9f).height(14.dp))
+                            CinemaSkeletonBlock(sweep, Modifier.fillMaxWidth(0.54f).height(10.dp))
+                            CinemaSkeletonBlock(sweep, Modifier.fillMaxWidth().height(9.dp))
+                        }
+                    }
+                    CinemaSkeletonBlock(sweep, Modifier.fillMaxWidth().height(34.dp))
+                }
             }
         }
     }
@@ -998,8 +1131,6 @@ private fun ReviewExternalPill(
 @Composable
 private fun OfficialAvailabilityCard(
     extendedInfo: CinemaExtendedInfo,
-    isUnreleased: Boolean,
-    releaseDateFormatted: String,
     movieTitle: String,
     movieYear: String
 ) {
@@ -1013,14 +1144,14 @@ private fun OfficialAvailabilityCard(
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    if (extendedInfo.isDirectOtt) Icons.Rounded.Tv else Icons.Rounded.Theaters,
+                    Icons.Rounded.Tv,
                     contentDescription = null,
-                    tint = if (extendedInfo.isDirectOtt) Color(0xFF00E5FF) else Color(0xFFFFB300),
+                    tint = Color(0xFF00E5FF),
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = "WHERE TO WATCH (OFFICIAL)",
+                    text = "WHERE TO WATCH IN INDIA",
                     color = Color.White.copy(alpha = 0.8f),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
@@ -1031,126 +1162,78 @@ private fun OfficialAvailabilityCard(
             Spacer(Modifier.height(10.dp))
 
             if (extendedInfo.watchProviders.isNotEmpty()) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    extendedInfo.watchProviders.take(8).forEach { provider ->
-                        Surface(
-                            onClick = {
-                                launchStreamingPlatform(
-                                    context = context,
-                                    providerName = provider.providerName,
-                                    title = movieTitle,
-                                    year = movieYear,
-                                    tmdbWatchLink = extendedInfo.tmdbWatchLink
-                                )
-                            },
-                            shape = RoundedCornerShape(8.dp),
-                            color = Color.White.copy(alpha = 0.08f),
-                            border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.20f)),
-                            modifier = Modifier.height(34.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 10.dp)
-                            ) {
-                                provider.fullLogoUrl?.let { logoUrl ->
-                                    AsyncImage(
-                                        model = logoUrl,
-                                        contentDescription = provider.providerName,
-                                        modifier = Modifier.size(20.dp).clip(RoundedCornerShape(4.dp))
+                val grouped = extendedInfo.watchProviders.groupBy { it.access }
+                for (access in CinemaWatchAccess.entries) {
+                    val providers = grouped[access] ?: continue
+                    Text(
+                        access.label,
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(top = 6.dp, bottom = 5.dp)
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        providers.forEach { provider ->
+                            Surface(
+                                onClick = {
+                                    launchStreamingPlatform(
+                                        context = context,
+                                        providerName = provider.providerName,
+                                        title = movieTitle,
+                                        year = movieYear,
+                                        tmdbWatchLink = extendedInfo.tmdbWatchLink
                                     )
-                                    Spacer(Modifier.width(6.dp))
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color.White.copy(alpha = 0.08f),
+                                border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.20f)),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 10.dp)
+                                ) {
+                                    provider.fullLogoUrl?.let { logoUrl ->
+                                        AsyncImage(
+                                            model = logoUrl,
+                                            contentDescription = provider.providerName,
+                                            modifier = Modifier.size(20.dp).clip(RoundedCornerShape(4.dp))
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                    }
+                                    Text(
+                                        text = provider.providerName,
+                                        color = Color.White,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Icon(
+                                        Icons.AutoMirrored.Rounded.OpenInNew,
+                                        contentDescription = "Open ${provider.providerName}",
+                                        tint = Color.White.copy(alpha = 0.55f),
+                                        modifier = Modifier.size(11.dp)
+                                    )
                                 }
-                                Text(
-                                    text = provider.providerName,
-                                    color = Color.White,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Spacer(Modifier.width(5.dp))
-                                Icon(
-                                    Icons.AutoMirrored.Rounded.OpenInNew,
-                                    contentDescription = "Watch on ${provider.providerName}",
-                                    tint = Color.White.copy(alpha = 0.55f),
-                                    modifier = Modifier.size(11.dp)
-                                )
                             }
                         }
                     }
                 }
-            } else if (extendedInfo.isDirectOtt) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.clickable {
-                        val platform = extendedInfo.officialPlatformName ?: "OTT"
-                        launchStreamingPlatform(
-                            context = context,
-                            providerName = platform,
-                            title = movieTitle,
-                            year = movieYear,
-                            tmdbWatchLink = extendedInfo.tmdbWatchLink
-                        )
-                    }
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xFF0288D1).copy(alpha = 0.2f))
-                            .border(0.8.dp, Color(0xFF0288D1).copy(alpha = 0.6f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "📺 DIRECT OTT PREMIERE",
-                                color = Color(0xFF81D4FA),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Icon(
-                                Icons.AutoMirrored.Rounded.OpenInNew,
-                                contentDescription = null,
-                                tint = Color(0xFF81D4FA),
-                                modifier = Modifier.size(11.dp)
-                            )
-                        }
-                    }
-                    if (releaseDateFormatted.isNotBlank()) {
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "Streaming from $releaseDateFormatted",
-                            color = Color.White.copy(alpha = 0.7f),
-                            fontSize = 12.sp
-                        )
-                    }
-                }
+                Text(
+                    "Availability by JustWatch",
+                    color = Color.White.copy(alpha = 0.62f),
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(top = 10.dp)
+                )
             } else {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xFFFFB300).copy(alpha = 0.18f))
-                            .border(0.8.dp, Color(0xFFFFB300).copy(alpha = 0.5f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = "🎬 THEATRICAL RELEASE",
-                            color = Color(0xFFFFD54F),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    if (releaseDateFormatted.isNotBlank()) {
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = if (isUnreleased) "In Theatres $releaseDateFormatted" else "Released in Cinemas Worldwide",
-                            color = Color.White.copy(alpha = 0.7f),
-                            fontSize = 12.sp
-                        )
-                    }
-                }
+                Text(
+                    text = "No watch providers listed for India",
+                    color = Color.White.copy(alpha = 0.7f),
+                    fontSize = 12.sp
+                )
             }
         }
     }
@@ -1872,12 +1955,6 @@ private fun TopCastSection(
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 1.sp
             )
-            Spacer(Modifier.weight(1f))
-            Text(
-                text = "Tap to search Google",
-                color = Color.White.copy(alpha = 0.4f),
-                fontSize = 10.5.sp
-            )
         }
 
         Spacer(Modifier.height(12.dp))
@@ -2443,13 +2520,24 @@ private fun BrowseTheShowSection(
         mutableIntStateOf(displaySeasons.firstOrNull()?.seasonNumber ?: 1)
     }
 
-    var episodes by remember(item.id) { mutableStateOf<List<TmdbEpisodeItem>>(emptyList()) }
-    var isLoadingEpisodes by remember(item.id) { mutableStateOf(true) }
+    var episodes by remember(item.id, selectedSeasonNumber) { mutableStateOf<List<TmdbEpisodeItem>>(emptyList()) }
+    var isLoadingEpisodes by remember(item.id, selectedSeasonNumber) { mutableStateOf(true) }
+    var episodeError by remember(item.id, selectedSeasonNumber) { mutableStateOf(false) }
+    var episodeRetry by remember(item.id, selectedSeasonNumber) { mutableIntStateOf(0) }
+    val episodeContext = LocalContext.current
 
-    LaunchedEffect(item.id, selectedSeasonNumber) {
+    LaunchedEffect(item.id, selectedSeasonNumber, episodeRetry) {
         isLoadingEpisodes = true
-        episodes = repository.getSeasonEpisodes(item.id, selectedSeasonNumber)
-        isLoadingEpisodes = false
+        episodeError = false
+        try {
+            episodes = repository.getSeasonEpisodes(item.id, selectedSeasonNumber)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            episodeError = true
+        } finally {
+            isLoadingEpisodes = false
+        }
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -2541,18 +2629,9 @@ private fun BrowseTheShowSection(
 
         // Episode List Cards
         if (isLoadingEpisodes) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(140.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                CircularProgressIndicator(
-                    strokeWidth = 2.dp,
-                    color = Color(0xFFFF6B00),
-                    modifier = Modifier.size(28.dp)
-                )
-            }
+            CinemaEpisodesSkeleton()
+        } else if (episodeError) {
+            CinemaLoadNotice(cinemaLoadError(episodeContext), onRetry = { episodeRetry++ })
         } else if (episodes.isEmpty()) {
             Surface(
                 shape = RoundedCornerShape(14.dp),

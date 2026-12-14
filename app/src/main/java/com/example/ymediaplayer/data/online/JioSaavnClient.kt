@@ -731,7 +731,7 @@ object JioSaavnClient {
         )
     }
 
-    private fun callApi(
+    private suspend fun callApi(
         vararg params: Pair<String, String>,
         ctx: String = "android",
         cookie: String = "explicit_content=1"
@@ -760,10 +760,7 @@ object JioSaavnClient {
             .header("Cookie", cookie)
             .build()
 
-        return httpClient.newCall(request).execute().use { response ->
-            check(response.isSuccessful) { "JioSaavn returned HTTP ${response.code}" }
-            response.body.string()
-        }
+        return httpClient.newCall(request).awaitOnlineMusicBody()
     }
 
     private fun upgradeArtwork(url: String?): String? = url

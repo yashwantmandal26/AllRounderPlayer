@@ -30,6 +30,10 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.example.ymediaplayer.data.VideoRepository
 import com.example.ymediaplayer.mycinema.service.TorrentDownloadState
+import com.example.ymediaplayer.mycinema.service.TorrentDownloadService
+import com.example.ymediaplayer.mycinema.service.completedCinemaFiles
+import com.example.ymediaplayer.mycinema.service.completedCinemaRevision
+import com.example.ymediaplayer.mycinema.service.notifyCompletedCinemaChanged
 import com.example.ymediaplayer.mycinema.service.TorrentEngine
 import com.example.ymediaplayer.theme.LocalAppColors
 import com.example.ymediaplayer.ui.ExpandableModalBottomSheet
@@ -60,11 +64,12 @@ fun MyCinemaDownloadsModal(
             it.status == TorrentDownloadState.Status.DOWNLOADING ||
             it.status == TorrentDownloadState.Status.STREAMING ||
             it.status == TorrentDownloadState.Status.CONNECTING ||
-            it.status == TorrentDownloadState.Status.PAUSED
+            it.status == TorrentDownloadState.Status.PAUSED ||
+            (it.status == TorrentDownloadState.Status.ERROR && !it.isStream)
         }
     }
 
-    var refreshTrigger by remember { mutableIntStateOf(0) }
+    val completedRevision by completedCinemaRevision.collectAsState()
     var downloadedFiles by remember { mutableStateOf<List<DownloadedFileItem>>(emptyList()) }
     var fileToDelete by remember { mutableStateOf<DownloadedFileItem?>(null) }
 
@@ -78,37 +83,16 @@ fun MyCinemaDownloadsModal(
             .sortedBy { it.id }
             .joinToString("|") { "${it.id}:${it.status}:${it.savePath.orEmpty()}" }
     }
-    LaunchedEffect(refreshTrigger, downloadsScanKey) {
+    LaunchedEffect(completedRevision, downloadsScanKey) {
         val sortedFiles = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            val dirs = listOfNotNull(
-                TorrentEngine.getDownloadDir(context),
-                TorrentEngine.getLegacyDownloadDir(context)
-            ).distinctBy { it.absolutePath }
-            val files = mutableListOf<DownloadedFileItem>()
-            val inProgressPaths = activeDownloads.mapNotNull { it.savePath }.toSet()
-            val inProgressIds = activeDownloads.map { it.id.lowercase() }.toSet()
-            for (dir in dirs) {
-                if (dir.exists() && dir.isDirectory) {
-                    dir.walkTopDown().filter { file ->
-                        file.isFile && file.length() > 0 && isVideoFile(file.name) &&
-                        TorrentEngine.getActiveTorrent(file.absolutePath) == null &&
-                        !inProgressPaths.contains(file.absolutePath) &&
-                        !inProgressIds.any { file.name.lowercase().contains(it) }
-                    }.forEach { file ->
-                        val sizeStr = formatFileSize(file.length())
-                        val dateStr = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()).format(Date(file.lastModified()))
-                        files.add(
-                            DownloadedFileItem(
-                                file = file,
-                                name = file.nameWithoutExtension,
-                                sizeFormatted = sizeStr,
-                                dateFormatted = dateStr
-                            )
-                        )
-                    }
-                }
+            completedCinemaFiles(context, downloadsMap.values).map { file ->
+                DownloadedFileItem(
+                    file = file,
+                    name = file.nameWithoutExtension,
+                    sizeFormatted = formatFileSize(file.length()),
+                    dateFormatted = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()).format(Date(file.lastModified()))
+                )
             }
-            files.sortedByDescending { it.file.lastModified() }
         }
         downloadedFiles = sortedFiles
     }
@@ -212,7 +196,8 @@ fun MyCinemaDownloadsModal(
                             ActiveDownloadCard(
                                 download = dl,
                                 onPause = { TorrentEngine.pause(dl.id) },
-                                onResume = { com.example.ymediaplayer.mycinema.service.TorrentDownloadService.resume(context, dl.id, dl.title) },
+                                onResume = { TorrentDownloadService.resume(context, dl.id, dl.title) },
+                                onRetry = { TorrentDownloadService.retry(context, dl.id, dl.title) },
                                 onCancel = {
                                     TorrentEngine.cancel(dl.id)
                                 },
@@ -222,7 +207,7 @@ fun MyCinemaDownloadsModal(
                                     if (path != null && TorrentEngine.isStreamBufferReady(context, dl.id)) {
                                         onPlayVideo(path)
                                     } else {
-                                        com.example.ymediaplayer.ui.AppToast.show(context, "Buffering initial chunks... Playback will begin shortly")
+                                        com.example.ymediaplayer.ui.AppToast.show(context, "Still buffering. Try Play again when more has downloaded.")
                                     }
                                 }
                             )
@@ -284,8 +269,9 @@ fun MyCinemaDownloadsModal(
                     onClick = {
                         try {
                             check(!target.file.exists() || target.file.delete()) { "Could not delete file" }
+                            com.example.ymediaplayer.data.AppPreferences(context).removeCinemaDownloadCompleted(target.file.absolutePath)
                             VideoRepository.invalidateCache()
-                            refreshTrigger++
+                            notifyCompletedCinemaChanged()
                             com.example.ymediaplayer.ui.AppToast.show(context, "Movie deleted")
                         } catch (_: Exception) {
                             com.example.ymediaplayer.ui.AppToast.show(context, "Failed to delete file")
@@ -310,11 +296,18 @@ private fun ActiveDownloadCard(
     download: TorrentDownloadState,
     onPause: () -> Unit,
     onResume: () -> Unit,
+    onRetry: () -> Unit,
     onCancel: () -> Unit,
     onPlay: () -> Unit
 ) {
     val c = LocalAppColors.current
     val isPaused = download.status == TorrentDownloadState.Status.PAUSED
+    val failed = download.status == TorrentDownloadState.Status.ERROR
+    val statusColor = when {
+        failed -> Color(0xFFE57373)
+        isPaused -> Color(0xFFFF9800)
+        else -> Color(0xFF00E676)
+    }
 
     Box(
         modifier = Modifier
@@ -344,12 +337,18 @@ private fun ActiveDownloadCard(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(if (isPaused) Color(0xFFFF9800).copy(0.18f) else Color(0xFF00E676).copy(0.18f))
+                        .background(statusColor.copy(alpha = 0.18f))
                         .padding(horizontal = 7.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        text = if (isPaused) "PAUSED" else "DOWNLOADING",
-                        color = if (isPaused) Color(0xFFFF9800) else Color(0xFF00E676),
+                        text = when (download.status) {
+                            TorrentDownloadState.Status.ERROR -> "FAILED"
+                            TorrentDownloadState.Status.PAUSED -> "PAUSED"
+                            TorrentDownloadState.Status.CONNECTING -> "CONNECTING"
+                            TorrentDownloadState.Status.STREAMING -> "STREAMING"
+                            else -> "DOWNLOADING"
+                        },
+                        color = statusColor,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -386,38 +385,42 @@ private fun ActiveDownloadCard(
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "${download.etaFormatted} • ${download.seeds} seeds",
+                        text = if (failed) download.error?.takeIf(String::isNotBlank) ?: "Download interrupted"
+                            else "${download.etaFormatted} • ${download.seeds} seeds",
                         color = c.textSecondary,
                         fontSize = 11.sp
                     )
                 }
 
-                // Actions: Pause/Resume, Play, Cancel
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    // Play if buffer ready
-                    IconButton(
-                        onClick = onPlay,
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = c.accentBlue, modifier = Modifier.size(20.dp))
-                    }
+                    if (failed) {
+                        TextButton(onClick = onRetry) { Text("Retry") }
+                    } else {
+                        // Play if buffer ready
+                        IconButton(
+                            onClick = onPlay,
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = c.accentBlue, modifier = Modifier.size(20.dp))
+                        }
 
-                    // Pause / Resume
-                    IconButton(
-                        onClick = { if (isPaused) onResume() else onPause() },
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(
-                            if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                            contentDescription = "Pause",
-                            tint = c.textSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                        // Pause / Resume
+                        IconButton(
+                            onClick = { if (isPaused) onResume() else onPause() },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                contentDescription = if (isPaused) "Resume" else "Pause",
+                                tint = c.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
 
+                    }
                     // Cancel
                     IconButton(
                         onClick = onCancel,
@@ -515,10 +518,6 @@ private fun DownloadedMovieCard(
     }
 }
 
-private fun isVideoFile(fileName: String): Boolean {
-    val ext = fileName.substringAfterLast(".", "").lowercase()
-    return ext in setOf("mp4", "mkv", "avi", "webm", "mov", "ts", "m4v")
-}
 
 private fun formatFileSize(bytes: Long): String {
     if (bytes <= 0) return "0 B"

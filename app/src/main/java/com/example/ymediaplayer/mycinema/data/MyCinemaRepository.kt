@@ -8,7 +8,6 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
-import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 class MyCinemaRepository(
@@ -18,14 +17,11 @@ class MyCinemaRepository(
     companion object {
         private const val CACHE_TTL_MS = 6 * 60 * 60 * 1000L // 6 hours cache TTL
 
-        private var cachedRecentlyReleased: Pair<Long, List<TmdbItem>>? = null
-        private var cachedTrendingMovies: Pair<Long, List<TmdbItem>>? = null
-        private var cachedTrendingIndia: Pair<Long, List<TmdbItem>>? = null
-        private var cachedTrendingSeries: Pair<Long, List<TmdbItem>>? = null
-        private var cachedUpcomingMovies: Pair<Long, List<TmdbItem>>? = null
-        private val cachedUpcomingByFilter = ConcurrentHashMap<String, Pair<Long, List<TmdbItem>>>()
+        private data class CachedFeed(val timestamp: Long, val items: List<TmdbItem>) {
+            fun isFresh(now: Long) = now - timestamp in 0 until CACHE_TTL_MS
+        }
 
-        private val sourcesCache = ConcurrentHashMap<String, List<TorrentSource>>()
+        private val feedCache = ConcurrentHashMap<CinemaFeed, CachedFeed>()
 
         private val json = Json {
             ignoreUnknownKeys = true
@@ -33,39 +29,41 @@ class MyCinemaRepository(
             coerceInputValues = true
         }
 
-        private fun getDiskCache(key: String, ttlMs: Long = CACHE_TTL_MS): List<TmdbItem>? {
+        private fun getDiskCache(feed: CinemaFeed): CachedFeed? {
             return try {
                 val prefs = YMediaApplication.instance.getSharedPreferences("tmdb_feed_cache", Context.MODE_PRIVATE)
+                val key = feed.cacheKey
                 val timestamp = prefs.getLong("time_$key", 0L)
-                if (System.currentTimeMillis() - timestamp < ttlMs) {
+                if (timestamp > 0L) {
                     val raw = prefs.getString("data_$key", null) ?: return null
-                    json.decodeFromString(ListSerializer(TmdbItem.serializer()), raw)
+                    CachedFeed(timestamp, json.decodeFromString(ListSerializer(TmdbItem.serializer()), raw))
                 } else null
             } catch (_: Exception) { null }
         }
 
-        private fun saveDiskCache(key: String, items: List<TmdbItem>) {
-            if (items.isEmpty()) return
+        private fun saveDiskCache(section: CinemaFeed, feed: CachedFeed) {
             try {
                 val prefs = YMediaApplication.instance.getSharedPreferences("tmdb_feed_cache", Context.MODE_PRIVATE)
-                val raw = json.encodeToString(ListSerializer(TmdbItem.serializer()), items)
-                prefs.edit().putLong("time_$key", System.currentTimeMillis()).putString("data_$key", raw).apply()
+                val key = section.cacheKey
+                val raw = json.encodeToString(ListSerializer(TmdbItem.serializer()), feed.items)
+                prefs.edit().putLong("time_$key", feed.timestamp).putString("data_$key", raw).apply()
             } catch (_: Exception) {}
         }
 
         fun preloadDiskCache() {
-            val now = System.currentTimeMillis()
-            if (cachedRecentlyReleased == null) {
-                getDiskCache("recently_released")?.let { cachedRecentlyReleased = Pair(now, it) }
+            for (key in CinemaFeed.entries) {
+                if (feedCache[key] == null) {
+                    getDiskCache(key)?.let { feedCache.putIfAbsent(key, it) }
+                }
             }
-            if (cachedTrendingMovies == null) {
-                getDiskCache("trending_movies")?.let { cachedTrendingMovies = Pair(now, it) }
-            }
-            if (cachedTrendingSeries == null) {
-                getDiskCache("trending_series")?.let { cachedTrendingSeries = Pair(now, it) }
-            }
-            if (cachedTrendingIndia == null) {
-                getDiskCache("trending_india")?.let { cachedTrendingIndia = Pair(now, it) }
+        }
+
+        private fun eligibleFeedItems(key: CinemaFeed, items: List<TmdbItem>): List<TmdbItem> {
+            val today = currentCinemaDateIso()
+            return when (key) {
+                CinemaFeed.RECENT -> items.recentReleases(cinemaDateIso(-RECENT_RELEASE_LOOKBACK_DAYS), today)
+                CinemaFeed.UPCOMING -> items.upcomingReleases(today)
+                else -> items.releasedTitles(today)
             }
         }
     }
@@ -74,170 +72,36 @@ class MyCinemaRepository(
 
     suspend fun fetchTitleLogo(type: String, tmdbId: Int): String? = tmdbClient.fetchTitleLogo(type, tmdbId)
 
-    fun getMemoryCachedRecentlyReleased(): List<TmdbItem> =
-        cachedRecentlyReleased?.second ?: emptyList()
+    internal fun cachedFeed(section: CinemaFeed): List<TmdbItem> =
+        eligibleFeedItems(section, feedCache[section]?.items.orEmpty())
 
-    fun getMemoryCachedTrendingMovies(): List<TmdbItem> =
-        cachedTrendingMovies?.second ?: emptyList()
+    suspend fun hydrateFeedCachesFromDisk() = withContext(Dispatchers.IO) { preloadDiskCache() }
 
-    fun getMemoryCachedTrendingSeries(): List<TmdbItem> =
-        cachedTrendingSeries?.second ?: emptyList()
+    internal suspend fun browse(request: CinemaBrowse, next: Map<String, Int>? = null): CinemaPage =
+        tmdbClient.browse(request, next)
 
-    fun getMemoryCachedTrendingIndia(): List<TmdbItem> =
-        cachedTrendingIndia?.second ?: emptyList()
-
-    suspend fun hydrateFeedCachesFromDisk() = withContext(Dispatchers.IO) {
-        preloadDiskCache()
-    }
-
-    fun getCachedRecentlyReleasedSync(): List<TmdbItem> =
-        cachedRecentlyReleased?.second ?: getDiskCache("recently_released") ?: emptyList()
-    fun getCachedTrendingMoviesSync(): List<TmdbItem> =
-        cachedTrendingMovies?.second ?: getDiskCache("trending_movies") ?: emptyList()
-    fun getCachedTrendingSeriesSync(): List<TmdbItem> =
-        cachedTrendingSeries?.second ?: getDiskCache("trending_series") ?: emptyList()
-    fun getCachedTrendingIndiaSync(): List<TmdbItem> =
-        cachedTrendingIndia?.second ?: getDiskCache("trending_india") ?: emptyList()
-
-    private val genreCache = java.util.concurrent.ConcurrentHashMap<String, List<TmdbItem>>()
-
-    suspend fun getMediaByGenre(genreName: String): List<TmdbItem> {
-        val clean = genreName.trim()
-        val cacheKey = clean.lowercase()
-        genreCache[cacheKey]?.let { return it }
-
-        val (movieGenreId, tvGenreId) = resolveTmdbGenreIds(clean)
-        val results = if (movieGenreId != null || tvGenreId != null) {
-            tmdbClient.discoverByGenre(movieGenreId, tvGenreId)
-        } else {
-            emptyList()
-        }
-
-        val finalItems = if (results.isNotEmpty()) {
-            results
-        } else {
-            search(clean)
-        }
-
-        if (finalItems.isNotEmpty()) {
-            genreCache[cacheKey] = finalItems
-        }
-        return finalItems
-    }
-
-    suspend fun getRecentlyReleased(forceRefresh: Boolean = false): List<TmdbItem> {
+    internal suspend fun getFeed(section: CinemaFeed, forceRefresh: Boolean): List<TmdbItem> {
         val now = System.currentTimeMillis()
-        if (!forceRefresh && cachedRecentlyReleased?.let { now - it.first < CACHE_TTL_MS } == true) {
-            return cachedRecentlyReleased!!.second
+        val cached = feedCache[section]
+        if (!forceRefresh && cached?.isFresh(now) == true) {
+            val eligible = eligibleFeedItems(section, cached.items)
+            if (eligible.isNotEmpty() || cached.items.isEmpty()) return eligible
         }
-        if (!forceRefresh) {
-            getDiskCache("recently_released")?.let { diskItems ->
-                cachedRecentlyReleased = Pair(now, diskItems)
-                return diskItems
-            }
-        }
-        val items = tmdbClient.fetchRecentlyReleased()
-        if (items.isNotEmpty()) {
-            cachedRecentlyReleased = Pair(now, items)
-            saveDiskCache("recently_released", items)
-        }
-        return items
-    }
 
-    suspend fun getTrendingMovies(forceRefresh: Boolean = false): List<TmdbItem> {
-        val now = System.currentTimeMillis()
-        if (!forceRefresh && cachedTrendingMovies?.let { now - it.first < CACHE_TTL_MS } == true) {
-            return cachedTrendingMovies!!.second
+        val items = when (section) {
+            CinemaFeed.RECENT -> tmdbClient.fetchRecentlyReleased(cinemaDateIso(-RECENT_RELEASE_LOOKBACK_DAYS), currentCinemaDateIso())
+            CinemaFeed.MOVIES -> tmdbClient.fetchTrending(isSeries = false)
+            CinemaFeed.SERIES -> tmdbClient.fetchTrending(isSeries = true)
+            CinemaFeed.INDIA -> tmdbClient.fetchPopularIndianMovies()
+            CinemaFeed.UPCOMING -> tmdbClient.fetchUpcomingMovies()
         }
-        if (!forceRefresh) {
-            getDiskCache("trending_movies")?.let { diskItems ->
-                cachedTrendingMovies = Pair(now, diskItems)
-                return diskItems
-            }
-        }
-        val items = tmdbClient.fetchTrending(isSeries = false)
-        if (items.isNotEmpty()) {
-            cachedTrendingMovies = Pair(now, items)
-            saveDiskCache("trending_movies", items)
-        }
-        return items
-    }
-
-    suspend fun getTrendingSeries(forceRefresh: Boolean = false): List<TmdbItem> {
-        val now = System.currentTimeMillis()
-        if (!forceRefresh && cachedTrendingSeries?.let { now - it.first < CACHE_TTL_MS } == true) {
-            return cachedTrendingSeries!!.second
-        }
-        if (!forceRefresh) {
-            getDiskCache("trending_series")?.let { diskItems ->
-                cachedTrendingSeries = Pair(now, diskItems)
-                return diskItems
-            }
-        }
-        val items = tmdbClient.fetchTrending(isSeries = true)
-        if (items.isNotEmpty()) {
-            cachedTrendingSeries = Pair(now, items)
-            saveDiskCache("trending_series", items)
-        }
-        return items
-    }
-
-    suspend fun getTrendingIndia(forceRefresh: Boolean = false): List<TmdbItem> {
-        val now = System.currentTimeMillis()
-        if (!forceRefresh && cachedTrendingIndia?.let { now - it.first < CACHE_TTL_MS } == true) {
-            return cachedTrendingIndia!!.second
-        }
-        if (!forceRefresh) {
-            getDiskCache("trending_india")?.let { diskItems ->
-                cachedTrendingIndia = Pair(now, diskItems)
-                return diskItems
-            }
-        }
-        val items = tmdbClient.fetchTrendingInIndia(isSeries = false)
-        if (items.isNotEmpty()) {
-            cachedTrendingIndia = Pair(now, items)
-            saveDiskCache("trending_india", items)
-        }
-        return items
-    }
-
-    suspend fun getUpcomingMovies(filter: String = "ALL", forceRefresh: Boolean = false): List<TmdbItem> {
-        val now = System.currentTimeMillis()
-        val key = filter.uppercase()
-        val today = currentCinemaDateIso()
-        fun removePastReleases(items: List<TmdbItem>) = items.filter { item ->
-            val releaseDate = (item.releaseDate ?: item.firstAirDate).orEmpty().take(10)
-            releaseDate.isBlank() || releaseDate >= today
-        }
-        val cached = cachedUpcomingByFilter[key]
-        if (!forceRefresh && cached?.let { now - it.first < CACHE_TTL_MS } == true) {
-            return removePastReleases(cached.second)
-        }
-        if (!forceRefresh) {
-            getDiskCache("upcoming_$key")?.let { diskItems ->
-                cachedUpcomingByFilter[key] = Pair(now, diskItems)
-                return removePastReleases(diskItems)
-            }
-        }
-        val items = removePastReleases(tmdbClient.fetchUpcomingMovies(filter))
-        if (items.isNotEmpty()) {
-            cachedUpcomingByFilter[key] = Pair(now, items)
-            saveDiskCache("upcoming_$key", items)
-        }
-        return items
+        val feed = CachedFeed(System.currentTimeMillis(), eligibleFeedItems(section, items))
+        feedCache[section] = feed
+        withContext(Dispatchers.IO) { saveDiskCache(section, feed) }
+        return feed.items
     }
 
     fun getSourcesFlow(item: TmdbItem): Flow<List<TorrentSource>> = flow {
-        val cacheKey = if (item.isSeries) {
-            "series_${item.id}_s${item.selectedSeason ?: 0}_e${item.selectedEpisode ?: 0}"
-        } else {
-            "movie_${item.id}"
-        }
-        sourcesCache[cacheKey]?.let {
-            emit(it)
-            return@flow
-        }
-
         val imdbId = tmdbClient.getImdbIdForTmdb(item.isSeries, item.id)
         if (imdbId.isBlank()) {
             emit(emptyList())
@@ -250,36 +114,20 @@ class MyCinemaRepository(
             isSeries = item.isSeries,
             season = item.selectedSeason,
             episode = item.selectedEpisode
-        ).collect { progressiveList ->
-            if (progressiveList.isNotEmpty()) {
-                sourcesCache[cacheKey] = progressiveList
-            }
-            emit(progressiveList)
-        }
+        ).collect { emit(it) }
     }
 
     suspend fun getSources(item: TmdbItem): List<TorrentSource> = withContext(Dispatchers.IO) {
-        val cacheKey = if (item.isSeries) {
-            "series_${item.id}_s${item.selectedSeason ?: 0}_e${item.selectedEpisode ?: 0}"
-        } else {
-            "movie_${item.id}"
-        }
-        sourcesCache[cacheKey]?.let { return@withContext it }
-
         val imdbId = tmdbClient.getImdbIdForTmdb(item.isSeries, item.id)
         if (imdbId.isBlank()) return@withContext emptyList()
 
-        val sources = scraperClient.fetchAllSources(
+        scraperClient.fetchAllSources(
             imdbId = imdbId,
             fallbackTitle = item.baseDisplayName,
             isSeries = item.isSeries,
             season = item.selectedSeason,
             episode = item.selectedEpisode
         )
-        if (sources.isNotEmpty()) {
-            sourcesCache[cacheKey] = sources
-        }
-        sources
     }
 
     private val extendedInfoCache = ConcurrentHashMap<String, CinemaExtendedInfo>()
@@ -288,8 +136,8 @@ class MyCinemaRepository(
         val cacheKey = "${if (item.isSeries) "tv" else "movie"}_${item.id}"
         extendedInfoCache[cacheKey]?.let { return it }
 
-        val info = tmdbClient.fetchCinemaExtendedInfo(item.isSeries, item.id, item.releaseDate)
-        extendedInfoCache[cacheKey] = info
+        val info = tmdbClient.fetchCinemaExtendedInfo(item.isSeries, item.id)
+        if (info != CinemaExtendedInfo()) extendedInfoCache[cacheKey] = info
         return info
     }
 
@@ -312,23 +160,16 @@ class MyCinemaRepository(
         tmdbClient.fetchItemById(isSeries, tmdbId)
 
     fun clearCache() {
-        cachedRecentlyReleased = null
-        cachedTrendingMovies = null
-        cachedTrendingIndia = null
-        cachedTrendingSeries = null
-        cachedUpcomingMovies = null
-        cachedUpcomingByFilter.clear()
-        sourcesCache.clear()
+        feedCache.clear()
+        scraperClient.clearCache()
         extendedInfoCache.clear()
+        seasonEpisodesCache.clear()
         try {
             val prefs = YMediaApplication.instance.getSharedPreferences("tmdb_feed_cache", Context.MODE_PRIVATE)
             prefs.edit().clear().apply()
         } catch (_: Exception) {}
         try {
-            val dir = File(YMediaApplication.instance.cacheDir, "mycinema_http_cache")
-            if (dir.exists()) {
-                dir.deleteRecursively()
-            }
+            DnsOverHttpsClient.client.cache?.evictAll()
         } catch (_: Exception) {}
     }
 }

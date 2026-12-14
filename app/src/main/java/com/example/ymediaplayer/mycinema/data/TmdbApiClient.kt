@@ -1,18 +1,21 @@
 package com.example.ymediaplayer.mycinema.data
 
 import com.example.ymediaplayer.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.IOException
 import java.net.URLEncoder
 
 class TmdbApiClient(
-    private val apiKey: String = BuildConfig.TMDB_API_KEY
+    private val apiKey: String = BuildConfig.TMDB_API_KEY,
+    private val httpClient: OkHttpClient = DnsOverHttpsClient.client
 ) {
-    private val httpClient = DnsOverHttpsClient.client
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
@@ -21,266 +24,132 @@ class TmdbApiClient(
 
     private val imdbIdCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-    suspend fun searchMulti(query: String): List<TmdbItem> = withContext(Dispatchers.IO) {
-        if (query.isBlank() || apiKey.isBlank()) return@withContext emptyList()
-        try {
-            val encodedQuery = URLEncoder.encode(query.trim(), "UTF-8")
-            val url = "https://api.themoviedb.org/3/search/multi?api_key=$apiKey&query=$encodedQuery&include_adult=false&page=1"
-            val request = Request.Builder().url(url).build()
-            httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext emptyList()
-                val body = response.body?.string() ?: return@withContext emptyList()
-                val parsed = json.decodeFromString<TmdbSearchResponse>(body)
-                parsed.results.filter { it.mediaType == "movie" || it.mediaType == "tv" }
+    private suspend fun fetchTitlePage(path: String, query: String, mediaType: String? = null): TmdbSearchResponse =
+        withContext(Dispatchers.IO) {
+            check(apiKey.isNotBlank()) { "TMDB is not configured" }
+            val url = "https://api.themoviedb.org/3/$path?api_key=$apiKey&$query"
+            httpClient.newCall(Request.Builder().url(url).build()).execute().use { response ->
+                if (!response.isSuccessful) throw IOException("TMDB request failed (HTTP ${response.code})")
+                val page = json.decodeFromString<TmdbSearchResponse>(response.body.string())
+                page.copy(results = page.results.mapNotNull { item ->
+                    when {
+                        item.id <= 0 -> null
+                        mediaType != null -> item.copy(mediaType = mediaType)
+                        item.mediaType == "movie" || item.mediaType == "tv" -> item
+                        else -> null
+                    }
+                }.distinctBy { it.isSeries to it.id })
             }
-        } catch (e: Exception) {
-            android.util.Log.e("TmdbApiClient", "Error searching multi: ${e.message}")
+        }
+
+    private suspend fun fetchTitles(path: String, query: String, mediaType: String? = null): List<TmdbItem> =
+        fetchTitlePage(path, query, mediaType).results
+
+    suspend fun searchMulti(query: String): List<TmdbItem> {
+        if (query.isBlank()) return emptyList()
+        return try {
+            browse(CinemaBrowse(query = query.trim())).items
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
             emptyList()
         }
     }
 
-    suspend fun fetchTrending(isSeries: Boolean = false): List<TmdbItem> = withContext(Dispatchers.IO) {
-        if (apiKey.isBlank()) return@withContext emptyList()
-        try {
-            val endpoint = if (isSeries) "tv" else "movie"
-            val url = "https://api.themoviedb.org/3/trending/$endpoint/week?api_key=$apiKey"
-            val request = Request.Builder().url(url).build()
-            httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext emptyList()
-                val body = response.body?.string() ?: return@withContext emptyList()
-                val parsed = json.decodeFromString<TmdbSearchResponse>(body)
-                parsed.results.map { it.copy(mediaType = if (isSeries) "tv" else "movie") }
+    internal suspend fun browse(request: CinemaBrowse, nextPages: Map<String, Int>? = null): CinemaPage =
+        coroutineScope {
+            val (movieGenre, tvGenre) = request.genre?.let(::resolveTmdbGenreIds) ?: (null to null)
+            val searching = request.query.isNotBlank()
+            val startingPages = when {
+                searching && request.year == null -> mapOf("multi" to 1)
+                else -> buildMap {
+                    if (request.media != CinemaMediaFilter.TV && (searching || movieGenre != null)) put("movie", 1)
+                    if (request.media != CinemaMediaFilter.MOVIE && (searching || tvGenre != null)) put("tv", 1)
+                }
             }
-        } catch (e: Exception) {
-            android.util.Log.e("TmdbApiClient", "Error fetching trending: ${e.message}")
-            emptyList()
+            val today = currentCinemaDateIso()
+            val pages = (nextPages ?: startingPages).map { (type, page) ->
+                async {
+                    val series = type == "tv"
+                    val yearKey = if (series) "first_air_date_year" else "primary_release_year"
+                    val yearArg = request.year?.let { "&$yearKey=$it" }.orEmpty()
+                    val args = if (searching) {
+                        "query=${URLEncoder.encode(request.query, "UTF-8")}$yearArg"
+                    } else {
+                        val upperDateKey = if (series) "first_air_date.lte" else "primary_release_date.lte"
+                        val genre = if (series) tvGenre else movieGenre
+                        "with_genres=$genre&$upperDateKey=$today&sort_by=${request.sort.apiOrder(series)}&vote_count.gte=10$yearArg"
+                    }
+                    val path = if (searching) "search/$type" else "discover/$type"
+                    val response = fetchTitlePage(path, "$args&include_adult=false&page=$page", type.takeUnless { it == "multi" })
+                    val items = response.results.filter { item ->
+                        (request.year == null || item.displayYear == request.year.toString()) &&
+                            (searching || (item.premiereDate?.let { it <= today } == true &&
+                                (if (series) tvGenre else movieGenre) in item.genreIds))
+                    }
+                    val next = if (page < response.totalPages.coerceAtMost(500)) page + 1 else null
+                    Triple(type, items, next)
+                }
+            }.map { it.await() }
+            CinemaPage(
+                items = pages.flatMap { it.second },
+                nextPages = pages.mapNotNull { (type, _, page) -> page?.let { type to it } }.toMap()
+            )
         }
+
+    suspend fun fetchTrending(isSeries: Boolean = false): List<TmdbItem> {
+        val type = if (isSeries) "tv" else "movie"
+        return fetchTitles("trending/$type/week", "language=en-US", type)
     }
 
-    suspend fun fetchTrendingInIndia(isSeries: Boolean = false): List<TmdbItem> = withContext(Dispatchers.IO) {
-        if (apiKey.isBlank()) return@withContext emptyList()
-        try {
-            val endpoint = if (isSeries) "tv" else "movie"
-            val url = "https://api.themoviedb.org/3/discover/$endpoint?api_key=$apiKey&region=IN&with_original_language=hi|te|ta|ml|kn&sort_by=popularity.desc&vote_count.gte=10"
-            val request = Request.Builder().url(url).build()
-            httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext emptyList()
-                val body = response.body?.string() ?: return@withContext emptyList()
-                val parsed = json.decodeFromString<TmdbSearchResponse>(body)
-                parsed.results.map { it.copy(mediaType = if (isSeries) "tv" else "movie") }
+    suspend fun fetchPopularIndianMovies(): List<TmdbItem> = fetchTitles(
+        "discover/movie",
+        "with_origin_country=IN&primary_release_date.lte=${currentCinemaDateIso()}" +
+            "&sort_by=popularity.desc&vote_count.gte=10&include_adult=false",
+        "movie"
+    )
+
+    suspend fun fetchRecentlyReleased(from: String, through: String): List<TmdbItem> = coroutineScope {
+        val common = "sort_by=popularity.desc&include_adult=false"
+        val voteFilter = "vote_count.gte=$RECENT_RELEASE_MIN_VOTES"
+        val movieQuery = "primary_release_date.gte=$from&primary_release_date.lte=$through&with_runtime.gte=60&$common"
+        val movies = async { fetchTitles("discover/movie", "$movieQuery&$voteFilter", "movie") }
+        val indianMovies = async {
+            try {
+                fetchTitles("discover/movie", "$movieQuery&with_origin_country=IN", "movie")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // The extra regional selection must not block the primary recent feed.
+                emptyList()
             }
-        } catch (e: Exception) {
-            android.util.Log.e("TmdbApiClient", "Error fetching trending India: ${e.message}")
-            emptyList()
         }
+        val series = async {
+            fetchTitles(
+                "discover/tv",
+                "first_air_date.gte=$from&first_air_date.lte=$through&include_null_first_air_dates=false&$common&$voteFilter",
+                "tv"
+            )
+        }
+        fun featured(items: List<TmdbItem>, limit: Int): List<TmdbItem> =
+            items.recentReleases(from, through).sortedByDescending { it.popularity }.take(limit)
+
+        (featured(movies.await(), 10) + featured(indianMovies.await(), 5) + featured(series.await(), 6))
+            .recentReleases(from, through)
     }
 
-    suspend fun fetchRecentlyReleased(): List<TmdbItem> = withContext(Dispatchers.IO) {
-        if (apiKey.isBlank()) return@withContext emptyList()
-        try {
-            coroutineScope {
-                val movieDeferred = async {
-                    try {
-                        val moviesUrl = "https://api.themoviedb.org/3/movie/now_playing?api_key=$apiKey&page=1"
-                        val mReq = Request.Builder().url(moviesUrl).build()
-                        httpClient.newCall(mReq).execute().use { resp ->
-                            if (resp.isSuccessful) {
-                                resp.body?.string()?.let {
-                                    json.decodeFromString<TmdbSearchResponse>(it).results.map { item -> item.copy(mediaType = "movie") }
-                                } ?: emptyList()
-                            } else emptyList()
-                        }
-                    } catch (_: Exception) { emptyList() }
-                }
-
-                val tvDeferred = async {
-                    try {
-                        val tvUrl = "https://api.themoviedb.org/3/tv/on_the_air?api_key=$apiKey&page=1"
-                        val tvReq = Request.Builder().url(tvUrl).build()
-                        httpClient.newCall(tvReq).execute().use { resp ->
-                            if (resp.isSuccessful) {
-                                resp.body?.string()?.let {
-                                    json.decodeFromString<TmdbSearchResponse>(it).results.map { item -> item.copy(mediaType = "tv") }
-                                } ?: emptyList()
-                            } else emptyList()
-                        }
-                    } catch (_: Exception) { emptyList() }
-                }
-
-                val mList = movieDeferred.await()
-                val tvList = tvDeferred.await()
-
-                val combined = mutableListOf<TmdbItem>()
-                val maxLen = maxOf(mList.size, tvList.size)
-                for (i in 0 until maxLen) {
-                    if (i < mList.size) combined.add(mList[i])
-                    if (i < tvList.size) combined.add(tvList[i])
-                }
-                combined
-            }
-        } catch (e: Exception) {
-            android.util.Log.e("TmdbApiClient", "Error fetching recently released: ${e.message}")
-            emptyList()
-        }
-    }
-
-    suspend fun discoverByGenre(movieGenreId: Int?, tvGenreId: Int?, page: Int = 1): List<TmdbItem> = withContext(Dispatchers.IO) {
-        if (apiKey.isBlank()) return@withContext emptyList()
-        try {
-            coroutineScope {
-                val movieDeferred = async {
-                    if (movieGenreId == null) emptyList()
-                    else {
-                        try {
-                            val url = "https://api.themoviedb.org/3/discover/movie?api_key=$apiKey&with_genres=$movieGenreId&sort_by=popularity.desc&vote_count.gte=10&page=$page"
-                            val req = Request.Builder().url(url).build()
-                            httpClient.newCall(req).execute().use { resp ->
-                                if (resp.isSuccessful) {
-                                    resp.body?.string()?.let {
-                                        json.decodeFromString<TmdbSearchResponse>(it).results.map { item -> item.copy(mediaType = "movie") }
-                                    } ?: emptyList()
-                                } else emptyList()
-                            }
-                        } catch (_: Exception) { emptyList() }
-                    }
-                }
-
-                val tvDeferred = async {
-                    if (tvGenreId == null) emptyList()
-                    else {
-                        try {
-                            val url = "https://api.themoviedb.org/3/discover/tv?api_key=$apiKey&with_genres=$tvGenreId&sort_by=popularity.desc&vote_count.gte=10&page=$page"
-                            val req = Request.Builder().url(url).build()
-                            httpClient.newCall(req).execute().use { resp ->
-                                if (resp.isSuccessful) {
-                                    resp.body?.string()?.let {
-                                        json.decodeFromString<TmdbSearchResponse>(it).results.map { item -> item.copy(mediaType = "tv") }
-                                    } ?: emptyList()
-                                } else emptyList()
-                            }
-                        } catch (_: Exception) { emptyList() }
-                    }
-                }
-
-                val mList = movieDeferred.await()
-                val tvList = tvDeferred.await()
-
-                val combined = mutableListOf<TmdbItem>()
-                val maxLen = maxOf(mList.size, tvList.size)
-                for (i in 0 until maxLen) {
-                    if (i < mList.size) combined.add(mList[i])
-                    if (i < tvList.size) combined.add(tvList[i])
-                }
-                combined
-            }
-        } catch (e: Exception) {
-            android.util.Log.e("TmdbApiClient", "Error discovering by genre: ${e.message}")
-            emptyList()
-        }
-    }
-
-    suspend fun fetchUpcomingMovies(filter: String = "ALL"): List<TmdbItem> = withContext(Dispatchers.IO) {
-        if (apiKey.isBlank()) return@withContext emptyList()
-        val todayStr = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
-        try {
-            when (filter.uppercase()) {
-                "THEATRICAL" -> {
-                    val url = "https://api.themoviedb.org/3/discover/movie?api_key=$apiKey&primary_release_date.gte=$todayStr&with_release_type=2|3&sort_by=popularity.desc&include_adult=false&page=1"
-                    val request = Request.Builder().url(url).build()
-                    httpClient.newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) return@use emptyList<TmdbItem>()
-                        val body = response.body?.string() ?: return@use emptyList<TmdbItem>()
-                        val parsed = json.decodeFromString<TmdbSearchResponse>(body)
-                        parsed.results
-                            .filter { (it.releaseDate ?: "") >= todayStr }
-                            .map { it.copy(mediaType = "movie", ottPlatformHint = "Theatres") }
-                    }
-                }
-                "OTT" -> {
-                    // Direct-to-Digital / OTT premiere only:
-                    // Exclude any movie with a theatrical release (types 2,3) using without_release_type=2|3
-                    val digitalOnlyUrl = "https://api.themoviedb.org/3/discover/movie?api_key=$apiKey&primary_release_date.gte=$todayStr&with_release_type=4|6&without_release_type=2|3&sort_by=popularity.desc&include_adult=false&page=1"
-                    val ottItems = mutableListOf<TmdbItem>()
-                    try {
-                        val req1 = Request.Builder().url(digitalOnlyUrl).build()
-                        httpClient.newCall(req1).execute().use { response ->
-                            if (response.isSuccessful) {
-                                response.body?.string()?.let {
-                                    val parsed = json.decodeFromString<TmdbSearchResponse>(it)
-                                    ottItems.addAll(parsed.results.filter { item -> (item.releaseDate ?: "") >= todayStr })
-                                }
-                            }
-                        }
-                    } catch (_: Exception) {}
-
-                    // Also fetch upcoming titles with major streaming watch providers in India & global (strictly without theatrical release)
-                    val providersUrl = "https://api.themoviedb.org/3/discover/movie?api_key=$apiKey&primary_release_date.gte=$todayStr&with_watch_providers=8|119|337|350|122|220|237|232&watch_region=IN&without_release_type=2|3&sort_by=popularity.desc&include_adult=false&page=1"
-                    try {
-                        val req2 = Request.Builder().url(providersUrl).build()
-                        httpClient.newCall(req2).execute().use { response ->
-                            if (response.isSuccessful) {
-                                response.body?.string()?.let {
-                                    val parsed = json.decodeFromString<TmdbSearchResponse>(it)
-                                    val existingIds = ottItems.map { item -> item.id }.toSet()
-                                    ottItems.addAll(parsed.results.filter { item -> (item.releaseDate ?: "") >= todayStr && !existingIds.contains(item.id) })
-                                }
-                            }
-                        }
-                    } catch (_: Exception) {}
-
-                    // Deduplicate and tag with official OTT platform hint
-                    ottItems.distinctBy { it.id }.map { item ->
-                        val ov = (item.overview ?: "").lowercase()
-                        val t = item.displayName.lowercase()
-                        val platform = when {
-                            ov.contains("netflix") || t.contains("netflix") -> "Netflix"
-                            ov.contains("prime video") || ov.contains("amazon") -> "Prime Video"
-                            ov.contains("hotstar") || ov.contains("disney+") -> "Disney+ Hotstar"
-                            ov.contains("apple tv") -> "Apple TV+"
-                            ov.contains("jiocinema") -> "JioCinema"
-                            ov.contains("zee5") -> "Zee5"
-                            ov.contains("sonyliv") -> "SonyLIV"
-                            else -> "Direct OTT"
-                        }
-                        item.copy(mediaType = "movie", ottPlatformHint = platform)
-                    }
-                }
-                else -> {
-                    // ALL upcoming
-                    val url = "https://api.themoviedb.org/3/discover/movie?api_key=$apiKey&primary_release_date.gte=$todayStr&sort_by=popularity.desc&include_adult=false&page=1"
-                    val request = Request.Builder().url(url).build()
-                    val allList = httpClient.newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) emptyList<TmdbItem>()
-                        else {
-                            val body = response.body?.string() ?: ""
-                            val parsed = json.decodeFromString<TmdbSearchResponse>(body)
-                            parsed.results.filter { (it.releaseDate ?: "") >= todayStr }.map { it.copy(mediaType = "movie") }
-                        }
-                    }
-                    if (allList.isNotEmpty()) allList else {
-                        val fallbackUrl = "https://api.themoviedb.org/3/movie/upcoming?api_key=$apiKey&page=1"
-                        val fallbackReq = Request.Builder().url(fallbackUrl).build()
-                        httpClient.newCall(fallbackReq).execute().use { response ->
-                            if (!response.isSuccessful) return@withContext emptyList()
-                            val body = response.body?.string() ?: return@withContext emptyList()
-                            val parsed = json.decodeFromString<TmdbSearchResponse>(body)
-                            parsed.results
-                                .filter { (it.releaseDate ?: "") >= todayStr }
-                                .map { it.copy(mediaType = "movie") }
-                        }
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            android.util.Log.e("TmdbApiClient", "Error fetching upcoming: ${e.message}")
-            emptyList()
-        }
+    suspend fun fetchUpcomingMovies(): List<TmdbItem> {
+        val tomorrow = cinemaDateIso(1)
+        return fetchTitles(
+            "discover/movie",
+            "primary_release_date.gte=$tomorrow&sort_by=popularity.desc&include_adult=false",
+            "movie"
+        )
     }
 
     suspend fun fetchCinemaExtendedInfo(
         isSeries: Boolean,
-        id: Int,
-        releaseDate: String?
+        id: Int
     ): CinemaExtendedInfo = withContext(Dispatchers.IO) {
         if (id <= 0 || apiKey.isBlank()) return@withContext CinemaExtendedInfo()
         try {
@@ -331,42 +200,26 @@ class TmdbApiClient(
                     fetchCinemetaImdbRating(isSeries, imdbId)
                 } else null
 
-                // Parse Watch Providers
-                val wpObj = root.optJSONObject("watch/providers")?.optJSONObject("results")
-                val inWp = wpObj?.optJSONObject("IN") ?: wpObj?.optJSONObject("US") ?: wpObj?.let {
-                    if (it.keys().hasNext()) it.optJSONObject(it.keys().next()) else null
-                }
-                val tmdbWatchLink = inWp?.optString("link")?.takeIf { it.isNotBlank() }
-
-                val providersList = mutableListOf<TmdbWatchProviderItem>()
-                val flatrateArray = inWp?.optJSONArray("flatrate") ?: inWp?.optJSONArray("rent")
-                if (flatrateArray != null) {
-                    for (i in 0 until flatrateArray.length()) {
-                        val p = flatrateArray.optJSONObject(i) ?: continue
-                        providersList.add(
-                            TmdbWatchProviderItem(
-                                providerId = p.optInt("provider_id"),
-                                providerName = p.optString("provider_name"),
-                                logoPath = p.optString("logo_path").takeIf { it.isNotBlank() }
-                            )
-                        )
+                val indiaProviders = root.optJSONObject("watch/providers")
+                    ?.optJSONObject("results")?.optJSONObject("IN")
+                val tmdbWatchLink = indiaProviders?.optString("link")?.takeIf { it.isNotBlank() }
+                val providersList = buildList {
+                    for (access in CinemaWatchAccess.entries) {
+                        val providers = indiaProviders?.optJSONArray(access.apiKey) ?: continue
+                        for (i in 0 until providers.length()) {
+                            val provider = providers.optJSONObject(i) ?: continue
+                            val providerId = provider.optInt("provider_id")
+                            val name = provider.optString("provider_name")
+                            if (providerId <= 0 || name.isBlank() || name == "null") continue
+                            add(TmdbWatchProviderItem(
+                                providerId = providerId,
+                                providerName = name,
+                                access = access,
+                                logoPath = provider.optString("logo_path").takeIf { it.isNotBlank() && it != "null" }
+                            ))
+                        }
                     }
-                }
-
-                // Networks (for TV series like Netflix, HBO, Disney+, Amazon)
-                val networksList = root.optJSONArray("networks")
-                val firstNetwork = if (networksList != null && networksList.length() > 0) networksList.optJSONObject(0) else null
-                val primaryNetwork = firstNetwork?.optString("name")?.takeIf { it.isNotBlank() && it != "null" }
-
-                if (providersList.isEmpty() && primaryNetwork != null) {
-                    providersList.add(
-                        TmdbWatchProviderItem(
-                            providerId = 0,
-                            providerName = primaryNetwork,
-                            logoPath = firstNetwork.optString("logo_path").takeIf { it.isNotBlank() && it != "null" }
-                        )
-                    )
-                }
+                }.distinctBy { it.access to it.providerId }
 
                 // Parse Top Cast
                 val topCast = mutableListOf<TmdbCastMember>()
@@ -514,9 +367,6 @@ class TmdbApiClient(
                 // Sort chronological by release date
                 previousParts.sortBy { it.releaseDate ?: "" }
 
-                val officialPlatform = providersList.firstOrNull()?.providerName ?: primaryNetwork
-                val isDirectOtt = isSeries || (officialPlatform != null && providersList.isNotEmpty())
-
                 CinemaExtendedInfo(
                     budget = budget,
                     revenue = revenue,
@@ -527,9 +377,7 @@ class TmdbApiClient(
                     topCast = topCast,
                     galleryImages = galleryImages,
                     watchProviders = providersList,
-                    isDirectOtt = isDirectOtt,
-                    officialPlatformName = officialPlatform,
-                    releaseDate = releaseDate ?: root.optString("release_date"),
+                    releaseDate = root.optString(if (isSeries) "first_air_date" else "release_date").validCinemaDate(),
                     tmdbWatchLink = tmdbWatchLink,
                     seasons = seasonsList,
                     logoPath = titleLogoPath,
@@ -545,44 +393,36 @@ class TmdbApiClient(
     }
 
     suspend fun fetchSeasonEpisodes(tvId: Int, seasonNumber: Int): List<TmdbEpisodeItem> = withContext(Dispatchers.IO) {
-        if (tvId <= 0 || apiKey.isBlank()) return@withContext emptyList()
-        try {
-            val url = "https://api.themoviedb.org/3/tv/$tvId/season/$seasonNumber?api_key=$apiKey"
-            val request = Request.Builder().url(url).build()
-            httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext emptyList()
-                val body = response.body?.string() ?: return@withContext emptyList()
-                val root = org.json.JSONObject(body)
-                val episodesArr = root.optJSONArray("episodes") ?: return@withContext emptyList()
-                val todayStr = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
-                val list = mutableListOf<TmdbEpisodeItem>()
-                for (i in 0 until episodesArr.length()) {
-                    val epObj = episodesArr.optJSONObject(i) ?: continue
-                    val epNum = epObj.optInt("episode_number")
-                    val name = epObj.optString("name").ifBlank { "Episode $epNum" }
-                    val overview = epObj.optString("overview").takeIf { it.isNotBlank() }
-                    val airDate = epObj.optString("air_date").takeIf { it.isNotBlank() }
-                    val stillPath = epObj.optString("still_path").takeIf { it.isNotBlank() }
-                    val voteAvg = epObj.optDouble("vote_average", 0.0)
-                    val released = airDate != null && airDate <= todayStr
-                    list.add(
-                        TmdbEpisodeItem(
-                            seasonNumber = seasonNumber,
-                            episodeNumber = epNum,
-                            name = name,
-                            overview = overview,
-                            airDate = airDate,
-                            stillPath = stillPath,
-                            voteAverage = voteAvg,
-                            released = released
-                        )
+        check(tvId > 0 && apiKey.isNotBlank())
+        val url = "https://api.themoviedb.org/3/tv/$tvId/season/$seasonNumber?api_key=$apiKey"
+        val request = Request.Builder().url(url).build()
+        httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("TMDB request failed (HTTP ${response.code})")
+            val body = response.body.string()
+            val root = org.json.JSONObject(body)
+            val episodesArr = root.optJSONArray("episodes") ?: return@withContext emptyList()
+            val list = mutableListOf<TmdbEpisodeItem>()
+            for (i in 0 until episodesArr.length()) {
+                val epObj = episodesArr.optJSONObject(i) ?: continue
+                val epNum = epObj.optInt("episode_number")
+                val name = epObj.optString("name").ifBlank { "Episode $epNum" }
+                val overview = epObj.optString("overview").takeIf { it.isNotBlank() }
+                val airDate = epObj.optString("air_date").validCinemaDate()
+                val stillPath = epObj.optString("still_path").takeIf { it.isNotBlank() }
+                val voteAvg = epObj.optDouble("vote_average", 0.0)
+                list.add(
+                    TmdbEpisodeItem(
+                        seasonNumber = seasonNumber,
+                        episodeNumber = epNum,
+                        name = name,
+                        overview = overview,
+                        airDate = airDate,
+                        stillPath = stillPath,
+                        voteAverage = voteAvg
                     )
-                }
-                list
+                )
             }
-        } catch (e: Exception) {
-            android.util.Log.e("TmdbApiClient", "Error fetching season episodes: ${e.message}")
-            emptyList()
+            list
         }
     }
 
@@ -651,7 +491,10 @@ class TmdbApiClient(
                 val body = response.body?.string() ?: return@withContext null
                 val parsed = json.decodeFromString<TmdbVideosResponse>(body)
                 val trailer = parsed.results
-                    .filter { it.site.equals("YouTube", ignoreCase = true) && it.key.isNotBlank() }
+                    .filter {
+                        it.site.equals("YouTube", ignoreCase = true) && it.key.isNotBlank() &&
+                            (it.type.equals("Trailer", ignoreCase = true) || it.type.equals("Teaser", ignoreCase = true))
+                    }
                     .maxByOrNull { item ->
                         var score = 0
                         if (item.official) score += 20

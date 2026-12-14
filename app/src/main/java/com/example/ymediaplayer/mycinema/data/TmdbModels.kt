@@ -3,16 +3,98 @@ package com.example.ymediaplayer.mycinema.data
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-fun currentCinemaDateIso(): String =
-    java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
+
+fun currentCinemaDateIso(): String = cinemaDateIso()
+
+internal fun cinemaDateIso(dayOffset: Int = 0): String {
+    val calendar = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, dayOffset) }
+    return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(calendar.time)
+}
+
+private val isoDatePattern = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+private fun cinemaUtcDateFormat() = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+    isLenient = false
+    timeZone = TimeZone.getTimeZone("UTC")
+}
+
+internal fun String?.validCinemaDate(): String? {
+    if (this == null || !isoDatePattern.matches(this)) return null
+    return takeIf { runCatching { cinemaUtcDateFormat().parse(it) }.isSuccess }
+}
+
+internal const val RECENT_RELEASE_LOOKBACK_DAYS = 29
+internal const val RECENT_RELEASE_MIN_VOTES = 10
+private const val RECENT_RELEASE_MIN_POPULARITY = 10.0
+
+internal fun List<TmdbItem>.recentReleases(from: String, through: String): List<TmdbItem> =
+    filter {
+        (it.voteCount >= RECENT_RELEASE_MIN_VOTES || it.popularity >= RECENT_RELEASE_MIN_POPULARITY) &&
+            !it.posterPath.isNullOrBlank() && it.posterPath != "null" &&
+            it.premiereDate?.let { date -> date in from..through } == true
+    }
+        .distinctBy { it.isSeries to it.id }
+        .sortedByDescending { it.premiereDate }
+
+internal fun List<TmdbItem>.releasedTitles(through: String): List<TmdbItem> =
+    filter { it.premiereDate?.let { date -> date <= through } == true }
+
+internal fun List<TmdbItem>.upcomingReleases(today: String): List<TmdbItem> =
+    filter { !it.isSeries && it.premiereDate?.let { date -> date > today } == true }
+        .distinctBy { it.id }
 
 @Serializable
 data class TmdbSearchResponse(
     val page: Int = 1,
-    val results: List<TmdbItem> = emptyList(),
+    val results: List<TmdbItem>,
     @SerialName("total_results") val totalResults: Int = 0,
     @SerialName("total_pages") val totalPages: Int = 0
 )
+
+internal enum class CinemaSort(val label: String) {
+    POPULAR("Popular"), NEWEST("Newest"), RATING("Top Rated");
+
+    fun apiOrder(series: Boolean): String = when (this) {
+        POPULAR -> "popularity.desc"
+        NEWEST -> if (series) "first_air_date.desc" else "primary_release_date.desc"
+        RATING -> "vote_average.desc"
+    }
+
+    fun order(items: List<TmdbItem>): List<TmdbItem> = when (this) {
+        POPULAR -> items.sortedByDescending { it.popularity }
+        NEWEST -> items.sortedByDescending { it.premiereDate }
+        RATING -> items.sortedByDescending { it.voteAverage }
+    }
+}
+
+internal enum class CinemaMediaFilter(val label: String) {
+    ALL("All types"), MOVIE("Movies"), TV("Series")
+}
+
+internal data class CinemaBrowse(
+    val query: String = "",
+    val genre: String? = null,
+    val year: Int? = null,
+    val sort: CinemaSort = CinemaSort.POPULAR,
+    val media: CinemaMediaFilter = CinemaMediaFilter.ALL
+)
+
+internal data class CinemaPage(
+    val items: List<TmdbItem>,
+    val nextPages: Map<String, Int> = emptyMap()
+)
+
+internal enum class CinemaFeed(val cacheKey: String, val title: String) {
+    RECENT("recent_premieres_curated", "RECENTLY RELEASED"),
+    MOVIES("trending_movies", "TRENDING MOVIES"),
+    INDIA("popular_indian_movies", "POPULAR INDIAN MOVIES"),
+    SERIES("trending_series", "TOP WEB SERIES"),
+    UPCOMING("upcoming_releases", "UPCOMING MOVIES")
+}
 
 val tmdbGenreMap: Map<Int, String> = mapOf(
     28 to "Action",
@@ -57,15 +139,16 @@ fun resolveTmdbGenreIds(genreName: String): Pair<Int?, Int?> {
         clean.contains("crime") -> Pair(80, 80)
         clean.contains("documentary") -> Pair(99, 99)
         clean.contains("drama") -> Pair(18, 18)
-        clean.contains("family") || clean.contains("kids") -> Pair(10751, 10762)
+        clean.contains("family") -> Pair(10751, 10751)
+        clean.contains("kids") -> Pair(null, 10762)
         clean.contains("fantasy") -> Pair(14, 10765)
-        clean.contains("history") -> Pair(36, 10768)
-        clean.contains("horror") -> Pair(27, 9648)
+        clean.contains("history") -> Pair(36, null)
+        clean.contains("horror") -> Pair(27, null)
         clean.contains("music") -> Pair(10402, null)
         clean.contains("mystery") -> Pair(9648, 9648)
-        clean.contains("romance") -> Pair(10749, 18)
+        clean.contains("romance") -> Pair(10749, null)
         clean.contains("sci-fi") || clean.contains("science") -> Pair(878, 10765)
-        clean.contains("thrill") -> Pair(53, 9648)
+        clean.contains("thrill") -> Pair(53, null)
         clean.contains("war") -> Pair(10752, 10768)
         clean.contains("western") -> Pair(37, 37)
         clean.contains("supernatural") -> Pair(14, 10765)
@@ -91,7 +174,8 @@ data class TmdbItem(
     @SerialName("release_date") val releaseDate: String? = null,
     @SerialName("first_air_date") val firstAirDate: String? = null,
     @SerialName("vote_average") val voteAverage: Double = 0.0,
-    val ottPlatformHint: String? = null,
+    val popularity: Double = 0.0,
+    @SerialName("vote_count") val voteCount: Int = 0,
     val logoPath: String? = null,
     @SerialName("genre_ids") val genreIds: List<Int> = emptyList(),
     val selectedSeason: Int? = null,
@@ -117,8 +201,16 @@ data class TmdbItem(
             return if (displayName.contains(tag, ignoreCase = true)) displayName else "$displayName $tag"
         }
 
+    private val rawPremiereDate: String?
+        get() = if (isSeries) firstAirDate else releaseDate
+
+    val premiereDate: String?
+        get() = rawPremiereDate.validCinemaDate()
+
     val displayYear: String
-        get() = (releaseDate ?: firstAirDate ?: "").take(4)
+        get() = premiereDate?.take(4).orEmpty().ifEmpty {
+            rawPremiereDate?.takeIf { it.length == 4 && it.all(Char::isDigit) }.orEmpty()
+        }
 
     val isSeries: Boolean
         get() = mediaType?.lowercase() == "tv" || mediaType?.lowercase() == "series"
@@ -136,29 +228,17 @@ data class TmdbItem(
         get() = if (voteAverage > 0) String.format(java.util.Locale.US, "%.1f", voteAverage) else "—"
 
     val isUnreleased: Boolean
-        get() {
-            val raw = releaseDate ?: firstAirDate ?: return false
-            if (raw.isBlank()) return false
-            val today = currentCinemaDateIso()
-            return raw > today
-        }
-
-    val hasPassedReleaseDate: Boolean
-        get() {
-            val raw = releaseDate ?: firstAirDate ?: return false
-            return raw.length >= 10 && raw.substring(0, 10) < currentCinemaDateIso()
-        }
+        get() = premiereDate?.let { it > currentCinemaDateIso() } == true
 
     val daysUntilRelease: Int?
         get() {
-            val raw = releaseDate ?: firstAirDate ?: return null
-            return try {
-                val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
-                val relDate = sdf.parse(raw) ?: return null
-                val today = sdf.parse(sdf.format(java.util.Date())) ?: return null
-                val diff = (relDate.time - today.time) / (1000 * 60 * 60 * 24)
-                if (diff >= 0) diff.toInt() else null
-            } catch (_: Exception) { null }
+            val release = premiereDate ?: return null
+            val today = currentCinemaDateIso()
+            if (release < today) return null
+            val format = cinemaUtcDateFormat()
+            val releaseTime = format.parse(release)?.time ?: return null
+            val todayTime = format.parse(today)?.time ?: return null
+            return ((releaseTime - todayTime) / (24 * 60 * 60 * 1000L)).toInt()
         }
 
     val countdownLabel: String
@@ -176,21 +256,11 @@ data class TmdbItem(
 
     val formattedReleaseDate: String
         get() {
-            val raw = releaseDate ?: firstAirDate ?: return ""
-            return try {
-                val parts = raw.split("-")
-                if (parts.size == 3) {
-                    val year = parts[0]
-                    val month = when (parts[1]) {
-                        "01" -> "Jan"; "02" -> "Feb"; "03" -> "Mar"; "04" -> "Apr"
-                        "05" -> "May"; "06" -> "Jun"; "07" -> "Jul"; "08" -> "Aug"
-                        "09" -> "Sep"; "10" -> "Oct"; "11" -> "Nov"; "12" -> "Dec"
-                        else -> parts[1]
-                    }
-                    val day = parts[2].trimStart('0')
-                    "$day $month $year"
-                } else raw
-            } catch (_: Exception) { raw }
+            val date = premiereDate ?: return ""
+            val parsed = cinemaUtcDateFormat().parse(date) ?: return ""
+            return SimpleDateFormat("d MMM yyyy", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }.format(parsed)
         }
 }
 
@@ -257,11 +327,20 @@ data class TmdbVideoItem(
     val official: Boolean = false
 )
 
+enum class CinemaWatchAccess(val apiKey: String, val label: String) {
+    SUBSCRIPTION("flatrate", "Subscription"),
+    FREE("free", "Free"),
+    ADS("ads", "Free with ads"),
+    RENT("rent", "Rent"),
+    BUY("buy", "Buy")
+}
+
 @Serializable
 data class TmdbWatchProviderItem(
     @SerialName("provider_id") val providerId: Int = 0,
     @SerialName("provider_name") val providerName: String = "",
-    @SerialName("logo_path") val logoPath: String? = null
+    @SerialName("logo_path") val logoPath: String? = null,
+    val access: CinemaWatchAccess = CinemaWatchAccess.SUBSCRIPTION
 ) {
     val fullLogoUrl: String?
         get() = logoPath?.let { "https://image.tmdb.org/t/p/w185$it" }
@@ -304,9 +383,11 @@ data class TmdbEpisodeItem(
     val overview: String? = null,
     val airDate: String? = null,
     val stillPath: String? = null,
-    val voteAverage: Double = 0.0,
-    val released: Boolean = true
+    val voteAverage: Double = 0.0
 ) {
+    val released: Boolean
+        get() = airDate.validCinemaDate()?.let { it <= currentCinemaDateIso() } == true
+
     val episodeCode: String
         get() = String.format(java.util.Locale.US, "S%02d E%02d", seasonNumber, episodeNumber)
 
@@ -325,8 +406,6 @@ data class CinemaExtendedInfo(
     val topCast: List<TmdbCastMember> = emptyList(),
     val galleryImages: List<TmdbMediaImage> = emptyList(),
     val watchProviders: List<TmdbWatchProviderItem> = emptyList(),
-    val isDirectOtt: Boolean = false,
-    val officialPlatformName: String? = null,
     val releaseDate: String? = null,
     val tmdbWatchLink: String? = null,
     val seasons: List<TmdbSeasonInfo> = emptyList(),
@@ -351,9 +430,8 @@ data class CinemaExtendedInfo(
 
     val boxOfficeVerdict: BoxOfficeVerdict?
         get() {
-            if (budget <= 0L && revenue <= 0L) return null
-            if (revenue <= 0L) return BoxOfficeVerdict.PENDING
-            val ratio = revenue.toDouble() / budget.coerceAtLeast(1L).toDouble()
+            if (budget <= 0L || revenue <= 0L) return null
+            val ratio = revenue.toDouble() / budget.toDouble()
             return when {
                 ratio >= 3.0 -> BoxOfficeVerdict.ALL_TIME_BLOCKBUSTER
                 ratio >= 2.2 -> BoxOfficeVerdict.SUPERHIT
@@ -369,8 +447,7 @@ enum class BoxOfficeVerdict(val label: String, val colorHex: Long) {
     SUPERHIT("🌟 SUPERHIT", 0xFF00E5FF),
     HIT("📈 HIT / PROFITABLE", 0xFF26A69A),
     AVERAGE("⚖️ AVERAGE / RECOVERED", 0xFFFFB300),
-    UNDERPERFORMED("📉 UNDERPERFORMED", 0xFFFF5252),
-    PENDING("⏳ PENDING RELEASE", 0xFFAB47BC)
+    UNDERPERFORMED("📉 UNDERPERFORMED", 0xFFFF5252)
 }
 
 fun formatCurrencyWithInr(amountUsd: Long): String {
