@@ -5,21 +5,22 @@
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0%2B-7F52FF.svg)](https://kotlinlang.org/)
 [![Jetpack Compose](https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4.svg)](https://developer.android.com/jetpack/compose)
 [![Media3 ExoPlayer](https://img.shields.io/badge/Engine-Media3%20%2B%20LibVLC-FF6D00.svg)](https://developer.android.com/media/media3)
-[![Latest Release](https://img.shields.io/badge/Release-v3.7-6366F1.svg)](https://github.com/yashwantmandal26/AllRounderPlayer/releases/tag/v3.7)
-[![Download APK](https://img.shields.io/badge/Download-APK%20v3.7-16A34A.svg)](https://github.com/yashwantmandal26/AllRounderPlayer/releases/download/v3.7/app-release.apk)
+[![Latest Release](https://img.shields.io/badge/Release-v3.7.2-6366F1.svg)](https://github.com/yashwantmandal26/AllRounderPlayer/releases/tag/v3.7.2)
+[![Download APK](https://img.shields.io/badge/Download-APK%20v3.7.2-16A34A.svg)](https://github.com/yashwantmandal26/AllRounderPlayer/releases/download/v3.7.2/app-release.apk)
 
 **AllRounder Media Player** is a fast, ad-free, all-in-one Android entertainment hub built with **100% Jetpack Compose**, **Media3 ExoPlayer**, and a **LibVLC fallback engine**. It unites three complete experiences inside one fluid app — **MYCinema** (movie/series discovery & streaming), **Video** (pro local video player), and **Music** (online streaming from JioSaavn & YouTube Music + offline library) — complete with in-app GitHub self-updates.
 
-> **Quick Download:** Get the latest signed Android APK directly from the [**Website**](https://yashwantmandal26.github.io/AllRounderPlayer/) or [**GitHub Releases (v3.7)**](https://github.com/yashwantmandal26/AllRounderPlayer/releases/latest).
+> **Quick Download:** Get the latest signed Android APK directly from the [**Website**](https://yashwantmandal26.github.io/AllRounderPlayer/) or [**GitHub Releases (v3.7.2)**](https://github.com/yashwantmandal26/AllRounderPlayer/releases/latest).
 
 ---
 
-## ✨ What’s New in v3.7 (`versionCode 52`)
+## What’s New in v3.7.2 (`versionCode 54`)
 
-- **MYCinema** shows curated recent premieres with exact dates, and makes search and genre browsing easier with year filters, sorting, and pagination.
-- **Title details** group watch options in India by access type, show preview-shaped loading placeholders, and put the episode guide below the gallery.
-- **Downloads** use the same completion rules in Downloads and Offline. Failed downloads show a Retry action.
-- **Music** displays saved Trending charts during refresh and reveals playable matches as they arrive. The lyric strip and full lyrics restore the rounded active-word highlight with a more vivid color sweep.
+- **Verified Hindi audio** appears in the Hindi filter after MYCinema reads the selected file’s audio tracks. Open a preview from All Languages to check an unverified file.
+- **Stream and Download** show a press animation and a loading indicator while the action starts.
+- **Playback during downloads** seeks within downloaded sections. Tapping a gap jumps to the start of the preceding downloaded section when one is available.
+- **Source previews** show the first decodable frame as soon as it is available. Movie downloads check that the selected video file matches the requested title.
+- **Online subtitles** are validated, applied automatically, and restored when you reopen the same video.
 
 ---
 

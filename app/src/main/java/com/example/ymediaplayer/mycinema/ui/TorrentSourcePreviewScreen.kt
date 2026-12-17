@@ -11,6 +11,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.graphics.vector.ImageVector
+import kotlinx.coroutines.delay
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -94,6 +97,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.ymediaplayer.mycinema.data.TmdbItem
+import com.example.ymediaplayer.mycinema.data.audioLanguageName
+import com.example.ymediaplayer.mycinema.data.matchesRequestedAudio
+import com.example.ymediaplayer.mycinema.data.matchesTorrentMovie
 import com.example.ymediaplayer.mycinema.data.TorrentSource
 import com.example.ymediaplayer.mycinema.service.TorrentDownloadState
 import com.example.ymediaplayer.mycinema.service.TorrentEngine
@@ -105,15 +111,19 @@ import com.example.ymediaplayer.theme.LocalAppColors
 import com.example.ymediaplayer.ui.HapticType
 import com.example.ymediaplayer.ui.performHaptic
 
+private enum class PreviewAction { STREAM, DOWNLOAD }
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TorrentSourcePreviewScreen(
     item: TmdbItem,
+    requestedAudio: String?,
     source: TorrentSource,
     selectedFileInfo: TorrentEngine.TorrentFileInfo? = null,
     onBack: () -> Unit,
-    onStreamClick: () -> Unit,
-    onDownloadClick: () -> Unit,
+    onAudioChecked: (Int?, List<String>) -> Unit,
+    onStreamClick: (Int?) -> Boolean,
+    onDownloadClick: (Int?) -> Boolean,
     modifier: Modifier = Modifier
 ) {
     val c = LocalAppColors.current
@@ -142,6 +152,42 @@ fun TorrentSourcePreviewScreen(
     val isFinished = activeDownload != null &&
         !activeDownload.isStream &&
         activeDownload.status == TorrentDownloadState.Status.FINISHED
+
+    val canOpenFile = item.isSeries || previewState.metadata?.let { file ->
+        file.fileIndex != null && file.fileName?.let(item::matchesTorrentMovie) == true
+    } == true
+
+    val tracks = previewState.metadata?.audioLanguages
+    val matchesAudio = matchesRequestedAudio(requestedAudio, tracks)
+    val requestedLabel = if (requestedAudio == "dual") "Dual audio" else audioLanguageName(requestedAudio)
+    val checkingAudio = tracks == null && previewState.isLoading
+
+    var pending by remember(source.magnet, selectedFileInfo?.index) { mutableStateOf<PreviewAction?>(null) }
+    val ready = canOpenFile && matchesAudio
+    fun startAction(action: PreviewAction) {
+        if (pending != null || !ready) return
+        view.performHaptic(HapticType.MEDIUM)
+        pending = action
+    }
+
+    LaunchedEffect(pending) {
+        val action = pending ?: return@LaunchedEffect
+        try {
+            // Let the pressed state render before entering the native torrent engine.
+            delay(100)
+            val index = previewState.metadata?.fileIndex
+            val started = when (action) {
+                PreviewAction.STREAM -> onStreamClick(index)
+                PreviewAction.DOWNLOAD -> onDownloadClick(index)
+            }
+            if (started) {
+                handedOffToAction = true
+                delay(400)
+            }
+        } finally {
+            pending = null
+        }
+    }
 
     fun handleBack() {
         if (!handedOffToAction && infoHash != null && !previewState.usesExistingDownload && TorrentEngine.isStreamTorrent(infoHash)) {
@@ -174,17 +220,20 @@ fun TorrentSourcePreviewScreen(
             context = context,
             source = source,
             displayTitle = item.displayNameWithEpisode,
-            requestedFileIndex = selectedFileInfo?.index
+            requestedFileIndex = selectedFileInfo?.index,
+            movie = item.takeUnless { it.isSeries }
         ).catch { err ->
             previewState = TorrentPreviewUiState(
                 stageText = "Could not load screenshots",
                 detailText = err.message ?: "Preview failed",
                 isLoading = false,
                 isComplete = true,
-                errorMessage = "Could not inspect this torrent source. You can still Stream or Download directly."
+                errorMessage = "Could not inspect this torrent source. Try another source or retry."
             )
         }.collect { state ->
             previewState = state
+            val metadata = state.metadata
+            metadata?.audioLanguages?.let { onAudioChecked(metadata.fileIndex, it) }
         }
     }
 
@@ -229,7 +278,7 @@ fun TorrentSourcePreviewScreen(
                     Spacer(Modifier.height(2.dp))
                     val sizeText = selectedFileInfo?.sizeFormatted ?: source.size
                     Text(
-                        text = "${source.normalizedQuality} • $sizeText • ${source.provider} • ${source.seeds} seeds",
+                        text = "${source.normalizedQuality} • $sizeText • ${source.provider.removeSuffix(" Hindi")} • ${source.seeds} seeds",
                         color = c.textSecondary,
                         fontSize = 12.sp,
                         maxLines = 1,
@@ -323,7 +372,7 @@ fun TorrentSourcePreviewScreen(
                             Text(
                                 text = when {
                                     previewState.isLoading -> "${previewState.frames.size}/${TorrentScreenshotSampler.TARGET_SCREENSHOT_COUNT} Loading"
-                                    previewState.frames.isNotEmpty() -> "${previewState.frames.size}/${TorrentScreenshotSampler.TARGET_SCREENSHOT_COUNT} Verified"
+                                    previewState.frames.isNotEmpty() -> "${previewState.frames.size}/${TorrentScreenshotSampler.TARGET_SCREENSHOT_COUNT} frames"
                                     else -> "Unavailable"
                                 },
                                 color = badgeColor,
@@ -562,19 +611,34 @@ fun TorrentSourcePreviewScreen(
                             if (source.isHdr) {
                                 PreviewSpecChip(label = "HDR", accent = Color(0xFFFFD700))
                             }
-                            if (source.hasHindi) PreviewSpecChip(label = "Hindi", accent = Color(0xFFFF7043))
-                            if (source.hasIndonesian) PreviewSpecChip(label = "Indonesian", accent = Color(0xFFEF5350))
-                            if (source.hasEnglish) PreviewSpecChip(label = "English", accent = Color(0xFF90CAF9))
-                            if (source.hasKorean) PreviewSpecChip(label = "Korean", accent = Color(0xFF40C4FF))
-                            if (source.hasTamil) PreviewSpecChip(label = "Tamil", accent = Color(0xFFF48FB1))
-                            if (source.hasTelugu) PreviewSpecChip(label = "Telugu", accent = Color(0xFF9FA8DA))
-                            if (source.hasMalayalam) PreviewSpecChip(label = "Malayalam", accent = Color(0xFF80CBC4))
-                            if (source.hasKannada) PreviewSpecChip(label = "Kannada", accent = Color(0xFFCE93D8))
-                            if (source.hasBengali) PreviewSpecChip(label = "Bangla", accent = Color(0xFFFFB74D))
-                            if (source.isDualAudio) PreviewSpecChip(label = "Dual Audio", accent = Color(0xFF00E5FF))
+                            val audioLanguages = previewState.metadata?.audioLanguages
+                            if (audioLanguages == null) {
+                                PreviewSpecChip("Audio languages unverified", c.textSecondary)
+                            } else if (audioLanguages.isEmpty()) {
+                                PreviewSpecChip("No audio tracks detected", c.textSecondary)
+                            } else {
+                                audioLanguages.forEach { language ->
+                                    PreviewSpecChip("Audio · $language", Color(0xFF90CAF9))
+                                }
+                            }
                         }
                     }
                 }
+            }
+
+            if (requestedAudio != null && !matchesAudio) {
+                val detected = tracks?.takeIf { it.isNotEmpty() }?.joinToString(", ")
+                val status = when {
+                    checkingAudio -> "Checking audio tracks for $requestedLabel…"
+                    detected == null -> "$requestedLabel unverified. Retry or choose another source."
+                    else -> "Audio · $detected. $requestedLabel unverified. Choose another source."
+                }
+                Text(
+                    text = status,
+                    color = if (checkingAudio) c.textSecondary else Color(0xFFFFB74D),
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                )
             }
 
             // Bottom Action Bar: Stream Now + Download
@@ -591,66 +655,31 @@ fun TorrentSourcePreviewScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Button(
-                        onClick = {
-                            view.performHaptic(HapticType.MEDIUM)
-                            handedOffToAction = true
-                            onStreamClick()
+                    PreviewActionButton(
+                        label = "Stream Now",
+                        busyLabel = "Opening�",
+                        icon = Icons.Rounded.PlayArrow,
+                        color = c.accentBlue,
+                        busy = pending == PreviewAction.STREAM,
+                        enabled = ready && pending == null,
+                        modifier = Modifier.weight(1f),
+                        onClick = { startAction(PreviewAction.STREAM) }
+                    )
+                    PreviewActionButton(
+                        label = when {
+                            isFinished -> "Downloaded"
+                            isDownloading -> "Downloading ${activeDownload.progressPercent}%"
+                            else -> "Download"
                         },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = c.accentBlue,
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp)
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Stream Now", modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "Stream Now",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
-                    }
-
-                    Button(
-                        onClick = {
-                            view.performHaptic(HapticType.MEDIUM)
-                            handedOffToAction = true
-                            onDownloadClick()
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isFinished) Color(0xFF0288D1) else Color(0xFF00C853),
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp)
-                    ) {
-                        Icon(
-                            if (isFinished) Icons.Rounded.CheckCircle else Icons.Rounded.Download,
-                            contentDescription = "Download",
-                            modifier = Modifier.size(19.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = when {
-                                isFinished -> "Downloaded"
-                                isDownloading -> "Downloading ${activeDownload.progressPercent}%"
-                                else -> "Download"
-                            },
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                        busyLabel = "Starting�",
+                        icon = if (isFinished) Icons.Rounded.CheckCircle else Icons.Rounded.Download,
+                        color = if (isFinished) Color(0xFF0288D1) else Color(0xFF00C853),
+                        busy = pending == PreviewAction.DOWNLOAD,
+                        enabled = ready && pending == null && !isDownloading && !isFinished,
+                        showStatus = isDownloading || isFinished,
+                        modifier = Modifier.weight(1f),
+                        onClick = { startAction(PreviewAction.DOWNLOAD) }
+                    )
                 }
             }
         }
@@ -930,5 +959,55 @@ private fun ScreenshotZoomDialog(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PreviewActionButton(
+    label: String,
+    busyLabel: String,
+    icon: ImageVector,
+    color: Color,
+    busy: Boolean,
+    enabled: Boolean,
+    modifier: Modifier,
+    showStatus: Boolean = false,
+    onClick: () -> Unit
+) {
+    val scale by animateFloatAsState(
+        targetValue = if (busy) 0.96f else 1f,
+        animationSpec = tween(if (busy) 90 else 160),
+        label = "Preview action press"
+    )
+    val highlighted = busy || showStatus
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(12.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = color,
+            contentColor = Color.White,
+            disabledContainerColor = color.copy(alpha = if (highlighted) 0.86f else 0.28f),
+            disabledContentColor = Color.White.copy(alpha = if (highlighted) 1f else 0.55f)
+        ),
+        modifier = modifier.height(48.dp).graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        },
+        contentPadding = PaddingValues(horizontal = 8.dp)
+    ) {
+        if (busy) {
+            CircularProgressIndicator(modifier = Modifier.size(17.dp), strokeWidth = 2.dp, color = Color.White)
+        } else {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(19.dp))
+        }
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = if (busy) busyLabel else label,
+            fontSize = if (showStatus) 12.sp else 14.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

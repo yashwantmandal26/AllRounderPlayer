@@ -42,10 +42,12 @@ data class TorrentSource(
     val parsedEpisodeEnd: Int? = null,
     val parsedSeasons: List<Int> = emptyList(),
     val isSeasonPack: Boolean = false,
-    val isCompleteSeries: Boolean = false
+    val isCompleteSeries: Boolean = false,
+    val fileIndex: Int? = null,
+    val fileNameHint: String? = null
 ) {
     val hasHindi: Boolean
-        get() = isHindi || title.contains("hindi", ignoreCase = true) || title.contains("hin.", ignoreCase = true) || title.contains("[hin", ignoreCase = true)
+        get() = hasHindiAudioHint(fileNameHint ?: title)
 
     val hasTamil: Boolean
         get() = isTamil ||

@@ -27,6 +27,7 @@ import androidx.media3.common.C
 import androidx.media3.common.text.Cue
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.SubtitleView
 import com.example.ymediaplayer.data.AppPreferences
 import com.example.ymediaplayer.theme.LocalThemeController
 import kotlinx.coroutines.Dispatchers
@@ -50,8 +51,14 @@ internal class VideoSubtitleState(val videoUrl: String, val prefs: AppPreference
 }
 
 @Composable
-internal fun rememberVideoSubtitles(url: String, player: ExoPlayer, view: PlayerView,
-    prefs: AppPreferences, inPip: Boolean): VideoSubtitleState {
+internal fun rememberVideoSubtitles(
+    url: String,
+    player: ExoPlayer,
+    view: SubtitleView,
+    prefs: AppPreferences,
+    inPip: Boolean,
+    positionMs: () -> Long
+): VideoSubtitleState {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val state = remember(url) { VideoSubtitleState(url, prefs) }
@@ -59,28 +66,21 @@ internal fun rememberVideoSubtitles(url: String, player: ExoPlayer, view: Player
         val uri = state.uri ?: return@LaunchedEffect
         state.restoreEmbeddedSelection = true
         state.loading = true
+        state.lines = emptyList()
+        state.error = null
         try {
-            val text = withContext(Dispatchers.IO) {
-                context.contentResolver.openInputStream(uri.toUri())?.bufferedReader()?.use { reader ->
-                    val content = StringBuilder()
-                    val buffer = CharArray(8192)
-                    while (true) {
-                        val count = reader.read(buffer)
-                        if (count < 0) break
-                        content.append(buffer, 0, count)
-                        require(content.length <= 4_000_000) { "Subtitle file is too large" }
-                    }
-                    content.toString()
-                } ?: error("Cannot read subtitle file")
+            val lines = withContext(Dispatchers.IO) {
+                val text = context.contentResolver.openInputStream(uri.toUri())?.let(SubtitleTimeline::readText)
+                    ?: error("No readable subtitle cues found")
+                SubtitleTimeline.parse(text)
             }
-            val lines = withContext(Dispatchers.Default) { SubtitleTimeline.parse(text) }
-            require(lines.isNotEmpty()) { "No readable SRT or WebVTT cues found" }
             state.lines = lines; state.error = null
             prefs.setExternalSubtitleUri(url, uri)
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             state.error = e.message ?: "Could not read this subtitle file"
             state.lines = emptyList()
+            AppToast.show(context, state.error ?: "Could not read this subtitle file")
         } finally { state.loading = false }
     }
     val externalActive = state.lines.isNotEmpty() && state.uri != null
@@ -94,19 +94,21 @@ internal fun rememberVideoSubtitles(url: String, player: ExoPlayer, view: Player
                     player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, wasDisabled).build()
                 }
-                view.subtitleView?.setCues(emptyList())
+                view.setCues(emptyList())
             }
         }
     }
     val latestDelay = rememberUpdatedState(state.delayMs)
+    val currentPosition = rememberUpdatedState(positionMs)
     LaunchedEffect(state.lines, externalActive, player, view, inPip) {
+        view.setCues(emptyList())
         if (!externalActive || inPip) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var previous: List<SubtitleLine>? = null
             while (isActive) {
-                val lines = SubtitleTimeline.active(state.lines, player.currentPosition, latestDelay.value)
+                val lines = SubtitleTimeline.active(state.lines, currentPosition.value(), latestDelay.value)
                 if (lines != previous) {
-                    view.subtitleView?.setCues(lines.map { Cue.Builder().setText(it.text).build() })
+                    view.setCues(lines.map { Cue.Builder().setText(it.text).build() })
                     previous = lines
                 }
                 delay(50L)
@@ -117,7 +119,7 @@ internal fun rememberVideoSubtitles(url: String, player: ExoPlayer, view: Player
 }
 
 @Composable
-internal fun VideoSubtitleTools(state: VideoSubtitleState, view: PlayerView, design: Int,
+internal fun VideoSubtitleTools(state: VideoSubtitleState, view: PlayerView, externalView: SubtitleView, design: Int,
     onSeek: (Long) -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val themeController = LocalThemeController.current
@@ -138,7 +140,7 @@ internal fun VideoSubtitleTools(state: VideoSubtitleState, view: PlayerView, des
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
                     Text("Subtitle tools", style = MaterialTheme.typography.titleLarge)
-                    Text("Import an SRT or WebVTT file to adjust timing and search dialogue.", style = MaterialTheme.typography.bodySmall)
+                    Text("Import subtitles to adjust timing and search dialogue.", style = MaterialTheme.typography.bodySmall)
                     Row {
                         TextButton(onClick = {
                             try {
@@ -156,6 +158,7 @@ internal fun VideoSubtitleTools(state: VideoSubtitleState, view: PlayerView, des
                         value = fontSize,
                         onValueChange = {
                             fontSize = it; prefs.setSubtitleFontSize(it.toInt()); applySubtitleDesign(view, design, prefs, dynamicAccentColor)
+                            styleSubtitleView(externalView, design, prefs, dynamicAccentColor)
                         },
                         valueRange = 12f..36f,
                         modifier = Modifier.semantics { contentDescription = "Subtitle text size" },
@@ -166,6 +169,7 @@ internal fun VideoSubtitleTools(state: VideoSubtitleState, view: PlayerView, des
                         value = position,
                         onValueChange = {
                             position = it; prefs.setSubtitleBottomPadding(it); applySubtitleDesign(view, design, prefs, dynamicAccentColor)
+                            styleSubtitleView(externalView, design, prefs, dynamicAccentColor)
                         },
                         valueRange = 0f..0.4f,
                         modifier = Modifier.semantics { contentDescription = "Subtitle vertical position" },

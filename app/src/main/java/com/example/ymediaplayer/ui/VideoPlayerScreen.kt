@@ -12,6 +12,7 @@ import com.example.ymediaplayer.MainActivity
 import com.example.ymediaplayer.R
 import com.example.ymediaplayer.player.VideoPlaybackManager
 import com.example.ymediaplayer.mycinema.service.TorrentEngine
+import com.example.ymediaplayer.mycinema.service.TorrentScreenshotSampler
 import com.example.ymediaplayer.mycinema.service.TorrentDownloadState
 import android.content.BroadcastReceiver
 import android.content.ClipData
@@ -1675,7 +1676,16 @@ fun VideoPlayerScreen(
 
     // Picture in Picture
     var isInPiP by remember { mutableStateOf(false) }
-    val subtitleState = rememberVideoSubtitles(currentUrl, exoPlayer, playerView, appPreferences, isInPiP)
+    val externalSubtitleView = remember(context) { androidx.media3.ui.SubtitleView(context) }
+    LaunchedEffect(externalSubtitleView, subtitleDesign, activeTheme) {
+        styleSubtitleView(externalSubtitleView, subtitleDesign, appPreferences, activeTheme.primaryAccent.toArgb())
+    }
+    val subtitleState = rememberVideoSubtitles(currentUrl, exoPlayer, externalSubtitleView, appPreferences, isInPiP) {
+        if (isVlcFallbackActive) vlcFallback.positionMs.longValue else exoPlayer.currentPosition
+    }
+    LaunchedEffect(subtitleState.lines.isNotEmpty(), subtitleState.uri, isInPiP) {
+        vlcFallback.setExternalSubtitlesActive(isInPiP || (subtitleState.lines.isNotEmpty() && subtitleState.uri != null))
+    }
     var prePipSubtitleFlags by remember { mutableIntStateOf(-1) }
     var prePipSubtitlesDisabled by remember { mutableStateOf(false) } // stores subtitle flags before PiP entry
 
@@ -2093,6 +2103,37 @@ fun VideoPlayerScreen(
         vlcFallback.durationMs.longValue
     } else {
         exoPlayer.duration.coerceAtLeast(0L)
+    }
+
+    fun seekFromBar(requestMs: Long) {
+        val durationMs = maxOf(duration, activeDurationMs())
+        val download = activeTorrentHash?.let { TorrentEngine.downloads.value[it] }
+        val partial = download != null && download.status != TorrentDownloadState.Status.FINISHED &&
+            download.status != TorrentDownloadState.Status.ERROR
+        val target = if (partial) {
+            SeekBarMath.downloadedTargetMs(requestMs, durationMs, downloadedRanges)
+        } else requestMs
+        if (target == null || (partial && !isVlcFallbackActive && !exoPlayer.isCurrentMediaItemSeekable)) {
+            currentPosition = activePositionMs()
+            scrubPosition = currentPosition.toFloat()
+            AppToast.show(context, "No seekable video at this position yet")
+            return
+        }
+        val resume = torrentSeekJob?.isActive == true && resumeAfterTorrentSeek
+        torrentSeekJob?.cancel()
+        torrentSeekBufferingTarget = null
+        pendingForwardSeekTarget = null
+        resumeAfterTorrentSeek = false
+        lastManualSeekAtMs = android.os.SystemClock.elapsedRealtime()
+        lastManualSeekTargetMs = target
+        currentPosition = target
+        scrubPosition = target.toFloat()
+        if (isVlcFallbackActive) {
+            vlcFallback.seekTo(target)
+        } else {
+            exoPlayer.seekTo(target)
+            if (resume) VideoPlaybackManager.manualPlay()
+        }
     }
 
     fun safeSeek(targetMs: Long) {
@@ -3084,13 +3125,29 @@ fun VideoPlayerScreen(
             downloadedRanges = emptyList()
             return@LaunchedEffect
         }
+        var timeFraction: ((Long) -> Float)? = null
+        var indexAttempts = 0
         while (isActive) {
+            val tryIndex = timeFraction == null && duration > 0 && indexAttempts < 3
             downloadedRanges = withContext(Dispatchers.IO) {
                 val state = TorrentEngine.downloads.value[hash]
-                val downloading = state != null && state.progress < 0.999f &&
-                    (state.status == TorrentDownloadState.Status.DOWNLOADING ||
-                     state.status == TorrentDownloadState.Status.STREAMING)
-                if (downloading) TorrentEngine.getDownloadedRanges(hash) else emptyList()
+                val downloading = state != null && state.status != TorrentDownloadState.Status.FINISHED &&
+                    state.status != TorrentDownloadState.Status.ERROR
+                if (!downloading) return@withContext emptyList()
+                if (tryIndex) {
+                    indexAttempts++
+                    val index = TorrentScreenshotSampler.downloadedSeekMap(context, hash)
+                    if (index != null) {
+                        val cache = android.util.LruCache<Long, Float>(2048)
+                        timeFraction = { offset ->
+                            cache.get(offset) ?: run {
+                                val time = TorrentScreenshotSampler.firstTimeAtOffset(index, offset)
+                                (time.toDouble() / index.durationUs).toFloat().also { cache.put(offset, it) }
+                            }
+                        }
+                    }
+                }
+                TorrentEngine.getDownloadedRanges(hash, timeFraction)
             }
             delay(500)
         }
@@ -4699,6 +4756,10 @@ fun VideoPlayerScreen(
                 }
             }
 
+        if (subtitleState.lines.isNotEmpty() && subtitleState.uri != null) {
+            AndroidView(factory = { externalSubtitleView }, modifier = Modifier.matchParentSize())
+        }
+
         // ─── 3 & 4. Vertical Gesture Sliders moved into bounded non-overlapping corridor after Main Controls Overlay ──
 
         // ─── 5. Horizontal Seek Center HUD ────────────────────────────────────
@@ -6020,7 +6081,7 @@ fun VideoPlayerScreen(
                                 }
 
                                 val latestEffectiveDuration by rememberUpdatedState(effectiveDuration)
-                                val latestSafeSeek by rememberUpdatedState(::safeSeek)
+                                val latestBarSeek by rememberUpdatedState(::seekFromBar)
                                 val trackHorizontalInsetDp = 7.dp
                                 val thumbVisualSize = if (isDraggingSeek) 18.dp else 14.dp
 
@@ -6035,10 +6096,8 @@ fun VideoPlayerScreen(
                                             setProgress { targetValue ->
                                                 val clampedMs = targetValue.toLong()
                                                     .coerceIn(0L, effectiveDuration.toLong().coerceAtLeast(1L))
-                                                scrubPosition = clampedMs.toFloat()
-                                                smoothSeekMs = clampedMs
-                                                currentPosition = clampedMs
-                                                latestSafeSeek(clampedMs)
+                                                latestBarSeek(clampedMs)
+                                                smoothSeekMs = currentPosition
                                                 true
                                             }
                                         }
@@ -6100,16 +6159,14 @@ fun VideoPlayerScreen(
                                                     }
                                                 } finally {
                                                     if (completedCleanly) {
-                                                        scrubPosition = latestTargetMs.toFloat()
-                                                        smoothSeekMs = latestTargetMs
-                                                        currentPosition = latestTargetMs
                                                         isDraggingSeek = false
                                                         isTouchingControls = false
                                                         controlsInteractionTimestamp = System.currentTimeMillis()
                                                         if (!hasMoved) {
                                                             view.performHaptic(HapticType.TICK)
                                                         }
-                                                        latestSafeSeek(latestTargetMs)
+                                                        latestBarSeek(latestTargetMs)
+                                                        smoothSeekMs = currentPosition
                                                     } else {
                                                         isDraggingSeek = false
                                                         isTouchingControls = false
@@ -7407,6 +7464,7 @@ fun VideoPlayerScreen(
         if (showAudioTrackSheet) {
             AudioTracksDialog(
                 exoPlayer = exoPlayer,
+                vlcFallback = vlcFallback.takeIf { isVlcFallbackActive },
                 accentColor = primaryAccent,
                 onDismiss = { showAudioTrackSheet = false }
             )
@@ -7428,6 +7486,7 @@ fun VideoPlayerScreen(
                 onSubtitleDesignChange = { newDesign ->
                     subtitleDesign = newDesign
                     applySubtitleDesign(playerView, newDesign, appPreferences, activeTheme.primaryAccent.toArgb())
+                    styleSubtitleView(externalSubtitleView, newDesign, appPreferences, activeTheme.primaryAccent.toArgb())
                     appPreferences.saveSubtitleDesign(newDesign)
                 },
                 accentColor = primaryAccent,
@@ -7437,7 +7496,7 @@ fun VideoPlayerScreen(
 
         // ─── Mini Video Details Dialog ────────────────────────────────────────
         if (showSubtitleTools) {
-            VideoSubtitleTools(subtitleState, playerView, subtitleDesign,
+            VideoSubtitleTools(subtitleState, playerView, externalSubtitleView, subtitleDesign,
                 onSeek = { safeSeek(it) }, onDismiss = { showSubtitleTools = false })
         }
 
@@ -8624,6 +8683,19 @@ private fun VerticalGestureBar(
 }
 
 internal object SeekBarMath {
+    fun downloadedTargetMs(
+        requestMs: Long,
+        durationMs: Long,
+        ranges: List<ClosedFloatingPointRange<Float>>
+    ): Long? {
+        if (durationMs <= 0) return null
+        val target = requestMs.coerceIn(0L, durationMs - 1)
+        val fraction = target.toDouble() / durationMs
+        val range = ranges.lastOrNull { it.start <= fraction.toFloat() } ?: return null
+        if (fraction.toFloat() < range.endInclusive || range.endInclusive == 1f) return target
+        return kotlin.math.round(range.start.toDouble() * durationMs).toLong().coerceAtMost(target)
+    }
+
     fun fractionFromTouchX(
         touchX: Float,
         widthPx: Float,
@@ -8941,6 +9013,15 @@ fun applySubtitleDesign(
     dynamicAccentColor: Int? = null
 ) {
     val subtitleView = playerView?.subtitleView ?: return
+    styleSubtitleView(subtitleView, design, appPreferences, dynamicAccentColor)
+}
+
+internal fun styleSubtitleView(
+    subtitleView: androidx.media3.ui.SubtitleView,
+    design: Int,
+    appPreferences: AppPreferences?,
+    dynamicAccentColor: Int?
+) {
     subtitleView.setApplyEmbeddedStyles(false)
     subtitleView.setApplyEmbeddedFontSizes(false)
     val fontSize = appPreferences?.getSubtitleFontSize()?.toFloat() ?: 18f
@@ -10023,9 +10104,17 @@ private fun RightSidePanelDialog(
 }
 
 // ─── Audio Tracks & Languages Dialog (Direct from Audio Button) ────────────────
+private data class AudioTrackOption(
+    val meta: TrackDisplayMeta,
+    val isSelected: Boolean,
+    val isSupported: Boolean,
+    val select: () -> Boolean
+)
+
 @Composable
 private fun AudioTracksDialog(
     exoPlayer: ExoPlayer,
+    vlcFallback: com.example.ymediaplayer.player.VlcVideoFallbackController?,
     accentColor: Color,
     onDismiss: () -> Unit
 ) {
@@ -10041,10 +10130,39 @@ private fun AudioTracksDialog(
         exoPlayer.addListener(listener)
         onDispose { exoPlayer.removeListener(listener) }
     }
-    @Suppress("UNUSED_VARIABLE") val revision = trackRevision
     val currentTracks = exoPlayer.currentTracks
-    val audioGroups = remember(currentTracks) {
-        currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+    val vlcRevision = vlcFallback?.trackRevision?.intValue
+    val options = remember(currentTracks, trackRevision, vlcFallback, vlcRevision) {
+        if (vlcFallback != null) {
+            vlcFallback.audioTracks().mapIndexed { index, track ->
+                AudioTrackOption(
+                    meta = TrackDisplayMeta(track.name?.takeIf { it.isNotBlank() } ?: "Audio Track ${index + 1}", "", emptyList()),
+                    isSelected = vlcFallback.selectedAudioTrack() == track.id,
+                    isSupported = true,
+                    select = { vlcFallback.selectAudioTrack(track.id) }
+                )
+            }
+        } else buildList {
+            for (group in currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }) {
+                for (i in 0 until group.length) {
+                    val format = group.getTrackFormat(i)
+                    add(AudioTrackOption(
+                        meta = resolveAudioTrackDetails(format, size + 1),
+                        isSelected = group.isTrackSelected(i),
+                        isSupported = group.isTrackSupported(i, true),
+                        select = {
+                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                .buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i))
+                                .build()
+                            format.language?.let { appPreferences.setPreferredAudioLanguage(it) }
+                            true
+                        }
+                    ))
+                }
+            }
+        }
     }
 
     RightSidePanelDialog(
@@ -10053,7 +10171,7 @@ private fun AudioTracksDialog(
         title = "Audio Tracks",
         icon = Icons.Rounded.Audiotrack
     ) {
-        if (audioGroups.isEmpty()) {
+        if (options.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -10069,16 +10187,10 @@ private fun AudioTracksDialog(
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "Default Audio Stream",
+                        "No audio tracks detected",
                         color = c.textPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        "Standard embedded audio output",
-                        color = c.textSecondary,
-                        fontSize = 12.sp
                     )
                 }
             }
@@ -10089,113 +10201,102 @@ private fun AudioTracksDialog(
                     .weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                var trackCounter = 1
-                audioGroups.forEach { group ->
-                    for (i in 0 until group.length) {
-                        val currentIdx = trackCounter++
-                        val isSelected = group.isTrackSelected(i)
-                        val format = group.getTrackFormat(i)
-
-                        val meta = resolveAudioTrackDetails(format, currentIdx)
-
-                        item {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(
-                                        if (isSelected) accentColor.copy(alpha = 0.18f)
-                                        else c.cardBgElevated
-                                    )
-                                    .border(
-                                        1.dp,
-                                        if (isSelected) accentColor.copy(alpha = 0.85f)
-                                        else c.glassBorder,
-                                        RoundedCornerShape(12.dp)
-                                    )
-                                    .clickable {
-                                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                                            .buildUpon()
-                                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
-                                            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i))
-                                            .build()
-                                        format.language?.let { appPreferences.setPreferredAudioLanguage(it) }
-                                        onDismiss()
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                items(options) { option ->
+                    val isSelected = option.isSelected
+                    val meta = option.meta
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (isSelected) accentColor.copy(alpha = 0.18f)
+                                else c.cardBgElevated
+                            )
+                            .border(
+                                1.dp,
+                                if (isSelected) accentColor.copy(alpha = 0.85f)
+                                else c.glassBorder,
+                                RoundedCornerShape(12.dp)
+                            )
+                            .clickable(enabled = option.isSupported) {
+                                if (option.select()) onDismiss()
+                                else AppToast.show(context, "Could not switch audio tracks")
+                            }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            @OptIn(ExperimentalLayoutApi::class)
+                            FlowRow(
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    @OptIn(ExperimentalLayoutApi::class)
-                                    FlowRow(
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.fillMaxWidth()
+                                Text(
+                                    text = meta.title,
+                                    color = if (isSelected) accentColor else c.textPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (isSelected) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(accentColor)
+                                            .padding(horizontal = 5.dp, vertical = 1.dp)
                                     ) {
                                         Text(
-                                            text = meta.title,
-                                            color = if (isSelected) accentColor else c.textPrimary,
-                                            fontSize = 14.sp,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                            "ACTIVE",
+                                            color = Color.White,
+                                            fontSize = 8.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
                                             maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        if (isSelected) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                    .background(accentColor)
-                                                    .padding(horizontal = 5.dp, vertical = 1.dp)
-                                            ) {
-                                                Text(
-                                                    "ACTIVE",
-                                                    color = Color.White,
-                                                    fontSize = 8.5.sp,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    maxLines = 1,
-                                                    softWrap = false
-                                                )
-                                            }
-                                        }
-                                        meta.badges.forEach { badge ->
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                    .background(c.glassBgNested)
-                                                    .border(0.8.dp, c.glassBorder, RoundedCornerShape(4.dp))
-                                                    .padding(horizontal = 5.dp, vertical = 1.dp)
-                                            ) {
-                                                Text(
-                                                    badge,
-                                                    color = c.textSecondary,
-                                                    fontSize = 8.5.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    maxLines = 1,
-                                                    softWrap = false
-                                                )
-                                            }
-                                        }
-                                    }
-                                    if (meta.details.isNotBlank()) {
-                                        Spacer(Modifier.height(3.dp))
-                                        Text(
-                                            text = meta.details,
-                                            color = c.textSecondary,
-                                            fontSize = 11.5.sp
+                                            softWrap = false
                                         )
                                     }
                                 }
-
-                                if (isSelected) {
-                                    Icon(
-                                        Icons.Rounded.CheckCircle,
-                                        contentDescription = "Selected",
-                                        tint = accentColor,
-                                        modifier = Modifier.size(20.dp)
-                                    )
+                                meta.badges.forEach { badge ->
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(c.glassBgNested)
+                                            .border(0.8.dp, c.glassBorder, RoundedCornerShape(4.dp))
+                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                    ) {
+                                        Text(
+                                            badge,
+                                            color = c.textSecondary,
+                                            fontSize = 8.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                             }
+                            if (meta.details.isNotBlank()) {
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    text = meta.details,
+                                    color = c.textSecondary,
+                                    fontSize = 11.5.sp
+                                )
+                            }
+                            if (!option.isSupported) {
+                                Text("Unsupported audio format", color = c.textSecondary, fontSize = 11.5.sp)
+                            }
+                        }
+
+                        if (isSelected) {
+                            Icon(
+                                Icons.Rounded.CheckCircle,
+                                contentDescription = "Selected",
+                                tint = accentColor,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
                     }
                 }
@@ -10209,7 +10310,7 @@ private fun AudioTracksDialog(
 private fun SubtitlesDialog(
     exoPlayer: ExoPlayer,
     videoTitle: String = "",
-    subtitleState: VideoSubtitleState? = null,
+    subtitleState: VideoSubtitleState,
     cinemaShowId: Int = 0,
     cinemaSeason: Int = 0,
     cinemaEpisode: Int = 0,
@@ -10651,26 +10752,19 @@ private fun SubtitlesDialog(
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(c.cardBgElevated)
                                             .border(1.dp, c.glassBorder, RoundedCornerShape(10.dp))
-                                            .clickable(enabled = !isDownloading) {
+                                            .clickable(enabled = downloadingId == null) {
                                                 downloadingId = sub.id
                                                 scope.launch {
                                                     val file = OnlineSubtitleManager.downloadSubtitle(context, sub)
                                                     downloadingId = null
                                                     if (file != null) {
                                                         val uri = android.net.Uri.fromFile(file).toString()
-                                                        subtitleState?.let { s ->
-                                                            s.uri = uri
-                                                            s.prefs.setExternalSubtitleUri(s.videoUrl, uri)
-                                                            s.prefs.setSubtitlesEnabled(true)
-                                                        }
-                                                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                                                            .buildUpon()
-                                                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                                                            .build()
+                                                        subtitleState.uri = uri
+                                                        subtitleState.prefs.setSubtitlesEnabled(true)
                                                         AppToast.show(context, "Applied: ${sub.languageName} Subtitles")
                                                         onDismiss()
                                                     } else {
-                                                        AppToast.show(context, "Failed to download subtitle")
+                                                        AppToast.show(context, "Could not download a readable subtitle. Try another result.")
                                                     }
                                                 }
                                             }

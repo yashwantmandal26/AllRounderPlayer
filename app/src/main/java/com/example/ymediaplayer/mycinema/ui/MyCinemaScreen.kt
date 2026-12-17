@@ -122,8 +122,8 @@ fun MyCinemaScreen(
     refreshTrigger: Int = 0,
     onDetailStateChanged: (Boolean) -> Unit = {},
     onPlayOfflineMovie: (OfflineCinemaMovie, List<OfflineCinemaMovie>) -> Unit = { _, _ -> },
-    onStreamSource: (TmdbItem, TorrentSource, String?) -> Unit,
-    onDownloadSource: (TmdbItem, TorrentSource) -> Unit,
+    onStreamSource: (TmdbItem, TorrentSource, String?) -> Boolean,
+    onDownloadSource: (TmdbItem, TorrentSource) -> Boolean,
     libraryOpenType: String? = null,
     onCloseLibrary: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -197,9 +197,6 @@ fun MyCinemaScreen(
     // Selected item for detail modal & source bottom sheet
     var activeDetailItem by remember { mutableStateOf<TmdbItem?>(null) }
     var activeItemForSources by remember { mutableStateOf<TmdbItem?>(null) }
-    var itemSources by remember { mutableStateOf<List<TorrentSource>>(emptyList()) }
-    var isLoadingSources by remember { mutableStateOf(false) }
-    var sourcesSearchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val completedRevision by completedCinemaRevision.collectAsState()
     var selectedOfflineMovieForOptions by remember { mutableStateOf<OfflineCinemaMovie?>(null) }
     var movieToDelete by remember { mutableStateOf<OfflineCinemaMovie?>(null) }
@@ -616,22 +613,6 @@ fun MyCinemaScreen(
                     onDismiss = { activeDetailItem = null },
                     onChooseSource = { targetItem ->
                         activeItemForSources = targetItem
-                        itemSources = emptyList()
-                        isLoadingSources = true
-                        sourcesSearchJob?.cancel()
-                        sourcesSearchJob = coroutineScope.launch {
-                            try {
-                                repository.getSourcesFlow(targetItem).collect { progressiveSources ->
-                                    itemSources = progressiveSources
-                                }
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                AppToast.show(context, "Could not load sources: ${e.message ?: "network error"}")
-                            } finally {
-                                isLoadingSources = false
-                            }
-                        }
                     },
                     onOpenMovie = { prevMovie ->
                         activeDetailItem = prevMovie
@@ -667,21 +648,31 @@ fun MyCinemaScreen(
 
         // Torrent Sources Sheet
         activeItemForSources?.let { item ->
-            TorrentSourcesBottomSheet(
-                item = item,
-                sources = itemSources,
-                isLoading = isLoadingSources,
-                onDismiss = { 
-                    activeItemForSources = null
-                    sourcesSearchJob?.cancel()
-                },
-                onStreamClick = { source, requestedAudioLanguage ->
-                    onStreamSource(item, source, requestedAudioLanguage)
-                },
-                onDownloadClick = { source ->
-                    onDownloadSource(item, source)
+            key(item.isSeries, item.id, item.selectedSeason, item.selectedEpisode) {
+                var itemSources by remember { mutableStateOf<List<TorrentSource>>(emptyList()) }
+                var isLoadingSources by remember { mutableStateOf(true) }
+                LaunchedEffect(repository, item) {
+                    try {
+                        repository.getSourcesFlow(item).collect { itemSources = it }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        AppToast.show(context, "Could not load sources: ${e.message ?: "network error"}")
+                    } finally {
+                        isLoadingSources = false
+                    }
                 }
-            )
+                TorrentSourcesBottomSheet(
+                    item = item,
+                    sources = itemSources,
+                    isLoading = isLoadingSources,
+                    onDismiss = { activeItemForSources = null },
+                    onStreamClick = { source, requestedAudioLanguage ->
+                        onStreamSource(item, source, requestedAudioLanguage)
+                    },
+                    onDownloadClick = { source -> onDownloadSource(item, source) }
+                )
+            }
         }
 
         // Offline Movie Options Bottom Sheet (Long Press)

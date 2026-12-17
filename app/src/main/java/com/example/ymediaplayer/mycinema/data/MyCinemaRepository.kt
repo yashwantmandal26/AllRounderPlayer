@@ -114,7 +114,7 @@ class MyCinemaRepository(
             isSeries = item.isSeries,
             season = item.selectedSeason,
             episode = item.selectedEpisode
-        ).collect { emit(it) }
+        ).collect { emit(filterMovieSources(item, it)) }
     }
 
     suspend fun getSources(item: TmdbItem): List<TorrentSource> = withContext(Dispatchers.IO) {
@@ -127,8 +127,13 @@ class MyCinemaRepository(
             isSeries = item.isSeries,
             season = item.selectedSeason,
             episode = item.selectedEpisode
-        )
+        ).let { filterMovieSources(item, it) }
     }
+
+    private fun filterMovieSources(item: TmdbItem, sources: List<TorrentSource>): List<TorrentSource> =
+        if (item.isSeries) sources else sources.filter { source ->
+            item.matchesTorrentMovie(source.title) || source.fileNameHint?.let(item::matchesTorrentMovie) == true
+        }
 
     private val extendedInfoCache = ConcurrentHashMap<String, CinemaExtendedInfo>()
 

@@ -1,16 +1,34 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
 package com.example.ymediaplayer.mycinema.service
 
+import com.example.ymediaplayer.mycinema.data.audioLanguageName
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.media.MediaDataSource
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.os.Build
+import androidx.media3.common.DataReader
+import androidx.media3.extractor.DefaultExtractorInput
+import androidx.media3.extractor.DiscardingTrackOutput
+import androidx.media3.extractor.Extractor
+import androidx.media3.extractor.ExtractorOutput
+import androidx.media3.extractor.PositionHolder
+import androidx.media3.extractor.SeekMap
+import androidx.media3.extractor.TrackOutput
+import androidx.media3.extractor.mkv.MatroskaExtractor
+import androidx.media3.extractor.mp4.Mp4Extractor
 import com.example.ymediaplayer.mycinema.data.TorrentSource
+import com.example.ymediaplayer.mycinema.data.TmdbItem
+import com.example.ymediaplayer.mycinema.data.matchesTorrentMovie
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
@@ -31,7 +49,9 @@ data class TorrentPreviewMetadata(
     val fileSizeBytes: Long = 0L,
     val width: Int = 0,
     val height: Int = 0,
-    val durationMs: Long = 0L
+    val durationMs: Long = 0L,
+    val audioLanguages: List<String>? = null,
+    val fileIndex: Int? = null
 ) {
     val resolutionLabel: String?
         get() = when {
@@ -82,6 +102,8 @@ class TorrentMediaDataSource(
 
     @Volatile
     private var closed = false
+    @Volatile
+    var downloadedOnly = false
     private var verifiedStart = 0L
     private var verifiedEnd = 0L
 
@@ -99,6 +121,7 @@ class TorrentMediaDataSource(
         }
 
         if (available <= 0L) {
+            if (downloadedOnly) throw IOException("Preview bytes have not downloaded")
             val piece = TorrentEngine.getPieceForFileOffset(hash, position)
             if (piece != null) {
                 TorrentEngine.prioritizePreviewPiece(hash, piece)
@@ -138,9 +161,9 @@ class TorrentMediaDataSource(
                 available = TorrentEngine.getAvailableDownloadedBytesFrom(hash, position)
             }
             if (available <= 0L) return -1
-            verifiedStart = position
-            verifiedEnd = position + available
         }
+        verifiedStart = position
+        verifiedEnd = position + available
 
         val toRead = minOf(size.toLong(), available, fileLength - position).toInt().coerceAtLeast(1)
         synchronized(rafLock) {
@@ -148,7 +171,7 @@ class TorrentMediaDataSource(
             val activeRaf = raf ?: return -1
             activeRaf.seek(position)
             var bytesRead = activeRaf.read(buffer, offset, toRead)
-            if (bytesRead == -1) {
+            if (bytesRead == -1 && !downloadedOnly) {
                 for (retry in 0 until 15) {
                     if (closed || Thread.currentThread().isInterrupted) return -1
                     try {
@@ -383,7 +406,8 @@ object TorrentScreenshotSampler {
         context: Context,
         source: TorrentSource,
         displayTitle: String,
-        requestedFileIndex: Int? = null
+        requestedFileIndex: Int? = null,
+        movie: TmdbItem? = null
     ): Flow<TorrentPreviewUiState> = flow {
         val appContext = context.applicationContext
         val hashMatch = Regex("xt=urn:btih:([a-zA-Z0-9]+)", RegexOption.IGNORE_CASE).find(source.magnet)
@@ -402,15 +426,34 @@ object TorrentScreenshotSampler {
             return@flow
         }
 
-        if (requestedFileIndex != null) {
-            TorrentEngine.setSelectedFileIndex(cleanHash, requestedFileIndex)
+        val completedPieces = TorrentEngine.watchPreviewPieces(cleanHash)
+        try {
+            emitAll(sampleSelectedFile(appContext, source, displayTitle, requestedFileIndex, cleanHash, completedPieces, movie))
+        } finally {
+            TorrentEngine.stopWatchingPreviewPieces(cleanHash, completedPieces)
         }
+    }.flowOn(Dispatchers.IO)
 
+    private fun sampleSelectedFile(
+        appContext: Context,
+        source: TorrentSource,
+        displayTitle: String,
+        requestedFileIndex: Int?,
+        cleanHash: String,
+        completedPieces: Set<Int>,
+        movie: TmdbItem?
+    ): Flow<TorrentPreviewUiState> = flow {
         val existingState = TorrentEngine.downloads.value[cleanHash]
         val existingNonStream = existingState != null && !existingState.isStream
+        val preferredFileIndex = requestedFileIndex ?: source.fileIndex
+        if (preferredFileIndex != null && (!existingNonStream || movie == null)) {
+            TorrentEngine.setSelectedFileIndex(cleanHash, preferredFileIndex)
+        }
         val existingFinishedPath = existingState?.takeIf {
             it.status == TorrentDownloadState.Status.FINISHED
         }?.savePath?.takeIf { path ->
+            if (requestedFileIndex != null &&
+                TorrentEngine.getFilePath(appContext, cleanHash) != path) return@takeIf false
             val f = File(path)
             f.exists() && !TorrentEngine.isSparseUncompletedFile(f)
         }
@@ -420,9 +463,16 @@ object TorrentScreenshotSampler {
 
         if (existingFinishedPath != null) {
             val finishedFile = File(existingFinishedPath)
+            if (movie != null && !movie.matchesTorrentMovie(finishedFile.name)) {
+                emit(movieMismatch(movie, finishedFile.name, existingNonStream))
+                return@flow
+            }
             metadata = TorrentPreviewMetadata(
                 fileName = finishedFile.name,
-                fileSizeBytes = finishedFile.length()
+                fileSizeBytes = finishedFile.length(),
+                fileIndex = TorrentEngine.getTorrentFiles(cleanHash).singleOrNull {
+                    it.name == finishedFile.name && it.sizeBytes == finishedFile.length()
+                }?.index
             )
             emit(
                 TorrentPreviewUiState(
@@ -434,7 +484,9 @@ object TorrentScreenshotSampler {
                 )
             )
         } else {
-            val startedHash = TorrentEngine.startPreview(appContext, source, displayTitle)
+            val startedHash = TorrentEngine.startPreview(
+                appContext, source.copy(fileIndex = preferredFileIndex), displayTitle
+            )
             if (startedHash == null) {
                 emit(
                     TorrentPreviewUiState(
@@ -502,9 +554,25 @@ object TorrentScreenshotSampler {
 
             if (!currentCoroutineContext().isActive) return@flow
 
+            if (movie != null && targetDetails?.let {
+                    !it.isVideo || !movie.matchesTorrentMovie(it.name)
+                } != false
+            ) {
+                val matched = if (existingNonStream) null else TorrentEngine.getVideoFiles(cleanHash)
+                    .filter { movie.matchesTorrentMovie(it.name) }
+                    .maxByOrNull { it.sizeBytes }
+                if (matched == null) {
+                    emit(movieMismatch(movie, targetDetails?.name, existingNonStream))
+                    return@flow
+                }
+                TorrentEngine.setSelectedFileIndex(cleanHash, matched.index)
+                targetDetails = matched
+                filePath = TorrentEngine.getFilePath(appContext, cleanHash)
+            }
             metadata = TorrentPreviewMetadata(
                 fileName = targetDetails?.name,
-                fileSizeBytes = targetDetails?.sizeBytes ?: 0L
+                fileSizeBytes = targetDetails?.sizeBytes ?: 0L,
+                fileIndex = targetDetails?.index
             )
             emit(
                 TorrentPreviewUiState(
@@ -516,9 +584,13 @@ object TorrentScreenshotSampler {
                 )
             )
 
-            // 2. Wait for header + moov atom to be ready
+            // Start as soon as the file header arrives. The data source requests further
+            // container bytes (such as an MP4 index at the end) as the extractor reads them.
             val headerStart = android.os.SystemClock.elapsedRealtime()
-            while (currentCoroutineContext().isActive && !TorrentEngine.isStreamBufferReady(appContext, cleanHash)) {
+            while (currentCoroutineContext().isActive &&
+                (filePath?.let { File(it).exists() } != true ||
+                    TorrentEngine.getAvailableDownloadedBytesFrom(cleanHash, 0L) == 0L)
+            ) {
                 val elapsed = android.os.SystemClock.elapsedRealtime() - headerStart
                 val dlState = TorrentEngine.downloads.value[cleanHash]
                 if (dlState?.status == TorrentDownloadState.Status.ERROR) {
@@ -549,21 +621,20 @@ object TorrentScreenshotSampler {
                     )
                     return@flow
                 }
-                val dlBytes = TorrentEngine.getDownloadedBytes(cleanHash)
-                val reqBytes = TorrentEngine.getRequiredBufferBytes(cleanHash).coerceAtLeast(1L)
-                val dlMb = String.format(java.util.Locale.US, "%.1f", dlBytes / (1024.0 * 1024.0))
-                val reqMb = String.format(java.util.Locale.US, "%.1f", reqBytes / (1024.0 * 1024.0))
+                TorrentEngine.getPieceForFileOffset(cleanHash, 0L)?.let {
+                    TorrentEngine.prioritizePreviewPiece(cleanHash, it)
+                }
                 val speed = dlState?.speedFormatted ?: "0 KB/s"
                 emit(
                     TorrentPreviewUiState(
-                        stageText = "Buffering video header ($dlMb / $reqMb MB)...",
+                        stageText = "Buffering video header...",
                         detailText = "${dlState?.seeds ?: 0} peers • $speed",
                         isLoading = true,
                         metadata = metadata,
                         usesExistingDownload = existingNonStream
                     )
                 )
-                delay(400)
+                delay(200)
             }
         }
 
@@ -590,6 +661,8 @@ object TorrentScreenshotSampler {
         }
 
         val mmr = MediaMetadataRetriever()
+        val extractor = MediaExtractor()
+        var audioDataSource: TorrentMediaDataSource? = null
         var torrentDataSource: TorrentMediaDataSource? = null
         try {
             emit(
@@ -619,10 +692,88 @@ object TorrentScreenshotSampler {
                 durationMs = durationMs
             )
 
+            var videoTrack = -1
+            val audioLanguages = runCatching {
+                if (existingFinishedPath != null) {
+                    extractor.setDataSource(resolvedPath)
+                } else {
+                    val ds = TorrentMediaDataSource(cleanHash, resolvedPath, fileSize).apply {
+                        downloadedOnly = true
+                    }
+                    audioDataSource = ds
+                    extractor.setDataSource(ds)
+                }
+                buildList {
+                    for (index in 0 until extractor.trackCount) {
+                        val format = extractor.getTrackFormat(index)
+                        val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
+                        if (mime.startsWith("video/") && videoTrack < 0) videoTrack = index
+                        if (mime.startsWith("audio/")) {
+                            add(audioLanguageName(format.getString(MediaFormat.KEY_LANGUAGE)))
+                        }
+                    }
+                }.distinct()
+            }.getOrNull()
+            metadata = metadata.copy(audioLanguages = audioLanguages)
+            emit(TorrentPreviewUiState(
+                stageText = "Reading available frames...",
+                metadata = metadata,
+                usesExistingDownload = existingNonStream
+            ))
+            if (videoTrack >= 0) runCatching { extractor.selectTrack(videoTrack) }
+
+            // Try the head and all already verified regions before requesting any screenshot
+            // pieces. Use the extractor's sync timestamp when the container can provide it.
+            val completedOffsets = TorrentEngine.completedPreviewPieceOffsets(cleanHash, completedPieces)
+            val indexedTargetsUs = audioDataSource?.let { ds ->
+                if (completedOffsets.isEmpty()) null else readSeekMap(ds, resolvedPath, fileSize)
+            }?.let { seekMap ->
+                completedOffsets.mapNotNull { keyframeIn(seekMap, it) }
+            }.orEmpty()
+            val downloadedTargetsUs = (indexedTargetsUs + downloadedScreenshotTargets(
+                durationMs,
+                if (torrentDataSource == null) emptyList() else TorrentEngine.getDownloadedRanges(cleanHash),
+                completedOffsets.map { (it.first + (it.last - it.first) / 2.0) / fileSize }
+            ).map { it * 1000L }).distinct()
+            try {
+                torrentDataSource?.downloadedOnly = true
+                for (targetUs in downloadedTargetsUs) {
+                    if (!currentCoroutineContext().isActive) return@flow
+                    val syncUs = if (targetUs in indexedTargetsUs) targetUs else if (videoTrack >= 0) {
+                        runCatching {
+                            extractor.seekTo(targetUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                            extractor.sampleTime
+                        }.getOrDefault(-1L)
+                    } else -1L
+                    val frameTimeUs = syncUs.takeIf { it >= 0 } ?: targetUs
+                    val frame = extractScaledFrame(mmr, frameTimeUs) ?: continue
+                    val actualMs = frameTimeUs / 1000L
+                    capturedFrames.add(TorrentScreenshotFrame(0, frame, actualMs, percentAt(actualMs, durationMs)))
+                    break
+                }
+            } finally {
+                torrentDataSource?.downloadedOnly = false
+            }
+            emit(
+                TorrentPreviewUiState(
+                    stageText = if (capturedFrames.isEmpty()) "Capturing first screenshot..." else "First screenshot ready",
+                    detailText = metadata.resolutionLabel ?: metadata.fileName.orEmpty(),
+                    metadata = metadata,
+                    frames = capturedFrames.toList(),
+                    usesExistingDownload = existingNonStream
+                )
+            )
+
             val targets = computeScreenshotTimestamps(durationMs)
-            for ((slotIdx, pair) in targets.withIndex()) {
+            val fallbackTargets = if (capturedFrames.isEmpty() && torrentDataSource != null) {
+                listOf(0L to 0) + targets
+            } else targets
+            for ((targetIdx, pair) in fallbackTargets.withIndex()) {
                 if (!currentCoroutineContext().isActive) break
+                val slotIdx = capturedFrames.size
+                if (slotIdx == TARGET_SCREENSHOT_COUNT) break
                 val (targetMs, pct) = pair
+                if (capturedFrames.any { kotlin.math.abs(it.timestampMs - targetMs) < 1_000 }) continue
                 emit(
                     TorrentPreviewUiState(
                         stageText = "Capturing real screenshot ${slotIdx + 1} of $TARGET_SCREENSHOT_COUNT...",
@@ -637,7 +788,7 @@ object TorrentScreenshotSampler {
                 var actualMs = targetMs
                 var frame = runCatching { extractScaledFrame(mmr, targetMs * 1000L) }.getOrNull()
                 val initialFrame = frame
-                if (initialFrame != null && isIntroOrTextCardFrame(initialFrame)) {
+                if (slotIdx > 0 && initialFrame != null && isIntroOrTextCardFrame(initialFrame)) {
                     var bestFrame: Bitmap = initialFrame
                     var bestMs = actualMs
                     var bestScore = visualRichnessScore(initialFrame)
@@ -680,7 +831,7 @@ object TorrentScreenshotSampler {
 
                 if (frame != null) {
                     val actualPct = if (durationMs > 0L) {
-                        ((actualMs * 100L) / durationMs).toInt().coerceIn(1, 99)
+                        percentAt(actualMs, durationMs)
                     } else {
                         pct
                     }
@@ -700,8 +851,8 @@ object TorrentScreenshotSampler {
                                 "4 Real Screenshots Ready"
                             },
                             detailText = metadata.resolutionLabel ?: (metadata.fileName ?: ""),
-                            isLoading = slotIdx < targets.lastIndex,
-                            isComplete = slotIdx == targets.lastIndex,
+                            isLoading = capturedFrames.size < TARGET_SCREENSHOT_COUNT && targetIdx < fallbackTargets.lastIndex,
+                            isComplete = capturedFrames.size == TARGET_SCREENSHOT_COUNT || targetIdx == fallbackTargets.lastIndex,
                             metadata = metadata,
                             frames = capturedFrames.toList(),
                             usesExistingDownload = existingNonStream
@@ -757,8 +908,112 @@ object TorrentScreenshotSampler {
                 )
             )
         } finally {
+            runCatching { extractor.release() }
+            runCatching { audioDataSource?.close() }
             runCatching { torrentDataSource?.close() }
             runCatching { mmr.release() }
         }
-    }.flowOn(Dispatchers.IO)
+    }
+
+    private fun movieMismatch(movie: TmdbItem, fileName: String?, existing: Boolean) =
+        TorrentPreviewUiState(
+            stageText = "Movie file could not be verified",
+            detailText = fileName.orEmpty(),
+            isLoading = false,
+            isComplete = true,
+            errorMessage = "This source has no verified file for ${movie.baseDisplayName}. Choose another source.",
+            usesExistingDownload = existing
+        )
+
+    internal fun downloadedSeekMap(context: Context, hash: String): SeekMap? {
+        val path = TorrentEngine.getFilePath(context, hash) ?: return null
+        val size = TorrentEngine.getMainFileSize(hash)?.takeIf { it > 0L } ?: return null
+        return runCatching {
+            TorrentMediaDataSource(hash, path, size).use { source ->
+                source.downloadedOnly = true
+                readSeekMap(source, path, size)
+            }
+        }.getOrNull()?.takeIf { it.durationUs > 0L }
+    }
+
+    private fun readSeekMap(source: TorrentMediaDataSource, path: String, fileSize: Long): SeekMap? {
+        val extractor = when (File(path).extension.lowercase()) {
+            "mp4", "m4v", "mov" -> Mp4Extractor()
+            "mkv", "webm" -> MatroskaExtractor()
+            else -> return null
+        }
+        var seekMap: SeekMap? = null
+        val trackOutput = DiscardingTrackOutput()
+        extractor.init(object : ExtractorOutput {
+            override fun track(id: Int, type: Int): TrackOutput = trackOutput
+            override fun endTracks() = Unit
+            override fun seekMap(map: SeekMap) { seekMap = map }
+        })
+        fun inputAt(offset: Long): DefaultExtractorInput {
+            var position = offset
+            return DefaultExtractorInput(DataReader { buffer, start, length ->
+                source.readAt(position, buffer, start, length).also { if (it > 0) position += it }
+            }, offset, fileSize)
+        }
+        val nextPosition = PositionHolder()
+        var input = inputAt(0L)
+        try {
+            repeat(16) {
+                val result = extractor.read(input, nextPosition)
+                seekMap?.let { return it.takeIf(SeekMap::isSeekable) }
+                if (result == Extractor.RESULT_END_OF_INPUT) return null
+                if (result == Extractor.RESULT_SEEK) input = inputAt(nextPosition.position)
+            }
+        } catch (_: IOException) {
+            return seekMap?.takeIf(SeekMap::isSeekable)
+        } catch (_: RuntimeException) {
+            return null
+        } finally {
+            extractor.release()
+        }
+        return null
+    }
+
+    internal fun firstTimeAtOffset(seekMap: SeekMap, offset: Long): Long {
+        var low = 0L
+        var high = seekMap.durationUs
+        while (low < high) {
+            val timeUs = low + (high - low) / 2
+            if (seekMap.getSeekPoints(timeUs).first.position < offset) low = timeUs + 1
+            else high = timeUs
+        }
+        return low
+    }
+
+    private fun keyframeIn(seekMap: SeekMap, bytes: LongRange): Long? {
+        if (seekMap.durationUs <= 0L || bytes.isEmpty()) return null
+        val points = seekMap.getSeekPoints(firstTimeAtOffset(seekMap, bytes.first))
+        return listOf(points.first, points.second).firstOrNull { it.position in bytes }?.timeUs
+    }
+
+    internal fun downloadedScreenshotTargets(
+        durationMs: Long,
+        ranges: List<ClosedFloatingPointRange<Float>>,
+        completionFractions: List<Double> = emptyList()
+    ): List<Long> = buildList {
+        if (durationMs > 0) {
+            completionFractions.forEach { add((it * durationMs).toLong()) }
+        }
+        add(0L)
+        if (durationMs > 0) {
+            for (range in ranges.take(12)) {
+                val width = range.endInclusive - range.start
+                if (width <= 0f || (range.start == 0f && range.endInclusive == 1f)) continue
+                // Byte positions approximate time for variable-bitrate video. Confirm every
+                // decode against the verified-only source before displaying the screenshot.
+                for (fraction in listOf(0.5, 0.25, 0.75)) {
+                    add(((range.start + width * fraction) * durationMs).toLong())
+                }
+            }
+        }
+    }.distinct()
+
+    private fun percentAt(timestampMs: Long, durationMs: Long): Int =
+        if (durationMs > 0L) ((timestampMs * 100L) / durationMs).toInt().coerceIn(0, 99) else 0
+
 }

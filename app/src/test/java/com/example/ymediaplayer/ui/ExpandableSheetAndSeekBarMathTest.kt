@@ -4,6 +4,18 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ExpandableSheetAndSeekBarMathTest {
+    @Test
+    fun yellowRangesKeepTappedTimeAndGapsChoosePreviousStart() {
+        val ranges = listOf(0f..0.12f, 0.3f..0.45f, 0.7f..0.8f)
+        fun seek(ms: Long) = SeekBarMath.downloadedTargetMs(ms, 100_000L, ranges)
+        assertEquals(36_123L, seek(36_123L))
+        assertEquals(30_000L, seek(45_000L))
+        assertEquals(30_000L, seek(69_000L))
+        assertEquals(70_000L, seek(70_000L))
+        assertEquals(70_000L, seek(99_000L))
+        assertEquals(null, SeekBarMath.downloadedTargetMs(100L, 100_000L, ranges.drop(1)))
+        assertEquals(null, SeekBarMath.downloadedTargetMs(100L, 100_000L, emptyList()))
+    }
 
     @Test
     fun expandableSheetInterpolatesContinuouslyWithoutBreak() {

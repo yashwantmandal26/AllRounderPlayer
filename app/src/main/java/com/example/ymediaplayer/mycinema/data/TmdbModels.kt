@@ -179,7 +179,8 @@ data class TmdbItem(
     val logoPath: String? = null,
     @SerialName("genre_ids") val genreIds: List<Int> = emptyList(),
     val selectedSeason: Int? = null,
-    val selectedEpisode: Int? = null
+    val selectedEpisode: Int? = null,
+    @SerialName("original_title") val originalTitle: String? = null
 ) {
     val genreNames: List<String>
         get() = genreIds.mapNotNull { tmdbGenreMap[it] }

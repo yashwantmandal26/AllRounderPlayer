@@ -47,6 +47,7 @@ import com.example.ymediaplayer.R
 import com.example.ymediaplayer.mycinema.data.DownloadSite
 import com.example.ymediaplayer.mycinema.data.DownloadSitesManager
 import com.example.ymediaplayer.mycinema.data.TmdbItem
+import com.example.ymediaplayer.mycinema.data.matchesRequestedAudio
 import com.example.ymediaplayer.mycinema.data.TorrentEpisodeParser
 import com.example.ymediaplayer.mycinema.data.TorrentSource
 import com.example.ymediaplayer.mycinema.service.TorrentDownloadState
@@ -131,8 +132,8 @@ fun TorrentSourcesBottomSheet(
     sources: List<TorrentSource>,
     isLoading: Boolean,
     onDismiss: () -> Unit,
-    onStreamClick: (TorrentSource, String?) -> Unit,
-    onDownloadClick: (TorrentSource) -> Unit
+    onStreamClick: (TorrentSource, String?) -> Boolean,
+    onDownloadClick: (TorrentSource) -> Boolean
 ) {
     val c = LocalAppColors.current
     val view = LocalView.current
@@ -140,7 +141,7 @@ fun TorrentSourcesBottomSheet(
     var packSourceForEpisodePicker by remember { mutableStateOf<TorrentSource?>(null) }
     var activePreviewSelection by remember { mutableStateOf<TorrentPreviewSelection?>(null) }
 
-    var selectedLangFilter by remember(item.id, item.selectedSeason, item.selectedEpisode) { mutableStateOf("Hindi") }
+    var selectedLangFilter by remember(item.id, item.selectedSeason, item.selectedEpisode) { mutableStateOf("All") }
     var selectedQualityFilter by remember { mutableStateOf("All") } // "All", "2160p", "1080p", "720p"
     var selectedSeasonFilter by remember(item.id, item.selectedSeason, item.selectedEpisode) { mutableStateOf("All") } // "All", "Packs", "S1", "S2"...
     var selectedSortOption by remember { mutableStateOf("SPEED") } // "SPEED", "SIZE", "QUALITY"
@@ -154,11 +155,22 @@ fun TorrentSourcesBottomSheet(
         }
     }
 
-    val languageCounts = remember(sources) {
-        TORRENT_LANGUAGE_OPTIONS.associate { opt -> opt.id to sources.count(opt.matcher) }
+    var checkedAudio by remember(item) { mutableStateOf<Map<TorrentSource, List<String>>>(emptyMap()) }
+    fun matchesFilter(source: TorrentSource, option: TorrentLanguageOption): Boolean {
+        val audio = checkedAudio[source]
+        return if (option.audioCode == "hi" || audio != null) matchesRequestedAudio(option.audioCode, audio)
+        else option.matcher(source)
+    }
+    val languageCounts = remember(sources, checkedAudio) {
+        TORRENT_LANGUAGE_OPTIONS.associate { opt -> opt.id to sources.count { matchesFilter(it, opt) } }
     }
     val hindiCount = languageCounts["Hindi"] ?: 0
-    val englishCount = languageCounts["English"] ?: 0
+    val nextToCheck = remember(sources, checkedAudio, selectedQualityFilter, selectedSortOption) {
+        sortTorrentSources(sources, selectedSortOption)
+            .filter { it !in checkedAudio && !TorrentEpisodeParser.isPackSource(it) &&
+                (selectedQualityFilter == "All" || it.normalizedQuality == selectedQualityFilter) }
+            .maxByOrNull { if (it.hasHindi) 1 else 0 }
+    }
 
     val q4kCount = remember(sources) { sources.count { it.normalizedQuality == "2160p" } }
     val q1080Count = remember(sources) { sources.count { it.normalizedQuality == "1080p" } }
@@ -181,11 +193,11 @@ fun TorrentSourcesBottomSheet(
         }
     }
 
-    val filteredSources = remember(sources, selectedLangFilter, selectedQualityFilter, selectedSeasonFilter, selectedSortOption) {
+    val filteredSources = remember(sources, checkedAudio, selectedLangFilter, selectedQualityFilter, selectedSeasonFilter, selectedSortOption) {
         val langOpt = TORRENT_LANGUAGE_OPTIONS.firstOrNull { it.id == selectedLangFilter }
         val filtered = sources.filter { source ->
             val langMatch = if (langOpt != null) {
-                langOpt.matcher(source)
+                matchesFilter(source, langOpt)
             } else {
                 // In "All Languages", allow any language (ordered Hindi -> English -> others -> Indonesian)
                 true
@@ -226,10 +238,19 @@ fun TorrentSourcesBottomSheet(
         if (currentPreview != null) {
             TorrentSourcePreviewScreen(
                 item = item,
+                requestedAudio = selectedAudioLanguageCode(),
+                onAudioChecked = { index, languages ->
+                    // A manually picked episode cannot verify the rest of a pack.
+                    if (currentPreview.selectedFileInfo == null &&
+                        (currentPreview.source.fileIndex == null || currentPreview.source.fileIndex == index)
+                    ) {
+                        checkedAudio = checkedAudio + (currentPreview.source to languages)
+                    }
+                },
                 source = currentPreview.source,
                 selectedFileInfo = currentPreview.selectedFileInfo,
                 onBack = { activePreviewSelection = null },
-                onStreamClick = {
+                onStreamClick = { verifiedIndex ->
                     val reqS = item.selectedSeason
                     val reqE = item.selectedEpisode
                     val rawHash = Regex("xt=urn:btih:([a-zA-Z0-9]+)", RegexOption.IGNORE_CASE)
@@ -242,9 +263,10 @@ fun TorrentSourcesBottomSheet(
                             TorrentEngine.setTargetEpisode(normHash, reqS, reqE)
                         }
                     }
-                    onStreamClick(currentPreview.source, selectedAudioLanguageCode())
+                    val fileIndex = verifiedIndex ?: currentPreview.selectedFileInfo?.index ?: currentPreview.source.fileIndex
+                    onStreamClick(currentPreview.source.copy(fileIndex = fileIndex), selectedAudioLanguageCode())
                 },
-                onDownloadClick = {
+                onDownloadClick = { verifiedIndex ->
                     val reqS = item.selectedSeason
                     val reqE = item.selectedEpisode
                     val rawHash = Regex("xt=urn:btih:([a-zA-Z0-9]+)", RegexOption.IGNORE_CASE)
@@ -257,7 +279,8 @@ fun TorrentSourcesBottomSheet(
                             TorrentEngine.setTargetEpisode(normHash, reqS, reqE)
                         }
                     }
-                    onDownloadClick(currentPreview.source)
+                    val fileIndex = verifiedIndex ?: currentPreview.selectedFileInfo?.index ?: currentPreview.source.fileIndex
+                    onDownloadClick(currentPreview.source.copy(fileIndex = fileIndex))
                 }
             )
         } else {
@@ -363,7 +386,7 @@ fun TorrentSourcesBottomSheet(
             }
 
             // Keep language chips on their own row below sorting:
-            // Hindi first (default), then All Languages, then English, Indian regional, other global languages, and Indonesian after.
+            // Verified Hindi first, then All Languages, then English, Indian regional, other global languages, and Indonesian after.
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -373,7 +396,7 @@ fun TorrentSourcesBottomSheet(
                 val hindiOpt = TORRENT_LANGUAGE_OPTIONS.first() // "Hindi"
                 item(key = "lang_${hindiOpt.id}") {
                     FilterPill(
-                        label = "${hindiOpt.labelPrefix} ($hindiCount)",
+                        label = "${hindiOpt.labelPrefix} verified ($hindiCount)",
                         isSelected = selectedLangFilter == hindiOpt.id,
                         onClick = {
                             selectedLangFilter = if (selectedLangFilter == hindiOpt.id) "All" else hindiOpt.id
@@ -394,7 +417,7 @@ fun TorrentSourcesBottomSheet(
                     if (opt.alwaysShow || count > 0) {
                         item(key = "lang_${opt.id}") {
                             FilterPill(
-                                label = "${opt.labelPrefix} ($count)",
+                                label = "${opt.labelPrefix} tags ($count)",
                                 isSelected = selectedLangFilter == opt.id,
                                 onClick = {
                                     selectedLangFilter = if (selectedLangFilter == opt.id) "All" else opt.id
@@ -567,6 +590,8 @@ fun TorrentSourcesBottomSheet(
                         Text(
                             text = if (sources.isEmpty())
                                 "No stream sources found for this title. You can check official OTT options in Ways to Watch."
+                            else if (selectedLangFilter == "Hindi" && hindiCount == 0)
+                                "No Hindi audio verified yet. Preview a file in All Languages to check its tracks."
                             else
                                 "No torrent sources matched your active filters. Try switching to 'All Languages' or 'English'.",
                             color = c.textSecondary,
@@ -574,12 +599,12 @@ fun TorrentSourcesBottomSheet(
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             lineHeight = 17.sp
                         )
-                        if (sources.isNotEmpty() && selectedLangFilter == "Hindi" && englishCount > 0) {
+                        if (selectedLangFilter == "Hindi" && nextToCheck != null) {
                             Spacer(Modifier.height(10.dp))
                             FilterPill(
-                                label = "🇺🇸 Switch to English ($englishCount)",
+                                label = "Check next file’s audio",
                                 isSelected = false,
-                                onClick = { selectedLangFilter = "English" }
+                                onClick = { activePreviewSelection = TorrentPreviewSelection(nextToCheck) }
                             )
                         }
                         if (selectedLangFilter != "All" || selectedQualityFilter != "All" || selectedSeasonFilter != "All") {
@@ -610,6 +635,7 @@ fun TorrentSourcesBottomSheet(
                         TorrentSourceCard(
                             source = source,
                             rank = sourceRanks[source.magnet],
+                            audio = checkedAudio[source],
                             onSelectSource = {
                                 view.performHaptic(HapticType.LIGHT)
                                 if (TorrentEpisodeParser.isPackSource(source)) {
@@ -700,6 +726,7 @@ private fun QualityFilterPill(
 private fun TorrentSourceCard(
     source: TorrentSource,
     rank: Int?,
+    audio: List<String>?,
     onSelectSource: () -> Unit
 ) {
     val c = LocalAppColors.current
@@ -821,7 +848,7 @@ private fun TorrentSourceCard(
                         .padding(horizontal = 7.dp, vertical = 2.5.dp)
                 ) {
                     Text(
-                        text = source.provider,
+                        text = source.provider.removeSuffix(" Hindi"),
                         color = c.textSecondary,
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Medium,
@@ -876,135 +903,15 @@ private fun TorrentSourceCard(
                     }
                 }
 
-                // Indonesian
-                if (source.hasIndonesian) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xFFEF5350).copy(alpha = 0.18f))
-                            .border(0.6.dp, Color(0xFFEF5350).copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 5.dp, vertical = 2.dp)
-                    ) {
-                        Text(text = "🇮🇩 INDONESIAN", color = Color(0xFFFF8A80), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                // Korean
-                if (source.hasKorean) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xFF00B0FF).copy(alpha = 0.18f))
-                            .border(0.6.dp, Color(0xFF00B0FF).copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 5.dp, vertical = 2.dp)
-                    ) {
-                        Text(text = "🇰🇷 KOREAN", color = Color(0xFF40C4FF), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                // Hindi
-                if (source.hasHindi) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xFFFF5722).copy(alpha = 0.18f))
-                            .border(0.6.dp, Color(0xFFFF5722).copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 5.dp, vertical = 2.dp)
-                    ) {
-                        Text(text = "🇮🇳 HINDI", color = Color(0xFFFF7043), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                // Tamil
-                if (source.hasTamil) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xFFE91E63).copy(alpha = 0.18f))
-                            .border(0.6.dp, Color(0xFFE91E63).copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 5.dp, vertical = 2.dp)
-                    ) {
-                        Text(text = "TAMIL", color = Color(0xFFF48FB1), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                // Telugu
-                if (source.hasTelugu) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xFF3F51B5).copy(alpha = 0.18f))
-                            .border(0.6.dp, Color(0xFF3F51B5).copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 5.dp, vertical = 2.dp)
-                    ) {
-                        Text(text = "TELUGU", color = Color(0xFF9FA8DA), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                // Malayalam
-                if (source.hasMalayalam) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xFF009688).copy(alpha = 0.18f))
-                            .border(0.6.dp, Color(0xFF009688).copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 5.dp, vertical = 2.dp)
-                    ) {
-                        Text(text = "MALAYALAM", color = Color(0xFF80CBC4), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                // Kannada
-                if (source.hasKannada) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xFF9C27B0).copy(alpha = 0.18f))
-                            .border(0.6.dp, Color(0xFF9C27B0).copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 5.dp, vertical = 2.dp)
-                    ) {
-                        Text(text = "KANNADA", color = Color(0xFFCE93D8), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                // Bangla
-                if (source.hasBengali) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xFFFF9800).copy(alpha = 0.18f))
-                            .border(0.6.dp, Color(0xFFFF9800).copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 5.dp, vertical = 2.dp)
-                    ) {
-                        Text(text = "BANGLA", color = Color(0xFFFFB74D), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                // English
-                if (source.hasEnglish) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xFF2196F3).copy(alpha = 0.18f))
-                            .border(0.6.dp, Color(0xFF2196F3).copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 5.dp, vertical = 2.dp)
-                    ) {
-                        Text(text = "ENGLISH", color = Color(0xFF90CAF9), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                // Dual Audio
-                if (source.isDualAudio) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xFF00E5FF).copy(alpha = 0.18f))
-                            .border(0.6.dp, Color(0xFF00E5FF).copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 5.dp, vertical = 2.dp)
-                    ) {
-                        Text(text = "🌐 DUAL AUDIO", color = Color(0xFF00E5FF), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
+                Text(
+                    text = when {
+                        audio == null -> "Preview to check audio"
+                        audio.isEmpty() -> "No audio detected"
+                        else -> "Audio · " + audio.joinToString(", ")
+                    },
+                    color = c.textSecondary,
+                    fontSize = 11.sp
+                )
 
                 // HDR
                 if (source.isHdr) {

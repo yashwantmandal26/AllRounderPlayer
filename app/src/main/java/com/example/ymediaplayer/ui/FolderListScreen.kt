@@ -1361,11 +1361,14 @@ fun FolderListScreen(
                                         }
                                         try {
                                             context.startActivity(streamIntent)
+                                            true
                                         } catch (_: Exception) {
                                             AppToast.show(context, "Could not open player")
+                                            false
                                         }
                                     } else {
                                         AppToast.show(context, "Failed to start streaming")
+                                        false
                                     }
                                 },
                                 onDownloadSource = { item, source ->
@@ -1380,8 +1383,10 @@ fun FolderListScreen(
                                         }
                                         TorrentDownloadService.start(context, hash, displayTitle)
                                         AppToast.show(context, "Download started: $displayTitle")
+                                        true
                                     } else {
                                         AppToast.show(context, "Failed to start download")
+                                        false
                                     }
                                 },
                                 libraryOpenType = cinemaLibraryOpenType,

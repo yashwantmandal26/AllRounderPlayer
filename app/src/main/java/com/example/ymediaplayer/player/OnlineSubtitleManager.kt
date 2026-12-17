@@ -1,5 +1,7 @@
 package com.example.ymediaplayer.player
 
+import com.example.ymediaplayer.ui.SubtitleTimeline
+
 import android.content.Context
 import android.util.Log
 import com.example.ymediaplayer.mycinema.data.DnsOverHttpsClient
@@ -340,24 +342,24 @@ object OnlineSubtitleManager {
             val req = Request.Builder().url(subtitle.url).header("User-Agent", "Mozilla/5.0").build()
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@withContext null
-                val rawBytes = resp.body?.bytes() ?: return@withContext null
-                val bytes = maybeGunzipBytes(rawBytes)
+                val text = SubtitleTimeline.readText(resp.body.byteStream()) ?: return@withContext null
 
-                val subDir = File(context.cacheDir, "subtitles")
+                val subDir = File(context.filesDir, "subtitles")
                 if (!subDir.exists()) subDir.mkdirs()
 
                 val cleanName = subtitle.fileName.replace(Regex("[^a-zA-Z0-9.-]"), "_")
-                val safeName = "${subtitle.languageCode}_${subtitle.id}_$cleanName"
-                val finalFile = if (safeName.endsWith(".srt", ignoreCase = true) ||
-                    safeName.endsWith(".vtt", ignoreCase = true) ||
-                    safeName.endsWith(".ass", ignoreCase = true)
-                ) {
-                    File(subDir, safeName)
-                } else {
-                    File(subDir, "$safeName.srt")
+                val id = "${subtitle.languageCode}_${subtitle.id}".replace(Regex("[^a-zA-Z0-9.-]"), "_")
+                val finalFile = File(subDir, "${id.take(80)}_${cleanName.take(100)}.txt")
+                android.util.AtomicFile(finalFile).let { target ->
+                    val output = target.startWrite()
+                    try {
+                        output.write(text.toByteArray(Charsets.UTF_8))
+                        target.finishWrite(output)
+                    } catch (e: Exception) {
+                        target.failWrite(output)
+                        throw e
+                    }
                 }
-
-                finalFile.writeBytes(bytes)
                 finalFile
             }
         } catch (e: Exception) {

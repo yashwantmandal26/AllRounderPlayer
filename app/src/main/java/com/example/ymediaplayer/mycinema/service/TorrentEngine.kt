@@ -265,6 +265,27 @@ object TorrentEngine {
     private val selectedFileIndices = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val targetEpisodes = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Int>>()
     private val previewModeHashes = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val previewPieceCompletions =
+        java.util.concurrent.ConcurrentHashMap<String, MutableSet<Int>>()
+
+    internal fun watchPreviewPieces(hash: String): MutableSet<Int> =
+        java.util.Collections.synchronizedSet(linkedSetOf<Int>()).also { previewPieceCompletions[hash] = it }
+
+    internal fun stopWatchingPreviewPieces(hash: String, pieces: MutableSet<Int>) {
+        previewPieceCompletions.computeIfPresent(hash) { _, active -> active.takeUnless { it === pieces } }
+    }
+
+    internal fun completedPreviewPieceOffsets(hash: String, pieces: Set<Int>): List<LongRange> {
+        val ctrl = resolveStreamController(null, hash) ?: return emptyList()
+        if (ctrl.fileSize <= 0 || ctrl.pieceLength <= 0) return emptyList()
+        val completed = synchronized(pieces) { pieces.toList() }
+        return completed.mapNotNull { piece ->
+            if (piece !in ctrl.firstPiece..ctrl.lastPiece || !ctrl.havePiece(piece)) return@mapNotNull null
+            val start = (piece * ctrl.pieceLength - ctrl.baseOffset).coerceAtLeast(0L)
+            val end = ((piece + 1L) * ctrl.pieceLength - ctrl.baseOffset).coerceAtMost(ctrl.fileSize)
+            start until end
+        }
+    }
 
     fun setTargetEpisode(hash: String, season: Int, episode: Int) {
         val cleanHash = normalizeInfoHash(hash) ?: return
@@ -968,6 +989,15 @@ object TorrentEngine {
                                     )
                                 }
                             }
+                            is PieceFinishedAlert -> {
+                                if (previewPieceCompletions.isEmpty()) return
+                                val handle = alert.handle() ?: return
+                                val hash = handle.infoHash().toHex().lowercase()
+                                val pieces = previewPieceCompletions[hash] ?: return
+                                synchronized(pieces) {
+                                    if (pieces.size < 24) pieces.add(alert.pieceIndex())
+                                }
+                            }
                             is TorrentFinishedAlert -> {
                                 val handle = alert.handle() ?: return
                                 if (!handle.isValid) return
@@ -1119,6 +1149,7 @@ object TorrentEngine {
             val rawHash = hashMatch?.groupValues?.getOrNull(1)?.lowercase() ?: return null
             val infoHash = normalizeInfoHash(rawHash) ?: return null
 
+            source.fileIndex?.let { selectedFileIndices[infoHash] = it }
             if (!isStream) {
                 previewModeHashes.remove(infoHash)
                 if (_downloads.value[infoHash]?.isStream == true) {
@@ -1866,41 +1897,35 @@ object TorrentEngine {
         return isPieceAvailable(hash, progressFraction)
     }
 
-    fun getDownloadedRanges(hash: String): List<ClosedFloatingPointRange<Float>> {
+    fun getDownloadedRanges(
+        hash: String,
+        timeFraction: ((Long) -> Float)? = null
+    ): List<ClosedFloatingPointRange<Float>> {
         val cleanHash = normalizeInfoHash(hash) ?: return emptyList()
-        val state = _downloads.value[cleanHash]
-        if (state != null && (state.status == TorrentDownloadState.Status.FINISHED || state.progress >= 0.999f)) {
+        if (_downloads.value[cleanHash]?.status == TorrentDownloadState.Status.FINISHED) {
             return listOf(0f..1f)
         }
-        val sm = sessionManager ?: return emptyList()
-        val sha1 = try { Sha1Hash.parseHex(cleanHash) } catch (_: Exception) { return emptyList() }
-        val handle = sm.find(sha1) ?: return emptyList()
-        if (!handle.isValid) return emptyList()
-        val range = getMainFilePieceRange(handle) ?: return emptyList()
-        val (firstPiece, lastPiece) = range
-        val totalMoviePieces = lastPiece - firstPiece + 1
-        if (totalMoviePieces <= 0) return emptyList()
-
+        val ctrl = resolveStreamController(null, cleanHash) ?: return emptyList()
+        if (ctrl.fileSize <= 0L || ctrl.pieceLength <= 0L) return emptyList()
+        fun fraction(piece: Int): Float {
+            val offset = (piece * ctrl.pieceLength - ctrl.baseOffset).coerceIn(0L, ctrl.fileSize)
+            return timeFraction?.invoke(offset) ?: (offset.toDouble() / ctrl.fileSize).toFloat()
+        }
         val ranges = mutableListOf<ClosedFloatingPointRange<Float>>()
-        var inRange = false
-        var startPiece = firstPiece
-
-        for (i in firstPiece..lastPiece) {
-            val bit = try { handle.havePiece(i) } catch (_: Exception) { false }
-            if (bit && !inRange) {
-                inRange = true
-                startPiece = i
-            } else if (!bit && inRange) {
-                inRange = false
-                val startFrac = (startPiece - firstPiece).toFloat() / totalMoviePieces.toFloat()
-                val endFrac = (i - firstPiece).toFloat() / totalMoviePieces.toFloat()
-                ranges.add(startFrac..endFrac)
+        var startPiece: Int? = null
+        for (piece in ctrl.firstPiece..ctrl.lastPiece) {
+            if (ctrl.havePiece(piece)) {
+                if (startPiece == null) startPiece = piece
+            } else if (startPiece != null) {
+                val start = fraction(startPiece)
+                val end = fraction(piece)
+                if (start < end) ranges.add(start..end)
+                startPiece = null
             }
         }
-        if (inRange) {
-            val startFrac = (startPiece - firstPiece).toFloat() / totalMoviePieces.toFloat()
-            val endFrac = 1.0f
-            ranges.add(startFrac..endFrac)
+        if (startPiece != null) {
+            val start = fraction(startPiece)
+            if (start < 1f) ranges.add(start..1f)
         }
         return ranges
     }

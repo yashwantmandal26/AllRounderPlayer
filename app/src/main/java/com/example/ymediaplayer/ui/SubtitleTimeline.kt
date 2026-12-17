@@ -1,11 +1,21 @@
 package com.example.ymediaplayer.ui
 
+import java.io.InputStream
+import java.util.zip.GZIPInputStream
+import java.util.zip.ZipInputStream
+
 internal data class SubtitleLine(val startMs: Long, val endMs: Long, val text: String)
 
 internal object SubtitleTimeline {
     private val timing = Regex("((?:\\d+:)?\\d{2}:\\d{2}[.,]\\d{3})\\s*-->\\s*((?:\\d+:)?\\d{2}:\\d{2}[.,]\\d{3})")
 
-    fun parse(text: String): List<SubtitleLine> = text.removePrefix("\uFEFF").replace("\r\n", "\n")
+    fun parse(text: String): List<SubtitleLine> {
+        val normalized = text.removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n')
+        return if (normalized.lineSequence().any { it.equals("[Events]", true) }) parseAss(normalized)
+        else parseTimedBlocks(normalized)
+    }
+
+    private fun parseTimedBlocks(text: String): List<SubtitleLine> = text
         .split(Regex("\n[ \\t]*\n"))
         .mapNotNull { block ->
             val lines = block.lines()
@@ -19,11 +29,77 @@ internal object SubtitleTimeline {
             if (end <= start || content.isBlank()) null else SubtitleLine(start, end, content)
         }.take(20_000).sortedBy { it.startMs }
 
+    private fun parseAss(text: String): List<SubtitleLine> {
+        var events = false
+        var columns = emptyList<String>()
+        return text.lineSequence().mapNotNull { line ->
+            if (line.startsWith('[')) events = line.equals("[Events]", true)
+            if (!events) return@mapNotNull null
+            if (line.startsWith("Format:", true)) {
+                columns = line.substringAfter(':').split(',').map { it.trim().lowercase() }
+            }
+            if (!line.startsWith("Dialogue:", true) || columns.lastOrNull() != "text") return@mapNotNull null
+            val fields = line.substringAfter(':').split(',', limit = columns.size)
+            val start = fields.getOrNull(columns.indexOf("start"))?.trim()?.let(::timestamp) ?: return@mapNotNull null
+            val end = fields.getOrNull(columns.indexOf("end"))?.trim()?.let(::timestamp) ?: return@mapNotNull null
+            val content = fields.getOrNull(columns.lastIndex)?.replace(Regex("\\{[^}]*}"), "")
+                ?.replace("\\N", "\n")?.replace("\\n", "\n")?.replace("\\h", " ")?.trim().orEmpty()
+            if (end <= start || content.isBlank()) null else SubtitleLine(start, end, content)
+        }.take(20_000).sortedBy { it.startMs }.toList()
+    }
+
+    fun readText(input: InputStream): String? = input.buffered().use { stream ->
+        stream.mark(4)
+        val magic = ByteArray(4) { stream.read().toByte() }
+        stream.reset()
+        when {
+            magic.take(2) == listOf(0x1f.toByte(), 0x8b.toByte()) ->
+                GZIPInputStream(stream).use { decode(it.readLimited()) }.takeIf { parse(it).isNotEmpty() }
+            magic.contentEquals(byteArrayOf(0x50, 0x4b, 0x03, 0x04)) -> ZipInputStream(stream).use archive@{ zip ->
+                repeat(32) {
+                    val entry = zip.nextEntry ?: return@archive null
+                    val extension = entry.name.substringAfterLast('.').lowercase()
+                    if (!entry.isDirectory && extension in setOf("srt", "vtt", "ass", "ssa")) {
+                        val text = decode(zip.readLimited())
+                        if (parse(text).isNotEmpty()) return@archive text
+                    }
+                }
+                null
+            }
+            else -> decode(stream.readLimited()).takeIf { parse(it).isNotEmpty() }
+        }
+    }
+
+    private fun InputStream.readLimited(): ByteArray {
+        val output = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        while (true) {
+            val count = read(buffer)
+            if (count < 0) return output.toByteArray()
+            require(output.size() + count <= 4_000_000) { "Subtitle file is too large" }
+            output.write(buffer, 0, count)
+        }
+    }
+
+    private fun decode(bytes: ByteArray): String {
+        val bom = bytes.take(2)
+        val charset = when (bom) {
+            listOf(0xff.toByte(), 0xfe.toByte()) -> Charsets.UTF_16LE
+            listOf(0xfe.toByte(), 0xff.toByte()) -> Charsets.UTF_16BE
+            else -> Charsets.UTF_8
+        }
+        val text = bytes.toString(charset)
+        return if (charset == Charsets.UTF_8 && '\uFFFD' in text) {
+            bytes.toString(Charsets.ISO_8859_1)
+        } else text
+    }
+
     private fun timestamp(value: String): Long? = try {
         val parts = value.replace(',', '.').split(':', '.')
         val p = parts.map { it.toLong() }
-        if (p.size == 4) ((p[0] * 60 + p[1]) * 60 + p[2]) * 1000 + p[3]
-        else (p[0] * 60 + p[1]) * 1000 + p[2]
+        val millis = parts.last().take(3).padEnd(3, '0').toLong()
+        if (p.size == 4) ((p[0] * 60 + p[1]) * 60 + p[2]) * 1000 + millis
+        else (p[0] * 60 + p[1]) * 1000 + millis
     } catch (_: NumberFormatException) { null }
 
     private val prefixMaxEndCache = java.util.WeakHashMap<List<SubtitleLine>, LongArray>()

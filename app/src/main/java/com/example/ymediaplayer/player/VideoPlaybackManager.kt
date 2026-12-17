@@ -402,7 +402,8 @@ object VideoPlaybackManager {
                     androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
             )
             .setTsExtractorTimestampSearchBytes(8 * 1024 * 1024)
-        if (torrentStreaming || growingDownload) {
+        // Torrents can fetch the Matroska cue index at the tail on demand.
+        if (growingDownload && !torrentStreaming) {
             extractorsFactory.setMatroskaExtractorFlags(
                 androidx.media3.extractor.mkv.MatroskaExtractor.FLAG_DISABLE_SEEK_FOR_CUES
             )
@@ -758,7 +759,8 @@ object VideoPlaybackManager {
             setEnableAudioTrackPlaybackParams(false)
         }
 
-        val torrentStreaming = activeStreamingHash != null
+        val torrentStreaming = activeStreamingHash != null ||
+            com.example.ymediaplayer.mycinema.service.TorrentEngine.getActiveTorrent(url) != null
         val growingDownload = GrowingDownloadHelper.isGrowingDownloadUrl(applicationContext, url)
         val profile = bufferProfile(applicationContext, torrentStreaming || growingDownload)
         // Keep enough data for high-bitrate playback while respecting low-RAM devices.

@@ -35,6 +35,7 @@ class VlcVideoFallbackController {
     val videoFps = mutableFloatStateOf(0f)
     val hasEnded = mutableStateOf(false)
     val statusNote = mutableStateOf<String?>(null)
+    val trackRevision = mutableIntStateOf(0)
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var libVlc: LibVLC? = null
@@ -48,6 +49,8 @@ class VlcVideoFallbackController {
     private var currentMuted: Boolean = false
     private var currentResizeMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT
     private var softwareRetryUsed: Boolean = false
+    private var externalSubtitlesActive = false
+    private var suspendedSubtitleTrack: Int? = null
 
     fun attachView(layout: VLCVideoLayout) {
         if (attachedLayout === layout) return
@@ -173,6 +176,8 @@ class VlcVideoFallbackController {
                     if (vlcPlayer !== mp) return@post
                     when (event.type) {
                         VlcMediaPlayer.Event.Playing -> {
+                            trackRevision.intValue++
+                            syncSubtitleTrack()
                             isPlaying.value = true
                             hasEnded.value = false
                             VideoPlaybackManager.isPlaying.value = true
@@ -187,6 +192,12 @@ class VlcVideoFallbackController {
                                 mp.time = startPositionMs
                             }
                             refreshVideoDimensions(mp)
+                        }
+                        VlcMediaPlayer.Event.ESAdded,
+                        VlcMediaPlayer.Event.ESDeleted,
+                        VlcMediaPlayer.Event.ESSelected -> {
+                            trackRevision.intValue++
+                            syncSubtitleTrack()
                         }
                         VlcMediaPlayer.Event.Paused -> {
                             isPlaying.value = false
@@ -318,6 +329,30 @@ class VlcVideoFallbackController {
         runCatching { vlcPlayer?.volume = if (muted) 0 else 100 }
     }
 
+    fun audioTracks(): List<VlcMediaPlayer.TrackDescription> =
+        vlcPlayer?.audioTracks.orEmpty().filter { it.id != -1 }
+
+    fun selectedAudioTrack(): Int? = vlcPlayer?.audioTrack
+
+    fun selectAudioTrack(id: Int): Boolean = vlcPlayer?.setAudioTrack(id) == true
+
+    fun setExternalSubtitlesActive(active: Boolean) {
+        externalSubtitlesActive = active
+        syncSubtitleTrack()
+    }
+
+    private fun syncSubtitleTrack() {
+        val player = vlcPlayer ?: return
+        if (externalSubtitlesActive) {
+            val track = player.spuTrack
+            if (track >= 0 && player.setSpuTrack(-1)) suspendedSubtitleTrack = track
+        } else {
+            val track = suspendedSubtitleTrack ?: return
+            suspendedSubtitleTrack = null
+            player.setSpuTrack(track)
+        }
+    }
+
     fun applyResizeMode(resizeMode: Int) {
         currentResizeMode = resizeMode
         val mp = vlcPlayer ?: return
@@ -334,6 +369,8 @@ class VlcVideoFallbackController {
     private fun releaseInternalObjects() {
         val mp = vlcPlayer
         vlcPlayer = null
+        suspendedSubtitleTrack = null
+        trackRevision.intValue++
         if (mp != null) {
             runCatching { mp.setEventListener(null) }
             runCatching { mp.detachViews() }

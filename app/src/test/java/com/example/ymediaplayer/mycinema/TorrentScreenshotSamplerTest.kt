@@ -8,6 +8,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TorrentScreenshotSamplerTest {
+    @Test
+    fun firstPreviewTriesPiecesInCompletionOrderEvenLateInTheMovie() {
+        val targets = TorrentScreenshotSampler.downloadedScreenshotTargets(
+            durationMs = 6_000_000L,
+            ranges = listOf(0.6f..0.7f),
+            completionFractions = listOf(0.75, 0.5)
+        )
+        assertEquals(listOf(4_500_000L, 3_000_000L, 0L), targets.take(3))
+    }
 
     @Test
     fun computeScreenshotTimestampsProducesFourPointsWithinFirstTenMinutesForMovie() {
