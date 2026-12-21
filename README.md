@@ -12,6 +12,8 @@
 
 > **Quick Download:** Get the latest signed Android APK directly from the [**Website**](https://yashwantmandal26.github.io/AllRounderPlayer/) or [**GitHub Releases (v3.7.3)**](https://github.com/yashwantmandal26/AllRounderPlayer/releases/latest).
 
+Already on v3.7.2? The [5.5 MB update patch](https://github.com/yashwantmandal26/AllRounderPlayer/releases/download/v3.7.3/AllRounder-v3.7.2-to-v3.7.3-patch.zip) reconstructs the signed v3.7.3 APK from the official v3.7.2 APK using Python 3. Instructions are included. Use the full APK for a fresh install or an update from another version.
+
 ---
 
 ## What’s New in v3.7.3 (`versionCode 55`)
