@@ -430,39 +430,6 @@ fun MainApp(
             com.example.ymediaplayer.ui.VideoOrientationPolicy.resolveAppScreenOrientation(allowAppLandscape)
     }
     val lifecycleState by androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    var showOnlineMusicUpdateBanner by remember { mutableStateOf(false) }
-
-    LaunchedEffect(Unit) {
-        val shouldShow = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            val lastSeen = appPreferences.getLastSeenAppVersionCode()
-            val show = if (lastSeen >= BuildConfig.VERSION_CODE) {
-                false
-            } else {
-                val prefs = context.getSharedPreferences("ymedia_prefs", android.content.Context.MODE_PRIVATE)
-                val hasExistingUserPrefs = prefs.all.keys.any { it != "last_seen_app_version_code" }
-                val pkgInfo = runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull()
-                val firstInstallMs = pkgInfo?.firstInstallTime ?: 0L
-                val lastUpdateMs = pkgInfo?.lastUpdateTime ?: 0L
-                shouldShowOnlineMusicPostUpdateBanner(
-                    lastSeenVersionCode = lastSeen,
-                    currentVersionCode = BuildConfig.VERSION_CODE,
-                    firstInstallTimeMs = firstInstallMs,
-                    lastUpdateTimeMs = lastUpdateMs,
-                    hasExistingUserPrefs = hasExistingUserPrefs
-                )
-            }
-            if (lastSeen != BuildConfig.VERSION_CODE) {
-                appPreferences.setLastSeenAppVersionCode(BuildConfig.VERSION_CODE)
-            }
-            show
-        }
-        if (shouldShow) {
-            showOnlineMusicUpdateBanner = true
-            kotlinx.coroutines.delay(9500L)
-            showOnlineMusicUpdateBanner = false
-        }
-    }
-
     LaunchedEffect(lifecycleState) {
         if (lifecycleState == androidx.lifecycle.Lifecycle.State.RESUMED) {
             kotlinx.coroutines.delay(1500L)
@@ -657,99 +624,7 @@ fun MainApp(
         )
 
 
-        AnimatedVisibility(
-            visible = showOnlineMusicUpdateBanner,
-            enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(tween(220)),
-            exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(tween(180)),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = 12.dp, start = 16.dp, end = 16.dp)
-                .zIndex(999f)
-                .testTag("post_update_online_music_banner")
-        ) {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = appColors.cardBgElevated,
-                border = BorderStroke(1.2.dp, appColors.accentBlue.copy(alpha = 0.65f)),
-                shadowElevation = 14.dp
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 14.dp, end = 8.dp, top = 11.dp, bottom = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(appColors.accentBlue.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MusicNote,
-                            contentDescription = null,
-                            tint = appColors.accentBlue,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "New Online Music in v${BuildConfig.VERSION_NAME}",
-                            color = appColors.textPrimary,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Stream & download songs right in the Music tab, plus Background Play in Video Player.",
-                            color = appColors.textSecondary,
-                            fontSize = 11.5.sp,
-                            lineHeight = 15.sp
-                        )
-                    }
-                    TextButton(
-                        onClick = {
-                            showOnlineMusicUpdateBanner = false
-                            MainActivity.openMusicTrigger.value = true
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = "Explore",
-                            color = appColors.accentBlue,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    IconButton(
-                        onClick = { showOnlineMusicUpdateBanner = false },
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Dismiss update notice",
-                            tint = appColors.textSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-        }
     }
-}
-
-internal fun shouldShowOnlineMusicPostUpdateBanner(
-    lastSeenVersionCode: Int,
-    currentVersionCode: Int,
-    firstInstallTimeMs: Long,
-    lastUpdateTimeMs: Long,
-    hasExistingUserPrefs: Boolean
-): Boolean {
-    if (currentVersionCode <= 0 || lastSeenVersionCode >= currentVersionCode) return false
-    if (lastSeenVersionCode in 1 until currentVersionCode) return true
-    return lastUpdateTimeMs > firstInstallTimeMs + 5_000L || hasExistingUserPrefs
 }
 
 @Composable

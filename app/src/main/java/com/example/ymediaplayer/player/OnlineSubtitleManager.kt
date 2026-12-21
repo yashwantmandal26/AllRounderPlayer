@@ -337,12 +337,12 @@ object OnlineSubtitleManager {
         return bytes
     }
 
-    suspend fun downloadSubtitle(context: Context, subtitle: OnlineSubtitle): File? = withContext(Dispatchers.IO) {
+    suspend fun downloadSubtitle(context: Context, subtitle: OnlineSubtitle, season: Int = 0, episode: Int = 0): File? = withContext(Dispatchers.IO) {
         try {
             val req = Request.Builder().url(subtitle.url).header("User-Agent", "Mozilla/5.0").build()
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@withContext null
-                val text = SubtitleTimeline.readText(resp.body.byteStream()) ?: return@withContext null
+                val text = SubtitleTimeline.readText(resp.body.byteStream(), subtitle.languageName, season, episode) ?: return@withContext null
 
                 val subDir = File(context.filesDir, "subtitles")
                 if (!subDir.exists()) subDir.mkdirs()

@@ -62,7 +62,7 @@ internal fun rememberVideoSubtitles(
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val state = remember(url) { VideoSubtitleState(url, prefs) }
-    LaunchedEffect(state.uri) {
+    LaunchedEffect(state, state.uri) {
         val uri = state.uri ?: return@LaunchedEffect
         state.restoreEmbeddedSelection = true
         state.loading = true

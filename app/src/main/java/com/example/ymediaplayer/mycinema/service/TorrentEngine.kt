@@ -13,6 +13,9 @@ import org.libtorrent4j.*
 import org.libtorrent4j.alerts.*
 import java.io.File
 
+internal fun TorrentDownloadState.conflictsWithFile(requested: Int?, selected: Int?): Boolean =
+    !isStream && requested != null && requested != selected
+
 data class TorrentDownloadState(
     val id: String,
     val title: String,
@@ -289,6 +292,7 @@ object TorrentEngine {
 
     fun setTargetEpisode(hash: String, season: Int, episode: Int) {
         val cleanHash = normalizeInfoHash(hash) ?: return
+        if (_downloads.value[cleanHash]?.isStream == false) return
         targetEpisodes[cleanHash] = Pair(season, episode)
         val sha1 = try { Sha1Hash.parseHex(cleanHash) } catch (_: Throwable) { return }
         val handle = sessionManager?.find(sha1) ?: return
@@ -327,6 +331,7 @@ object TorrentEngine {
 
     fun setSelectedFileIndex(hash: String, fileIndex: Int) {
         val cleanHash = normalizeInfoHash(hash) ?: return
+        if (_downloads.value[cleanHash]?.isStream == false) return
         selectedFileIndices[cleanHash] = fileIndex
         try {
             val sha1 = Sha1Hash.parseHex(cleanHash)
@@ -876,11 +881,13 @@ object TorrentEngine {
         } catch (_: Exception) {}
     }
 
+    @Synchronized
     fun cleanupStream(context: Context, hash: String) {
         try {
             val cleanHash = normalizeInfoHash(hash) ?: hash.lowercase().trim()
             val state = _downloads.value[cleanHash]
-            val filePath = state?.savePath ?: getFilePath(context, cleanHash)
+            if (state?.isStream != true) return
+            val filePath = state.savePath ?: getFilePath(context, cleanHash)
             cancel(cleanHash)
             if (filePath != null) {
                 val file = File(filePath)
@@ -895,6 +902,7 @@ object TorrentEngine {
         } catch (_: Exception) {}
     }
 
+    @Synchronized
     fun startStream(
         context: Context,
         source: TorrentSource,
@@ -909,12 +917,26 @@ object TorrentEngine {
      * container metadata and 4 preview screenshots without downloading the full movie.
      * If a permanent download for the same hash is already active or finished, reuses it.
      */
+    private val audioProbes = mutableMapOf<String, Any>()
+
+    @Synchronized
+    internal fun finishAudioProbe(context: Context, hash: String, owner: Any) {
+        if (audioProbes[hash] !== owner) return
+        audioProbes.remove(hash)
+        if (isPreviewMode(hash)) cleanupStream(context, hash)
+    }
+
+    @Synchronized
     fun startPreview(
         context: Context,
         source: TorrentSource,
-        title: String
+        title: String, probe: Any? = null
     ): String? {
         val infoHash = extractNormalizedHash(source.magnet) ?: return null
+        if (probe != null) {
+            if (_downloads.value.containsKey(infoHash)) return null
+            audioProbes[infoHash] = probe
+        } else audioProbes.remove(infoHash)
         val existingState = _downloads.value[infoHash]
         if (existingState != null && !existingState.isStream) {
             previewModeHashes.remove(infoHash)
@@ -929,7 +951,7 @@ object TorrentEngine {
         return previewModeHashes.contains(cleanHash)
     }
 
-    private fun extractNormalizedHash(magnet: String): String? {
+    internal fun extractNormalizedHash(magnet: String): String? {
         val hashMatch = Regex("xt=urn:btih:([a-zA-Z0-9]+)", RegexOption.IGNORE_CASE).find(magnet)
         val rawHash = hashMatch?.groupValues?.getOrNull(1)?.lowercase() ?: return null
         return normalizeInfoHash(rawHash)
@@ -1124,6 +1146,7 @@ object TorrentEngine {
         }
     }
 
+    @Synchronized
     fun startDownload(
         context: Context,
         source: TorrentSource,
@@ -1149,6 +1172,14 @@ object TorrentEngine {
             val rawHash = hashMatch?.groupValues?.getOrNull(1)?.lowercase() ?: return null
             val infoHash = normalizeInfoHash(rawHash) ?: return null
 
+            val existing = _downloads.value[infoHash]
+            if (isStream && existing != null && !existing.isStream) {
+                val selected = getTargetFileDetails(infoHash)?.index ?: getSelectedFileIndex(infoHash)
+                if (existing.conflictsWithFile(source.fileIndex, selected)) return null
+                if (existing.status == TorrentDownloadState.Status.ERROR) return null
+                if (existing.status == TorrentDownloadState.Status.PAUSED) resume(infoHash)
+                return infoHash
+            }
             source.fileIndex?.let { selectedFileIndices[infoHash] = it }
             if (!isStream) {
                 previewModeHashes.remove(infoHash)

@@ -48,7 +48,34 @@ internal object SubtitleTimeline {
         }.take(20_000).sortedBy { it.startMs }.toList()
     }
 
-    fun readText(input: InputStream): String? = input.buffered().use { stream ->
+    private val languageTags by lazy {
+        java.util.Locale.getISOLanguages().flatMap { code ->
+            val locale = java.util.Locale(code)
+            val name = locale.getDisplayLanguage(java.util.Locale.ENGLISH).lowercase()
+            listOf(code, name, runCatching { locale.getISO3Language() }.getOrDefault(code)).map { it to name }
+        }.toMap()
+    }
+
+    private fun archiveScore(path: String, language: String, season: Int, episode: Int): Int {
+        val name = path.lowercase().substringBeforeLast('.')
+        val match = Regex("""s(\d{1,3})[ ._-]*e(\d{1,4})|(\d{1,3})x(\d{1,4})""").find(name)
+        var score = 0
+        if (episode > 0 && match != null) {
+            val (s, e) = match.groupValues.drop(1).filter { it.isNotEmpty() }.map { it.toInt() }
+            if (episode != e || (season > 0 && s != season)) return -1
+            score += 4
+        }
+        if (language.isNotBlank()) {
+            val tags = name.split(Regex("[^a-z]+")).filterIndexed { i, token ->
+                token.length >= 3 || i > 0 || name == token || name.startsWith("$token/")
+            }.mapNotNull { languageTags[it] }
+            if (language.lowercase() in tags) score += 2
+            else if (tags.isNotEmpty()) return -1
+        }
+        return score
+    }
+
+    fun readText(input: InputStream, language: String = "", season: Int = 0, episode: Int = 0): String? = input.buffered().use { stream ->
         stream.mark(4)
         val magic = ByteArray(4) { stream.read().toByte() }
         stream.reset()
@@ -56,15 +83,22 @@ internal object SubtitleTimeline {
             magic.take(2) == listOf(0x1f.toByte(), 0x8b.toByte()) ->
                 GZIPInputStream(stream).use { decode(it.readLimited()) }.takeIf { parse(it).isNotEmpty() }
             magic.contentEquals(byteArrayOf(0x50, 0x4b, 0x03, 0x04)) -> ZipInputStream(stream).use archive@{ zip ->
+                var best: String? = null
+                var highest = -1
                 repeat(32) {
-                    val entry = zip.nextEntry ?: return@archive null
+                    val entry = zip.nextEntry ?: return@archive best
                     val extension = entry.name.substringAfterLast('.').lowercase()
                     if (!entry.isDirectory && extension in setOf("srt", "vtt", "ass", "ssa")) {
                         val text = decode(zip.readLimited())
-                        if (parse(text).isNotEmpty()) return@archive text
+                        val score = archiveScore(entry.name, language, season, episode)
+                        if (score > highest && parse(text).isNotEmpty()) {
+                            best = text
+                            highest = score
+                            if (language.isBlank() && episode == 0) return@archive best
+                        }
                     }
                 }
-                null
+                best
             }
             else -> decode(stream.readLimited()).takeIf { parse(it).isNotEmpty() }
         }

@@ -407,7 +407,8 @@ object TorrentScreenshotSampler {
         source: TorrentSource,
         displayTitle: String,
         requestedFileIndex: Int? = null,
-        movie: TmdbItem? = null
+        movie: TmdbItem? = null,
+        probe: Any? = null
     ): Flow<TorrentPreviewUiState> = flow {
         val appContext = context.applicationContext
         val hashMatch = Regex("xt=urn:btih:([a-zA-Z0-9]+)", RegexOption.IGNORE_CASE).find(source.magnet)
@@ -426,11 +427,13 @@ object TorrentScreenshotSampler {
             return@flow
         }
 
+        if (probe != null && TorrentEngine.downloads.value.containsKey(cleanHash)) return@flow
         val completedPieces = TorrentEngine.watchPreviewPieces(cleanHash)
         try {
-            emitAll(sampleSelectedFile(appContext, source, displayTitle, requestedFileIndex, cleanHash, completedPieces, movie))
+            emitAll(sampleSelectedFile(appContext, source, displayTitle, requestedFileIndex, cleanHash, completedPieces, movie, probe))
         } finally {
             TorrentEngine.stopWatchingPreviewPieces(cleanHash, completedPieces)
+            if (probe != null) TorrentEngine.finishAudioProbe(appContext, cleanHash, probe)
         }
     }.flowOn(Dispatchers.IO)
 
@@ -441,12 +444,24 @@ object TorrentScreenshotSampler {
         requestedFileIndex: Int?,
         cleanHash: String,
         completedPieces: Set<Int>,
-        movie: TmdbItem?
+        movie: TmdbItem?,
+        probe: Any?
     ): Flow<TorrentPreviewUiState> = flow {
         val existingState = TorrentEngine.downloads.value[cleanHash]
         val existingNonStream = existingState != null && !existingState.isStream
         val preferredFileIndex = requestedFileIndex ?: source.fileIndex
-        if (preferredFileIndex != null && (!existingNonStream || movie == null)) {
+        if (existingNonStream && preferredFileIndex != null) {
+            val selected = TorrentEngine.getTargetFileDetails(cleanHash)?.index ?: TorrentEngine.getSelectedFileIndex(cleanHash)
+            if (existingState?.conflictsWithFile(preferredFileIndex, selected) == true) {
+                emit(TorrentPreviewUiState(
+                    isLoading = false, isComplete = true, usesExistingDownload = true,
+                    stageText = "File selection unavailable",
+                    errorMessage = "This torrent already has a download. Open it from Downloads or choose another source."
+                ))
+                return@flow
+            }
+        }
+        if (probe == null && preferredFileIndex != null && !existingNonStream) {
             TorrentEngine.setSelectedFileIndex(cleanHash, preferredFileIndex)
         }
         val existingFinishedPath = existingState?.takeIf {
@@ -485,7 +500,7 @@ object TorrentScreenshotSampler {
             )
         } else {
             val startedHash = TorrentEngine.startPreview(
-                appContext, source.copy(fileIndex = preferredFileIndex), displayTitle
+                appContext, source.copy(fileIndex = preferredFileIndex), displayTitle, probe
             )
             if (startedHash == null) {
                 emit(
@@ -720,6 +735,7 @@ object TorrentScreenshotSampler {
                 metadata = metadata,
                 usesExistingDownload = existingNonStream
             ))
+            if (probe != null) return@flow
             if (videoTrack >= 0) runCatching { extractor.selectTrack(videoTrack) }
 
             // Try the head and all already verified regions before requesting any screenshot
@@ -925,12 +941,12 @@ object TorrentScreenshotSampler {
             usesExistingDownload = existing
         )
 
-    internal fun downloadedSeekMap(context: Context, hash: String): SeekMap? {
+    internal fun downloadedSeekMap(context: Context, hash: String, fetchMissing: Boolean = false): SeekMap? {
         val path = TorrentEngine.getFilePath(context, hash) ?: return null
         val size = TorrentEngine.getMainFileSize(hash)?.takeIf { it > 0L } ?: return null
         return runCatching {
             TorrentMediaDataSource(hash, path, size).use { source ->
-                source.downloadedOnly = true
+                source.downloadedOnly = !fetchMissing
                 readSeekMap(source, path, size)
             }
         }.getOrNull()?.takeIf { it.durationUs > 0L }

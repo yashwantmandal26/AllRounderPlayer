@@ -7,6 +7,21 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 class SubtitleTimelineTest {
+    @Test fun zipMatchesEpisodeAndLanguage() {
+        val bytes = ByteArrayOutputStream().also { output ->
+            ZipOutputStream(output).use { zip ->
+                for (name in listOf("Show.S02E01.hin", "Show.S02E02.eng", "Show.S02E02.hi")) {
+                    zip.putNextEntry(ZipEntry("$name.srt"))
+                    zip.write("1\n00:00:01,000 --> 00:00:02,000\n$name".toByteArray())
+                    zip.closeEntry()
+                }
+            }
+        }.toByteArray()
+        assertTrue(SubtitleTimeline.readText(bytes.inputStream(), "Hindi", 2, 2)!!.endsWith(".hi"))
+        assertNull(SubtitleTimeline.readText(bytes.inputStream(), "Hindi", 2, 3))
+        assertNull(SubtitleTimeline.readText(bytes.inputStream(), "French", 2, 2))
+    }
+
     @Test fun readsZippedUtf16SubtitleAndRejectsDownloadErrorPage() {
         val srt = "\uFEFF1\n00:00:01,000 --> 00:00:03,000\nनमस्ते"
         val bytes = ByteArrayOutputStream().also { output ->

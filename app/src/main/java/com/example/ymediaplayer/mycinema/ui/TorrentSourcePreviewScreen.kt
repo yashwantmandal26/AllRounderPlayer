@@ -147,7 +147,8 @@ fun TorrentSourcePreviewScreen(
     val activeDownload = infoHash?.let { allDownloads[it] }
     val isDownloading = activeDownload != null &&
         !activeDownload.isStream &&
-        (activeDownload.status == TorrentDownloadState.Status.DOWNLOADING ||
+        (activeDownload.status == TorrentDownloadState.Status.STREAMING ||
+            activeDownload.status == TorrentDownloadState.Status.DOWNLOADING ||
             activeDownload.status == TorrentDownloadState.Status.CONNECTING)
     val isFinished = activeDownload != null &&
         !activeDownload.isStream &&

@@ -30,6 +30,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.flow.firstOrNull
+import com.example.ymediaplayer.mycinema.service.TorrentScreenshotSampler
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -155,9 +157,54 @@ fun TorrentSourcesBottomSheet(
         }
     }
 
-    var checkedAudio by remember(item) { mutableStateOf<Map<TorrentSource, List<String>>>(emptyMap()) }
+    val audioContext = LocalContext.current.applicationContext
+    val prefs = remember(audioContext) { audioContext.getSharedPreferences("verified_audio_v1", 0) }
+    fun audioKey(source: TorrentSource): String {
+        val hash = TorrentEngine.extractNormalizedHash(source.magnet) ?: return ""
+        return "$hash/${source.fileIndex ?: "auto"}/${item.id}/${item.selectedSeason}/${item.selectedEpisode}"
+    }
+    var checkedAudio by remember(item, sources) {
+        mutableStateOf(sources.mapNotNull { source ->
+            val key = audioKey(source)
+            prefs.getStringSet(key, null)?.let { key to it.toList() }
+        }.toMap())
+    }
+    fun recordAudio(source: TorrentSource, languages: List<String>) {
+        val key = audioKey(source)
+        if (key.isBlank() || languages.isEmpty() || TorrentEpisodeParser.isPackSource(source)) return
+        prefs.edit().putStringSet(key, languages.toSet()).apply()
+        checkedAudio = checkedAudio + (key to languages)
+    }
+
+    var checkingAudio by remember(item) { mutableStateOf(false) }
+    LaunchedEffect(item, sources, selectedLangFilter, isLoading, activePreviewSelection, packSourceForEpisodePicker) {
+        if (selectedLangFilter != "Hindi" || isLoading || activePreviewSelection != null ||
+            packSourceForEpisodePicker != null || !TorrentEngine.isConnectedToWifi(audioContext)) return@LaunchedEffect
+        checkingAudio = true
+        try {
+            val candidates = sortTorrentSources(sources, "SPEED").sortedByDescending { it.hasHindi }
+                .distinctBy { audioKey(it) }
+                .filter { audioKey(it) !in checkedAudio && !TorrentEpisodeParser.isPackSource(it) &&
+                    (!item.isSeries || it.fileIndex != null) }
+            for (source in candidates.take(5)) {
+                if (!TorrentEngine.isConnectedToWifi(audioContext)) break
+                val metadata = try {
+                    kotlinx.coroutines.withTimeoutOrNull(20_000L) {
+                        TorrentScreenshotSampler.sampleScreenshots(audioContext, source, item.displayNameWithEpisode,
+                            movie = item.takeUnless { it.isSeries }, probe = Any())
+                            .firstOrNull { it.metadata?.audioLanguages != null || it.isComplete }?.metadata
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) { null } ?: continue
+                if (source.fileIndex == null || metadata.fileIndex == source.fileIndex) {
+                    metadata.audioLanguages?.let { recordAudio(source, it) }
+                }
+            }
+        } finally { checkingAudio = false }
+    }
     fun matchesFilter(source: TorrentSource, option: TorrentLanguageOption): Boolean {
-        val audio = checkedAudio[source]
+        val audio = checkedAudio[audioKey(source)]
         return if (option.audioCode == "hi" || audio != null) matchesRequestedAudio(option.audioCode, audio)
         else option.matcher(source)
     }
@@ -167,7 +214,7 @@ fun TorrentSourcesBottomSheet(
     val hindiCount = languageCounts["Hindi"] ?: 0
     val nextToCheck = remember(sources, checkedAudio, selectedQualityFilter, selectedSortOption) {
         sortTorrentSources(sources, selectedSortOption)
-            .filter { it !in checkedAudio && !TorrentEpisodeParser.isPackSource(it) &&
+            .filter { audioKey(it) !in checkedAudio && !TorrentEpisodeParser.isPackSource(it) &&
                 (selectedQualityFilter == "All" || it.normalizedQuality == selectedQualityFilter) }
             .maxByOrNull { if (it.hasHindi) 1 else 0 }
     }
@@ -244,7 +291,7 @@ fun TorrentSourcesBottomSheet(
                     if (currentPreview.selectedFileInfo == null &&
                         (currentPreview.source.fileIndex == null || currentPreview.source.fileIndex == index)
                     ) {
-                        checkedAudio = checkedAudio + (currentPreview.source to languages)
+                        recordAudio(currentPreview.source, languages)
                     }
                 },
                 source = currentPreview.source,
@@ -590,6 +637,7 @@ fun TorrentSourcesBottomSheet(
                         Text(
                             text = if (sources.isEmpty())
                                 "No stream sources found for this title. You can check official OTT options in Ways to Watch."
+                            else if (checkingAudio) "Checking audio tracks on Wi-Fi..."
                             else if (selectedLangFilter == "Hindi" && hindiCount == 0)
                                 "No Hindi audio verified yet. Preview a file in All Languages to check its tracks."
                             else
@@ -635,7 +683,7 @@ fun TorrentSourcesBottomSheet(
                         TorrentSourceCard(
                             source = source,
                             rank = sourceRanks[source.magnet],
-                            audio = checkedAudio[source],
+                            audio = checkedAudio[audioKey(source)],
                             onSelectSource = {
                                 view.performHaptic(HapticType.LIGHT)
                                 if (TorrentEpisodeParser.isPackSource(source)) {

@@ -212,58 +212,10 @@ class HomeAndAudioRouteRegressionTest {
     }
 
     @Test
-    fun postUpdateOnlineMusicBannerShowsForUpgradesAndSuppressesAfterSeen() {
-        // Upgraded from tracked older version -> show banner
-        assertTrue(
-            com.example.ymediaplayer.shouldShowOnlineMusicPostUpdateBanner(
-                lastSeenVersionCode = 43,
-                currentVersionCode = 44,
-                firstInstallTimeMs = 1000L,
-                lastUpdateTimeMs = 1000L,
-                hasExistingUserPrefs = false
-            )
-        )
-        // Upgraded from v2.8.3 (which didn't save lastSeenVersionCode) -> show banner
-        assertTrue(
-            com.example.ymediaplayer.shouldShowOnlineMusicPostUpdateBanner(
-                lastSeenVersionCode = 0,
-                currentVersionCode = 44,
-                firstInstallTimeMs = 1000L,
-                lastUpdateTimeMs = 20_000L,
-                hasExistingUserPrefs = false
-            )
-        )
-        assertTrue(
-            com.example.ymediaplayer.shouldShowOnlineMusicPostUpdateBanner(
-                lastSeenVersionCode = 0,
-                currentVersionCode = 44,
-                firstInstallTimeMs = 1000L,
-                lastUpdateTimeMs = 1000L,
-                hasExistingUserPrefs = true
-            )
-        )
-        // Already seen v2.8.4 -> suppress banner
-        assertFalse(
-            com.example.ymediaplayer.shouldShowOnlineMusicPostUpdateBanner(
-                lastSeenVersionCode = 44,
-                currentVersionCode = 44,
-                firstInstallTimeMs = 1000L,
-                lastUpdateTimeMs = 20_000L,
-                hasExistingUserPrefs = true
-            )
-        )
-        // Pure fresh install with zero prior prefs -> suppress upgrade notice
-        assertFalse(
-            com.example.ymediaplayer.shouldShowOnlineMusicPostUpdateBanner(
-                lastSeenVersionCode = 0,
-                currentVersionCode = 44,
-                firstInstallTimeMs = 1000L,
-                lastUpdateTimeMs = 1000L,
-                hasExistingUserPrefs = false
-            )
-        )
-        assertTrue(com.example.ymediaplayer.update.UpdateManager.isNewer("3.0", "2.8.3"))
-        assertTrue(com.example.ymediaplayer.update.UpdateManager.isNewer("3.1", "3.0"))
+    fun upgradesDoNotShowMusicPromotion() {
+        val activity = java.io.File("src/main/java/com/example/ymediaplayer/MainActivity.kt").readText()
+        assertFalse(activity.contains("post_update_online_music_banner"))
+        assertFalse(activity.contains("showOnlineMusicUpdateBanner"))
     }
 
     @Test

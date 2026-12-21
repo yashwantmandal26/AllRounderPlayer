@@ -2113,7 +2113,37 @@ fun VideoPlayerScreen(
         val target = if (partial) {
             SeekBarMath.downloadedTargetMs(requestMs, durationMs, downloadedRanges)
         } else requestMs
-        if (target == null || (partial && !isVlcFallbackActive && !exoPlayer.isCurrentMediaItemSeekable)) {
+        if (partial && !isVlcFallbackActive && !exoPlayer.isCurrentMediaItemSeekable) {
+            val hash = activeTorrentHash ?: return
+            torrentSeekJob?.cancel()
+            torrentSeekBufferingTarget = requestMs
+            torrentSeekJob = coroutineScope.launch {
+                try {
+                    val ranges = withContext(Dispatchers.IO) {
+                        val index = TorrentScreenshotSampler.downloadedSeekMap(context, hash, fetchMissing = true)
+                            ?: return@withContext emptyList<ClosedFloatingPointRange<Float>>()
+                        TorrentEngine.getDownloadedRanges(hash) { offset ->
+                            (TorrentScreenshotSampler.firstTimeAtOffset(index, offset).toDouble() / index.durationUs).toFloat()
+                        }
+                    }
+                    if (hash != activeTorrentHash) return@launch
+                    val position = SeekBarMath.downloadedTargetMs(requestMs, durationMs, ranges)
+                    if (position == null) {
+                        AppToast.show(context, "No seekable video at this position yet")
+                    } else if (exoPlayer.isCurrentMediaItemSeekable) {
+                        exoPlayer.seekTo(position)
+                    } else {
+                        val media = exoPlayer.currentMediaItem ?: return@launch
+                        exoPlayer.setMediaItem(media, position)
+                        exoPlayer.prepare()
+                    }
+                } finally {
+                    if (isActive) torrentSeekBufferingTarget = null
+                }
+            }
+            return
+        }
+        if (target == null) {
             currentPosition = activePositionMs()
             scrubPosition = currentPosition.toFloat()
             AppToast.show(context, "No seekable video at this position yet")
@@ -3128,14 +3158,14 @@ fun VideoPlayerScreen(
         var timeFraction: ((Long) -> Float)? = null
         var indexAttempts = 0
         while (isActive) {
-            val tryIndex = timeFraction == null && duration > 0 && indexAttempts < 3
+            val tryIndex = timeFraction == null && duration > 0 && (indexAttempts < 3 || indexAttempts % 20 == 0)
             downloadedRanges = withContext(Dispatchers.IO) {
                 val state = TorrentEngine.downloads.value[hash]
                 val downloading = state != null && state.status != TorrentDownloadState.Status.FINISHED &&
                     state.status != TorrentDownloadState.Status.ERROR
                 if (!downloading) return@withContext emptyList()
+                if (timeFraction == null && duration > 0) indexAttempts++
                 if (tryIndex) {
-                    indexAttempts++
                     val index = TorrentScreenshotSampler.downloadedSeekMap(context, hash)
                     if (index != null) {
                         val cache = android.util.LruCache<Long, Float>(2048)
@@ -10416,8 +10446,9 @@ private fun SubtitlesDialog(
                 when (selectedTab) {
                     0 -> {
                         // Tracks Tab
-                        val areDisabled = exoPlayer.trackSelectionParameters.ignoredTextSelectionFlags == C.SELECTION_FLAG_DEFAULT ||
-                                !textGroups.any { it.isSelected }
+                        val externalActive = subtitleState.uri != null && subtitleState.lines.isNotEmpty()
+                        val areDisabled = !externalActive && (exoPlayer.trackSelectionParameters.ignoredTextSelectionFlags == C.SELECTION_FLAG_DEFAULT ||
+                                !textGroups.any { it.isSelected })
 
                         LazyColumn(
                             modifier = Modifier
@@ -10425,6 +10456,9 @@ private fun SubtitlesDialog(
                                 .heightIn(max = 260.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            if (externalActive) item {
+                                Text("External subtitles - Active", color = accentColor, modifier = Modifier.padding(12.dp))
+                            }
                             // Subtitles Off Item
                             item {
                                 Row(
@@ -10485,7 +10519,7 @@ private fun SubtitlesDialog(
                             textGroups.forEach { group ->
                                 for (i in 0 until group.length) {
                                     val currentIdx = trackCounter++
-                                    val isSelected = !areDisabled && group.isTrackSelected(i)
+                                    val isSelected = !externalActive && !areDisabled && group.isTrackSelected(i)
                                     val format = group.getTrackFormat(i)
 
                                     val meta = resolveSubtitleTrackDetails(format, currentIdx)
@@ -10755,7 +10789,7 @@ private fun SubtitlesDialog(
                                             .clickable(enabled = downloadingId == null) {
                                                 downloadingId = sub.id
                                                 scope.launch {
-                                                    val file = OnlineSubtitleManager.downloadSubtitle(context, sub)
+                                                    val file = OnlineSubtitleManager.downloadSubtitle(context, sub, cinemaSeason, cinemaEpisode)
                                                     downloadingId = null
                                                     if (file != null) {
                                                         val uri = android.net.Uri.fromFile(file).toString()
