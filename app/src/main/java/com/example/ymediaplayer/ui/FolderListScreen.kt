@@ -1207,14 +1207,24 @@ fun FolderListScreen(
                     }
             }
 
-            // Publish manual swipe settle only when no programmatic pill/back navigation or pill drag is driving the pager.
-            LaunchedEffect(pagerState.currentPage, pagerState.settledPage, pagerState.isScrollInProgress, activeProgrammaticNavToken, isPillSliding) {
-                if (activeProgrammaticNavToken != 0L || isPillSliding || pagerState.isScrollInProgress) return@LaunchedEffect
-                val settledIdx = pagerState.currentPage.coerceIn(0, mainTabs.lastIndex)
-                val pageTab = mainTabs.getOrNull(settledIdx) ?: return@LaunchedEffect
-                if (currentTab != pageTab) {
-                    currentTab = pageTab
-                    if (pageTab != "Video") selectedVideoIds = emptySet()
+            // Only publish an idle page after a body swipe. Pill release also
+            // makes the pager idle just before its target animation starts.
+            LaunchedEffect(pagerState, isPillSliding) {
+                if (isPillSliding) return@LaunchedEffect
+                var manualScroll = false
+                androidx.compose.runtime.snapshotFlow {
+                    pagerState.isScrollInProgress to activeProgrammaticNavToken
+                }.collect { (scrolling, token) ->
+                    when {
+                        token != 0L -> manualScroll = false
+                        scrolling -> manualScroll = true
+                        manualScroll -> {
+                            manualScroll = false
+                            val pageTab = mainTabs[pagerState.currentPage]
+                            currentTab = pageTab
+                            if (pageTab != "Video") selectedVideoIds = emptySet()
+                        }
+                    }
                 }
             }
 
@@ -2247,7 +2257,6 @@ fun FolderListScreen(
                         HomeSwitchNavPill(
                             currentTab = currentTab,
                             pagerState = pagerState,
-                            isProgrammaticScroll = activeProgrammaticNavToken != 0L,
                             isCompactNarrow = adaptive.isCompactNarrow,
                             showMusicRedDot = showOnlineMusicRedDot,
                             onPillSlideChanged = { sliding, progress ->
@@ -4124,7 +4133,6 @@ private fun lerpFloat(start: Float, stop: Float, fraction: Float): Float =
 internal fun HomeSwitchNavPill(
     currentTab: String,
     pagerState: androidx.compose.foundation.pager.PagerState,
-    isProgrammaticScroll: Boolean = false,
     isCompactNarrow: Boolean = false,
     showMusicRedDot: Boolean = false,
     onPillSlideChanged: (Boolean, Float) -> Unit = { _, _ -> },
@@ -4134,7 +4142,6 @@ internal fun HomeSwitchNavPill(
     val density = LocalDensity.current
     val view = LocalView.current
     val textMeasurer = rememberTextMeasurer()
-    val coroutineScope = rememberCoroutineScope()
     val currentTabState by rememberUpdatedState(currentTab)
 
     val tabs = remember {
@@ -4189,59 +4196,18 @@ internal fun HomeSwitchNavPill(
         with(density) { totalTrackWidthPx.toDp() }
     }
 
-    val initialSelectedIndex = remember { tabs.indexOfFirst { it.label == currentTab }.coerceAtLeast(0) }
     val selectedIndex = remember(currentTab) {
         tabs.indexOfFirst { it.label == currentTab }.coerceAtLeast(0)
     }
 
-    // Per-tab focus Animatables eliminate the 1-frame snap before LaunchedEffect runs and handle rapid reversals smoothly.
-    val focusAnimatables = remember {
-        List(tabs.size) { index -> Animatable(if (index == initialSelectedIndex) 1f else 0f) }
-    }
-    var isDraggingPill by remember { mutableStateOf(false) }
-
-    val pagerProgress by remember {
-        derivedStateOf {
-            (pagerState.currentPage + pagerState.currentPageOffsetFraction)
-                .coerceIn(0f, (tabs.size - 1).toFloat())
-        }
-    }
-    val isManualPagerSwiping = !isDraggingPill && !isProgrammaticScroll && pagerState.isScrollInProgress
-
-    // Sync pill 1:1 while the user manually swipes the HorizontalPager body.
-    LaunchedEffect(isManualPagerSwiping) {
-        if (!isManualPagerSwiping) return@LaunchedEffect
-        androidx.compose.runtime.snapshotFlow { pagerProgress }
-            .collect { progress ->
-                tabs.indices.forEach { i ->
-                    val w = (1f - kotlin.math.abs(progress - i)).coerceIn(0f, 1f)
-                    focusAnimatables[i].snapTo(w)
-                }
-            }
-    }
-
-    // Smoothly settle focus weights on tab selection or after releasing a pill slide.
-    LaunchedEffect(selectedIndex, isDraggingPill, isManualPagerSwiping) {
-        if (isDraggingPill || isManualPagerSwiping) return@LaunchedEffect
-        // If a manual page swipe just finished, avoid snapping backward before settled currentTab updates.
-        if (!isProgrammaticScroll && pagerState.currentPage != selectedIndex) return@LaunchedEffect
-        kotlinx.coroutines.coroutineScope {
-            tabs.indices.forEach { i ->
-                val target = if (i == selectedIndex) 1f else 0f
-                if (kotlin.math.abs(focusAnimatables[i].value - target) > 0.001f) {
-                    launch {
-                        focusAnimatables[i].animateTo(
-                            targetValue = target,
-                            animationSpec = tween(durationMillis = 230, easing = FastOutSlowInEasing)
-                        )
-                    }
-                }
-            }
-        }
-    }
-
+    // Follow the actual pager through taps, reversals and swipes.
+    var dragProgress by remember { mutableStateOf<Float?>(null) }
+    val isDraggingPill = dragProgress != null
+    val progress = dragProgress ?: (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+        .coerceIn(0f, tabs.lastIndex.toFloat())
+    val latestVisualProgress by rememberUpdatedState(progress)
     val normalizedFocus = List(tabs.size) { index ->
-        focusAnimatables[index].value.coerceIn(0f, 1f)
+        (1f - kotlin.math.abs(progress - index)).coerceIn(0f, 1f)
     }
 
     val activeIndicatorColor = c.accentBlue.copy(alpha = 1f)
@@ -4268,10 +4234,8 @@ internal fun HomeSwitchNavPill(
     val latestOnPillSlideChanged by rememberUpdatedState(onPillSlideChanged)
     val latestOnSelectTab by rememberUpdatedState(onSelectTab)
 
-    val maxIndicatorLeftPx = (totalTrackWidthPx - uniformExpandedWidthPx).coerceAtLeast(0f)
-    val indicatorLeftPx = tabStartsPx.indices.sumOf { i ->
-        (tabStartsPx[i] * normalizedFocus[i]).toDouble()
-    }.toFloat().coerceIn(0f, maxIndicatorLeftPx)
+    // Animated tab starts already include label expansion. Fixed spacing avoids overshoot.
+    val indicatorLeftPx = progress * (collapsedWidthPx + gapPx)
     val indicatorWidthPx = uniformExpandedWidthPx.coerceAtLeast(collapsedWidthPx)
 
     val containerBg = remember(c) {
@@ -4349,10 +4313,7 @@ internal fun HomeSwitchNavPill(
                             else -> 0f
                         }
                     } ?: latestSelectedIndex
-                    val currentVisualProgress = focusAnimatables.indices
-                        .sumOf { (it * focusAnimatables[it].value).toDouble() }
-                        .toFloat()
-                        .coerceIn(0f, (tabs.size - 1).toFloat())
+                    val currentVisualProgress = latestVisualProgress
                     val dragBaseProgress = if (downSlot == latestSelectedIndex) currentVisualProgress else downSlot.toFloat()
 
                     var isSliding = false
@@ -4371,7 +4332,6 @@ internal fun HomeSwitchNavPill(
                             val dx = currentX - startX
                             if (!isSliding && kotlin.math.abs(dx) > touchSlopPx) {
                                 isSliding = true
-                                isDraggingPill = true
                             }
                             if (isSliding) {
                                 change.consume()
@@ -4384,19 +4344,14 @@ internal fun HomeSwitchNavPill(
                                     view.performHaptic(HapticType.TICK)
                                 }
                                 latestOnPillSlideChanged(true, nextProgress)
-                                coroutineScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
-                                    tabs.indices.forEach { i ->
-                                        val w = (1f - kotlin.math.abs(nextProgress - i)).coerceIn(0f, 1f)
-                                        focusAnimatables[i].snapTo(w)
-                                    }
-                                }
+                                dragProgress = nextProgress
                             }
                         }
                     } finally {
                         if (isSliding) {
                             val finalIdx = kotlin.math.round(latestProgress).toInt().coerceIn(0, tabs.lastIndex)
                             val finalTab = tabs[finalIdx].label
-                            isDraggingPill = false
+                            dragProgress = null
                             latestOnPillSlideChanged(false, finalIdx.toFloat())
                             latestOnSelectTab(finalTab)
                         }
@@ -4413,6 +4368,7 @@ internal fun HomeSwitchNavPill(
                     .width(with(density) { indicatorWidthPx.toDp() })
                     .height(itemHeight)
                     .graphicsLayer { translationX = indicatorLeftPx }
+                    .testTag("home_nav_indicator")
                     .then(
                         if (c.isMatte) {
                             Modifier

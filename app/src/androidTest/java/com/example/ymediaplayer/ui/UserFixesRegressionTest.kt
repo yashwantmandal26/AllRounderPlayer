@@ -538,7 +538,6 @@ class UserFixesRegressionTest {
                     HomeSwitchNavPill(
                         currentTab = activeTab,
                         pagerState = pagerState,
-                        isProgrammaticScroll = false,
                         isCompactNarrow = true,
                         onPillSlideChanged = { sliding, progress ->
                             isSliding = sliding
@@ -551,6 +550,19 @@ class UserFixesRegressionTest {
             }
         }
         rule.waitForIdle()
+
+        fun indicatorX() = rule.onNodeWithTag("home_nav_indicator")
+            .fetchSemanticsNode().boundsInRoot.left
+        val videoX = indicatorX()
+        rule.onNodeWithContentDescription("Music").performClick()
+        rule.waitForIdle()
+        assertTrue(indicatorX() > videoX)
+        rule.onNodeWithContentDescription("MYCinema").performClick()
+        rule.waitForIdle()
+        assertTrue(indicatorX() < videoX)
+        rule.onNodeWithContentDescription("Video").performClick()
+        rule.waitForIdle()
+        assertEquals(videoX, indicatorX(), 1f)
 
         // Slide right from Video -> Music cleanly on narrow 360dp width
         rule.onNodeWithTag("home_nav_pill").performTouchInput {
