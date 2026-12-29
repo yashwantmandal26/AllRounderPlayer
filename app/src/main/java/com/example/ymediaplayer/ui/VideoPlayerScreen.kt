@@ -3396,6 +3396,9 @@ fun VideoPlayerScreen(
     }
 
     var isAppInBackground by remember { mutableStateOf(false) }
+    var isExiting by remember { mutableStateOf(false) }
+    var streamToCleanUpOnExit by remember { mutableStateOf<String?>(null) }
+    var isCurrentVideoDeleted by remember { mutableStateOf(false) }
 
     // ─── Lifecycle Handling ───────────────────────────────────────────────────
     DisposableEffect(lifecycleOwner, exoPlayer) {
@@ -3411,7 +3414,7 @@ fun VideoPlayerScreen(
                     // In Android, ON_PAUSE is called during PiP transitions and multi-window.
                     // Do NOT pause playback here so PiP continues smoothly!
                     val pos = activePositionMs()
-                    if (pos > 1000L) {
+                    if (!isExiting && pos > 1000L) {
                         val dur = activeDurationMs()
                         appPreferences.saveVideoProgress(currentUrl, pos, dur)
                         if (cinemaShowId > 0 && cinemaIsSeries && cinemaSeason > 0 && cinemaEpisode > 0) {
@@ -3435,7 +3438,7 @@ fun VideoPlayerScreen(
                     }
                     isAppInBackground = true
                     val pos = activePositionMs()
-                    if (pos > 1000L) {
+                    if (!isExiting && pos > 1000L) {
                         val dur = activeDurationMs()
                         appPreferences.saveVideoProgress(currentUrl, pos, dur)
                         if (cinemaShowId > 0 && cinemaIsSeries && cinemaSeason > 0 && cinemaEpisode > 0) {
@@ -3501,7 +3504,7 @@ fun VideoPlayerScreen(
             lifecycleOwner.lifecycle.removeObserver(observer)
             // Save progress
             val pos = activePositionMs()
-            if (pos > 1000L) {
+            if (!isExiting && pos > 1000L) {
                 val dur = activeDurationMs()
                 appPreferences.saveVideoProgress(currentUrl, pos, dur)
                 if (cinemaShowId > 0 && cinemaIsSeries && cinemaSeason > 0 && cinemaEpisode > 0) {
@@ -3511,8 +3514,15 @@ fun VideoPlayerScreen(
             }
             vlcFallback.detachView()
             vlcFallback.stopAndReset()
-            if (activity?.isFinishing == true && !VideoPlaybackManager.isMiniPlayerActive.value) {
+            if ((isExiting || activity?.isFinishing == true) &&
+                VideoPlaybackManager.player === exoPlayer &&
+                !VideoPlaybackManager.isMiniPlayerActive.value
+            ) {
                 VideoPlaybackManager.releasePlayer()
+            }
+            streamToCleanUpOnExit?.let { hash ->
+                TorrentEngine.cleanupStream(context, hash)
+                streamToCleanUpOnExit = null
             }
             val lp = activity?.window?.attributes
             if (lp != null && lp.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
@@ -3523,35 +3533,17 @@ fun VideoPlayerScreen(
     }
 
     // ─── Back Press & Exit Handling ──────────────────────────────────────────
-    var isExitingToMiniPlayer by remember { mutableStateOf(false) }
-    var isCurrentVideoDeleted by remember { mutableStateOf(false) }
     val wasPlayingBeforeDeleteDialog = remember { mutableStateOf(false) }
 
     val handleExit: () -> Unit = {
-        if (!isExitingToMiniPlayer) {
-            isExitingToMiniPlayer = true
+        if (!isExiting) {
+            isExiting = true
             val hash = activeTorrentHash ?: streamTorrentHash
-            if (hash != null) {
-                if (streamTorrentHash != null || cinemaDownloads[hash]?.isStream == true) {
-                    com.example.ymediaplayer.player.VideoPlaybackManager.activeStreamingHash = null
-                    // cleanupStream resolves and deletes stream_cache files before cancelling the native handle
-                    com.example.ymediaplayer.mycinema.service.TorrentEngine.cleanupStream(context, hash)
-                }
+            if (hash != null && (streamTorrentHash != null || cinemaDownloads[hash]?.isStream == true)) {
+                streamToCleanUpOnExit = hash
             }
-            // Immediately stop audio & playback with zero delay
             val pos = activePositionMs()
             val dur = activeDurationMs()
-            try {
-                vlcFallback.detachView()
-                vlcFallback.stopAndReset()
-                exoPlayer.volume = 0f
-                VideoPlaybackManager.manualPause()
-                exoPlayer.stop()
-            } catch (_: Exception) {}
-            try {
-                (playerView.parent as? ViewGroup)?.removeView(playerView)
-                playerView.player = null
-            } catch (_: Exception) {}
             if (!isCurrentVideoDeleted && pos > 1000L) {
                 appPreferences.saveVideoProgress(currentUrl, pos, dur)
                 if (cinemaShowId > 0 && cinemaIsSeries && cinemaSeason > 0 && cinemaEpisode > 0) {
@@ -3559,9 +3551,7 @@ fun VideoPlayerScreen(
                 }
                 captureAndPersistResumeThumbnail(pos)
             }
-            if (!VideoPlaybackManager.isMiniPlayerActive.value) {
-                VideoPlaybackManager.releasePlayer()
-            }
+            // Keep the video surface attached while the previous screen takes over.
             onBack()
         }
     }
@@ -4531,12 +4521,6 @@ fun VideoPlayerScreen(
             delay(1500L)
             showZoomHUD = false
         }
-    }
-
-    // ─── Fast Exit Check to Prevent Double Screen Overlay ─────────────────────
-    if (isExitingToMiniPlayer) {
-        Box(modifier = Modifier.fillMaxSize().background(c.baseBackground))
-        return
     }
 
     // ─── PiP PURE VIDEO MODE: SHOW ONLY VIDEO SURFACE (NO SUBTITLES) ──────────

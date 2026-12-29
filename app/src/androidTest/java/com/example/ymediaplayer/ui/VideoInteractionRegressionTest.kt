@@ -82,6 +82,27 @@ class VideoInteractionRegressionTest {
             AppPreferences.clearCache()
         }
     }
+    @Test fun backKeepsPlayerAttachedUntilExitAndSavesResumePosition() {
+        val uri = Uri.fromFile(file).toString()
+        val playerAttachedOnPause = java.util.concurrent.atomic.AtomicBoolean()
+        main { VideoPlaybackManager.player!!.seekTo(5000L) }
+        waitFor { (VideoPlaybackManager.player?.currentPosition ?: 0L) >= 5000L }
+        scenario.onActivity { activity ->
+            val player = VideoPlaybackManager.player
+            activity.lifecycle.addObserver(androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE && activity.isFinishing) {
+                    playerAttachedOnPause.set(player != null && VideoPlaybackManager.player === player)
+                }
+            })
+        }
+
+        rule.onNodeWithContentDescription("Back").performClick()
+        waitFor { VideoPlaybackManager.player == null }
+
+        assertTrue(playerAttachedOnPause.get())
+        assertTrue(AppPreferences(context).getVideoProgress(uri) >= 5000L)
+    }
+
     @Test fun hapticsTogglePersistsAndPlaybackSurvivesSeekAndPause() {
         main { VideoPlaybackManager.player!!.pause() }
         rule.waitForIdle()

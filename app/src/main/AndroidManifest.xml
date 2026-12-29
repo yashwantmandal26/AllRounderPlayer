@@ -102,6 +102,7 @@
         <activity
             android:name=".ui.VideoPlayerActivity"
             android:exported="false"
+            android:theme="@style/Theme.YMediaPlayer.Video"
             android:supportsPictureInPicture="true"
             android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|layoutDirection">
@@ -109,6 +110,7 @@
         <activity
             android:name=".ui.CompatibilityPlayerActivity"
             android:exported="false"
+            android:theme="@style/Theme.YMediaPlayer.Video"
             android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|smallestScreenSize" />
 

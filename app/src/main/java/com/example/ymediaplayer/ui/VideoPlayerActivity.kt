@@ -278,7 +278,6 @@ class VideoPlayerActivity : ComponentActivity() {
                 try {
                     p.volume = 0f
                     com.example.ymediaplayer.player.VideoPlaybackManager.manualPause()
-                    p.stop()
                 } catch (_: Exception) {}
             }
         } else {
